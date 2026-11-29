@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -51,7 +52,7 @@ func (a *API) LLMFlightSearch(c *gin.Context) {
 // ListBookings handles GET /api/bookings
 //
 // Function Stub:
-// Retrieves all travel bookings (flights, trains, buses) with optional filtering.
+// Retrieves all travel bookings (flights, trains, buses, hotels, homestays/airbnbs) with optional filtering.
 //
 // TODO(api-bookings-list):
 //  1. Support pagination (offset, limit) for large reservation histories.
@@ -100,7 +101,7 @@ func (a *API) GetBooking(c *gin.Context) {
 // CreateBooking handles POST /api/bookings
 //
 // Function Stub:
-// Creates a new flight, bus, or train reservation.
+// Creates a new flight, bus, train, hotel, or airbnb/homestay reservation.
 //
 // TODO(api-booking-create):
 //  1. Validate IATA airport / station codes and carrier legitimacy.
@@ -111,6 +112,11 @@ func (a *API) CreateBooking(c *gin.Context) {
 	var newBooking db.Booking
 	if err := c.ShouldBindJSON(&newBooking); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid booking payload: " + err.Error()})
+		return
+	}
+
+	if newBooking.Type != "" && !newBooking.Type.IsValid() {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Invalid booking type '%s'. Supported types: flight, train, bus, hotel, airbnb, homestay", newBooking.Type)})
 		return
 	}
 
@@ -141,6 +147,11 @@ func (a *API) UpdateBooking(c *gin.Context) {
 	var updateData db.Booking
 	if err := c.ShouldBindJSON(&updateData); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid update payload: " + err.Error()})
+		return
+	}
+
+	if updateData.Type != "" && !updateData.Type.IsValid() {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Invalid booking type '%s'. Supported types: flight, train, bus, hotel, airbnb, homestay", updateData.Type)})
 		return
 	}
 

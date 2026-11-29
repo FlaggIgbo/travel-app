@@ -1,10 +1,10 @@
 -- Schema for travel-app bookings
 CREATE TABLE IF NOT EXISTS bookings (
     id TEXT PRIMARY KEY,
-    type TEXT NOT NULL, -- 'flight', 'train', 'bus'
+    type TEXT NOT NULL, -- 'flight', 'plane', 'train', 'bus', 'hotel', 'airbnb', 'homestay'
     confirmation_code TEXT NOT NULL,
     carrier TEXT NOT NULL,
-    vehicle_number TEXT, -- flight #, train #, bus route
+    vehicle_number TEXT, -- flight #, train #, bus route, room #, listing ID
     origin TEXT NOT NULL,
     origin_name TEXT,
     destination TEXT NOT NULL,

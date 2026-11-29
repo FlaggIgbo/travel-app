@@ -11,13 +11,63 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Booking represents a reservation across flight, train, or bus.
+// BookingType defines the enumerated categories for travel reservations.
+type BookingType string
+
+const (
+	BookingTypeFlight   BookingType = "flight"
+	BookingTypePlane    BookingType = "plane" // synonym for flight
+	BookingTypeTrain    BookingType = "train"
+	BookingTypeBus      BookingType = "bus"
+	BookingTypeHotel    BookingType = "hotel"
+	BookingTypeAirbnb   BookingType = "airbnb"
+	BookingTypeHomestay BookingType = "homestay" // homestay / vacation rental
+)
+
+// AllBookingTypes lists all valid booking type enumerations.
+var AllBookingTypes = []BookingType{
+	BookingTypeFlight,
+	BookingTypePlane,
+	BookingTypeTrain,
+	BookingTypeBus,
+	BookingTypeHotel,
+	BookingTypeAirbnb,
+	BookingTypeHomestay,
+}
+
+// IsValid checks whether the booking type is recognized.
+func (b BookingType) IsValid() bool {
+	switch strings.ToLower(string(b)) {
+	case string(BookingTypeFlight),
+		string(BookingTypePlane),
+		string(BookingTypeTrain),
+		string(BookingTypeBus),
+		string(BookingTypeHotel),
+		string(BookingTypeAirbnb),
+		string(BookingTypeHomestay):
+		return true
+	default:
+		return false
+	}
+}
+
+// Normalize converts synonyms (e.g. plane -> flight) and lowercases the type.
+func (b BookingType) Normalize() BookingType {
+	switch strings.ToLower(string(b)) {
+	case "plane":
+		return BookingTypeFlight
+	default:
+		return BookingType(strings.ToLower(string(b)))
+	}
+}
+
+// Booking represents a reservation across flight, train, bus, hotel, or airbnb/homestay.
 type Booking struct {
-	ID               string    `json:"id"`
-	Type             string    `json:"type"` // "flight", "train", "bus"
-	ConfirmationCode string    `json:"confirmationCode"`
-	Carrier          string    `json:"carrier"`
-	VehicleNumber    string    `json:"vehicleNumber"` // Flight #, train #, bus route
+	ID               string      `json:"id"`
+	Type             BookingType `json:"type"` // "flight", "plane", "train", "bus", "hotel", "airbnb", "homestay"
+	ConfirmationCode string      `json:"confirmationCode"`
+	Carrier          string      `json:"carrier"`
+	VehicleNumber    string      `json:"vehicleNumber"` // Flight #, train #, bus route, room #, listing ID
 	Origin           string    `json:"origin"`
 	OriginName       string    `json:"originName"`
 	Destination      string    `json:"destination"`
@@ -206,6 +256,11 @@ func (d *DB) CreateBooking(b Booking) (*Booking, error) {
 	if b.Status == "" {
 		b.Status = "confirmed"
 	}
+	if b.Type == "" {
+		b.Type = BookingTypeFlight
+	} else {
+		b.Type = b.Type.Normalize()
+	}
 
 	query := `INSERT INTO bookings (
 		id, type, confirmation_code, carrier, vehicle_number,
@@ -230,6 +285,9 @@ func (d *DB) CreateBooking(b Booking) (*Booking, error) {
 
 // UpdateBooking modifies an existing reservation.
 func (d *DB) UpdateBooking(id string, b Booking) (*Booking, error) {
+	if b.Type != "" {
+		b.Type = b.Type.Normalize()
+	}
 	query := `UPDATE bookings SET
 		type = ?, confirmation_code = ?, carrier = ?, vehicle_number = ?,
 		origin = ?, origin_name = ?, destination = ?, destination_name = ?,

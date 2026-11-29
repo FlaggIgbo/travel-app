@@ -40,7 +40,7 @@ func Run() {
 	// LLM Flight Search endpoint
 	router.POST("/api/llm/flights/search", apiHandler.LLMFlightSearch)
 
-	// Unified Bookings API (Flights, Buses, Trains)
+	// Unified Bookings API (Flights, Trains, Buses, Hotels, Homestays/Airbnbs)
 	router.GET("/api/bookings", apiHandler.ListBookings)
 	router.GET("/api/bookings/:id", apiHandler.GetBooking)
 	router.POST("/api/bookings", apiHandler.CreateBooking)

@@ -41,4 +41,16 @@ INSERT INTO bookings (
     'SEA', 'Seattle Greyhound Station', 'VAC', 'Vancouver Pacific Central',
     '2026-11-10 07:45', '2026-11-10 11:30', 'Seat 08A', 'Economy',
     'Alex Rivers', 42.50, 'USD', 'completed', 'Border crossing cleared smoothly'
+),
+(
+    'bk-107', 'hotel', 'HT-55412', 'Park Hyatt Tokyo', 'Suite 3102',
+    'TYO', 'Tokyo City Center', 'TYO', 'Park Hyatt Tokyo, Shinjuku',
+    '2027-01-15 15:00', '2027-01-18 11:00', 'Room 3102', 'Deluxe King',
+    'Alex Rivers', 1850.00, 'USD', 'confirmed', 'High floor requested, breakfast buffet included'
+),
+(
+    'bk-108', 'airbnb', 'AB-99401', 'Airbnb Homestay', 'Listing #8472910',
+    'LHR', 'London Kensington', 'LHR', 'Kensington High St Homestay',
+    '2026-12-19 15:00', '2026-12-23 10:00', 'Entire Loft', '2 Bedroom Flat',
+    'Alex Rivers', 780.00, 'USD', 'upcoming', 'Keypad code 4821, self check-in with superhost'
 );

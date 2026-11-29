@@ -117,7 +117,7 @@
       </div>
       <div class="footer-links">
         <a href="/">Flight Finder</a>
-        <a href="/bookings">Bookings Hub (Flights, Buses, Trains)</a>
+        <a href="/bookings">Bookings Hub (Flights, Trains, Buses, Hotels, Homestays)</a>
         <a href="https://github.com/FlaggIgbo/travel-app" target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>
     </div>

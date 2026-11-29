@@ -1,27 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-
-  // Booking Interface
-  interface Booking {
-    id: string;
-    type: 'flight' | 'train' | 'bus';
-    confirmationCode: string;
-    carrier: string;
-    vehicleNumber: string;
-    origin: string;
-    originName: string;
-    destination: string;
-    destinationName: string;
-    departureTime: string;
-    arrivalTime: string;
-    seat: string;
-    cabinClass: string;
-    passengerName: string;
-    price: number;
-    currency: string;
-    status: 'confirmed' | 'upcoming' | 'completed' | 'cancelled';
-    notes: string;
-  }
+  import type { Booking, BookingType } from '$lib/types';
 
   // State
   let bookings = $state<Booking[]>([]);
@@ -40,7 +19,7 @@
   let editingId = $state<string | null>(null);
 
   // Form State
-  let formType = $state<'flight' | 'train' | 'bus'>('flight');
+  let formType = $state<BookingType>('flight');
   let formConfirmation = $state('');
   let formCarrier = $state('');
   let formVehicleNumber = $state('');
@@ -103,19 +82,42 @@
    */
   async function handleSaveBooking() {
     try {
+      const isLodging = formType === 'hotel' || formType === 'airbnb' || formType === 'homestay';
+      const defaultCarrier =
+        formType === 'flight' || formType === 'plane'
+          ? 'Delta'
+          : formType === 'train'
+          ? 'Amtrak'
+          : formType === 'bus'
+          ? 'FlixBus'
+          : formType === 'hotel'
+          ? 'Marriott'
+          : 'Airbnb';
+
+      const defaultVehicle =
+        formType === 'flight' || formType === 'plane'
+          ? 'DL 240'
+          : formType === 'train'
+          ? 'Acela 2150'
+          : formType === 'bus'
+          ? 'Line 101'
+          : formType === 'hotel'
+          ? 'Room 3102'
+          : 'Listing #8472910';
+
       const payload: Partial<Booking> = {
         type: formType,
         confirmationCode: formConfirmation || `${formType.toUpperCase().slice(0, 2)}-${Math.floor(10000 + Math.random() * 90000)}`,
-        carrier: formCarrier || (formType === 'flight' ? 'Delta' : formType === 'train' ? 'Amtrak' : 'FlixBus'),
-        vehicleNumber: formVehicleNumber || (formType === 'flight' ? 'DL 240' : formType === 'train' ? 'Acela 2150' : 'Line 101'),
-        origin: formOrigin.toUpperCase() || 'JFK',
-        originName: formOriginName || formOrigin || 'Departure Station',
-        destination: formDestination.toUpperCase() || 'BOS',
-        destinationName: formDestinationName || formDestination || 'Arrival Station',
+        carrier: formCarrier || defaultCarrier,
+        vehicleNumber: formVehicleNumber || defaultVehicle,
+        origin: formOrigin.toUpperCase() || (isLodging ? 'TYO' : 'JFK'),
+        originName: formOriginName || formOrigin || (isLodging ? 'Destination City' : 'Departure Station'),
+        destination: formDestination.toUpperCase() || (isLodging ? 'PROP' : 'BOS'),
+        destinationName: formDestinationName || formDestination || (isLodging ? 'Property Location' : 'Arrival Station'),
         departureTime: formDepartureTime || new Date().toISOString().slice(0, 16).replace('T', ' '),
         arrivalTime: formArrivalTime || new Date(Date.now() + 4 * 3600000).toISOString().slice(0, 16).replace('T', ' '),
-        seat: formSeat || '12A',
-        cabinClass: formCabinClass,
+        seat: formSeat || (isLodging ? 'Room / Unit' : '12A'),
+        cabinClass: formCabinClass || (isLodging ? 'Standard Room' : 'Economy'),
         passengerName: formPassengerName,
         price: Number(formPrice) || 120,
         currency: 'USD',
@@ -226,7 +228,7 @@
    *  2. Use LLM to extract PNR, flight #, train #, hotel from raw email text.
    */
   function handleSyncEmailReservations() {
-    alert('[STUB] TODO: Scanning connected email for new flight, train, or bus reservation receipts...');
+    alert('[STUB] TODO: Scanning connected email for new flight, train, bus, hotel, or homestay receipts...');
   }
 
   function openCreateModal() {
@@ -282,17 +284,29 @@
 
   function getModeIcon(type: string): string {
     switch (type) {
-      case 'flight': return '✈️';
-      case 'train': return '🚆';
-      case 'bus': return '🚌';
-      default: return '🧳';
+      case 'flight':
+      case 'plane':
+        return '✈️';
+      case 'train':
+        return '🚆';
+      case 'bus':
+        return '🚌';
+      case 'hotel':
+        return '🏨';
+      case 'airbnb':
+      case 'homestay':
+        return '🏡';
+      default:
+        return '🧳';
     }
   }
 
   // Summary computed numbers
-  const flightCount = $derived(bookings.filter((b) => b.type === 'flight').length);
+  const flightCount = $derived(bookings.filter((b) => b.type === 'flight' || b.type === 'plane').length);
   const trainCount = $derived(bookings.filter((b) => b.type === 'train').length);
   const busCount = $derived(bookings.filter((b) => b.type === 'bus').length);
+  const hotelCount = $derived(bookings.filter((b) => b.type === 'hotel').length);
+  const homestayCount = $derived(bookings.filter((b) => b.type === 'airbnb' || b.type === 'homestay').length);
   const upcomingCount = $derived(bookings.filter((b) => b.status === 'upcoming' || b.status === 'confirmed').length);
 
   onMount(() => {
@@ -306,7 +320,7 @@
     <div class="header-container">
       <div class="header-titles">
         <h1 class="page-title">Manage All Bookings</h1>
-        <p class="page-subtitle">Unified itinerary management for flights, rail, and regional bus trips.</p>
+        <p class="page-subtitle">Unified itinerary management for flights, rail, regional bus trips, hotels, and homestays.</p>
       </div>
 
       <div class="header-actions">
@@ -346,13 +360,21 @@
         <span class="metric-label">Buses 🚌</span>
         <span class="metric-value">{busCount}</span>
       </div>
+      <div class="metric-card">
+        <span class="metric-label">Hotels 🏨</span>
+        <span class="metric-value">{hotelCount}</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Homestays 🏡</span>
+        <span class="metric-value">{homestayCount}</span>
+      </div>
     </div>
   </section>
 
   <!-- Filter Bar -->
   <section class="filters-section">
     <div class="filters-container">
-      <!-- Mode Tabs (All, Flight, Train, Bus) -->
+      <!-- Mode Tabs (All, Flight, Train, Bus, Hotel, Homestay) -->
       <div class="type-filter-tabs">
         <button
           class="type-tab"
@@ -381,6 +403,20 @@
           onclick={() => { activeTypeFilter = 'bus'; loadBookings(); }}
         >
           🚌 Buses ({busCount})
+        </button>
+        <button
+          class="type-tab"
+          class:active={activeTypeFilter === 'hotel'}
+          onclick={() => { activeTypeFilter = 'hotel'; loadBookings(); }}
+        >
+          🏨 Hotels ({hotelCount})
+        </button>
+        <button
+          class="type-tab"
+          class:active={activeTypeFilter === 'airbnb'}
+          onclick={() => { activeTypeFilter = 'airbnb'; loadBookings(); }}
+        >
+          🏡 Homestays ({homestayCount})
         </button>
       </div>
 
@@ -472,7 +508,7 @@
                 <div class="station-block">
                   <span class="station-code">{b.origin}</span>
                   <span class="station-name">{b.originName}</span>
-                  <span class="journey-time">Dep: {b.departureTime}</span>
+                  <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-in: ' : 'Dep: '}{b.departureTime}</span>
                 </div>
 
                 <div class="journey-arrow">
@@ -483,18 +519,18 @@
                 <div class="station-block dest-align">
                   <span class="station-code">{b.destination}</span>
                   <span class="station-name">{b.destinationName}</span>
-                  <span class="journey-time">Arr: {b.arrivalTime}</span>
+                  <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-out: ' : 'Arr: '}{b.arrivalTime}</span>
                 </div>
               </div>
 
               <!-- Passenger & Meta Info -->
               <div class="meta-row">
                 <div class="meta-item">
-                  <span class="meta-label">Passenger</span>
+                  <span class="meta-label">Passenger / Guest</span>
                   <span class="meta-val">{b.passengerName}</span>
                 </div>
                 <div class="meta-item">
-                  <span class="meta-label">Seat Assignment</span>
+                  <span class="meta-label">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Room / Unit' : 'Seat Assignment'}</span>
                   <span class="meta-val">{b.seat || 'Unassigned'}</span>
                 </div>
                 <div class="meta-item">
@@ -559,77 +595,122 @@
         <form class="modal-form" onsubmit={(e) => { e.preventDefault(); handleSaveBooking(); }}>
           <div class="form-row">
             <label class="form-group">
-              <span class="label-text">Travel Mode</span>
+              <span class="label-text">Travel / Lodging Mode</span>
               <select bind:value={formType} class="modal-input">
                 <option value="flight">✈️ Flight</option>
                 <option value="train">🚆 Train</option>
                 <option value="bus">🚌 Bus</option>
+                <option value="hotel">🏨 Hotel</option>
+                <option value="airbnb">🏡 Airbnb / Homestay</option>
               </select>
             </label>
 
             <label class="form-group">
               <span class="label-text">Confirmation Code / PNR</span>
-              <input type="text" bind:value={formConfirmation} placeholder="e.g. DL-88912" class="modal-input" />
+              <input type="text" bind:value={formConfirmation} placeholder="e.g. DL-88912, HT-55412" class="modal-input" />
             </label>
           </div>
 
           <div class="form-row">
             <label class="form-group">
-              <span class="label-text">Carrier</span>
-              <input type="text" bind:value={formCarrier} placeholder="e.g. Delta, Amtrak, FlixBus" class="modal-input" required />
+              <span class="label-text">{formType === 'hotel' ? 'Hotel Brand / Property' : formType === 'airbnb' || formType === 'homestay' ? 'Host / Platform' : 'Carrier'}</span>
+              <input
+                type="text"
+                bind:value={formCarrier}
+                placeholder={formType === 'hotel' ? 'e.g. Marriott, Hyatt, Hilton' : formType === 'airbnb' || formType === 'homestay' ? 'e.g. Airbnb, Superhost' : 'e.g. Delta, Amtrak, FlixBus'}
+                class="modal-input"
+                required
+              />
             </label>
 
             <label class="form-group">
-              <span class="label-text">Flight / Train / Route #</span>
-              <input type="text" bind:value={formVehicleNumber} placeholder="e.g. DL 112, Acela 2150" class="modal-input" />
-            </label>
-          </div>
-
-          <div class="form-row">
-            <label class="form-group">
-              <span class="label-text">Origin Code</span>
-              <input type="text" bind:value={formOrigin} placeholder="e.g. JFK, NYP, BOS" class="modal-input" required />
-            </label>
-
-            <label class="form-group">
-              <span class="label-text">Origin Name</span>
-              <input type="text" bind:value={formOriginName} placeholder="e.g. JFK Airport, Penn Station" class="modal-input" />
-            </label>
-          </div>
-
-          <div class="form-row">
-            <label class="form-group">
-              <span class="label-text">Destination Code</span>
-              <input type="text" bind:value={formDestination} placeholder="e.g. LHR, WAS, MIA" class="modal-input" required />
-            </label>
-
-            <label class="form-group">
-              <span class="label-text">Destination Name</span>
-              <input type="text" bind:value={formDestinationName} placeholder="e.g. London Heathrow, Union Station" class="modal-input" />
+              <span class="label-text">{formType === 'hotel' ? 'Room # / Reference' : formType === 'airbnb' || formType === 'homestay' ? 'Listing ID / Reference' : 'Flight / Train / Route #'}</span>
+              <input
+                type="text"
+                bind:value={formVehicleNumber}
+                placeholder={formType === 'hotel' ? 'e.g. Room 3102' : formType === 'airbnb' || formType === 'homestay' ? 'e.g. Listing #8472910' : 'e.g. DL 112, Acela 2150'}
+                class="modal-input"
+              />
             </label>
           </div>
 
           <div class="form-row">
             <label class="form-group">
-              <span class="label-text">Departure Date & Time</span>
+              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'City Code' : 'Origin Code'}</span>
+              <input
+                type="text"
+                bind:value={formOrigin}
+                placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. TYO, NYC, PAR' : 'e.g. JFK, NYP, BOS'}
+                class="modal-input"
+                required
+              />
+            </label>
+
+            <label class="form-group">
+              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'City / Area Name' : 'Origin Name'}</span>
+              <input
+                type="text"
+                bind:value={formOriginName}
+                placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. Shinjuku, Tokyo' : 'e.g. JFK Airport, Penn Station'}
+                class="modal-input"
+              />
+            </label>
+          </div>
+
+          <div class="form-row">
+            <label class="form-group">
+              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Property / Neighborhood Code' : 'Destination Code'}</span>
+              <input
+                type="text"
+                bind:value={formDestination}
+                placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. PROP, LOFT' : 'e.g. LHR, WAS, MIA'}
+                class="modal-input"
+                required
+              />
+            </label>
+
+            <label class="form-group">
+              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Property Address / Location' : 'Destination Name'}</span>
+              <input
+                type="text"
+                bind:value={formDestinationName}
+                placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. Park Hyatt, 3-7-1 Nishishinjuku' : 'e.g. London Heathrow, Union Station'}
+                class="modal-input"
+              />
+            </label>
+          </div>
+
+          <div class="form-row">
+            <label class="form-group">
+              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Check-in Date & Time' : 'Departure Date & Time'}</span>
               <input type="text" bind:value={formDepartureTime} placeholder="YYYY-MM-DD HH:MM" class="modal-input" />
             </label>
 
             <label class="form-group">
-              <span class="label-text">Arrival Date & Time</span>
+              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Check-out Date & Time' : 'Arrival Date & Time'}</span>
               <input type="text" bind:value={formArrivalTime} placeholder="YYYY-MM-DD HH:MM" class="modal-input" />
             </label>
           </div>
 
           <div class="form-row">
             <label class="form-group">
-              <span class="label-text">Seat Assignment</span>
-              <input type="text" bind:value={formSeat} placeholder="e.g. 14A, Car 3 Seat 12" class="modal-input" />
+              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Room / Unit' : 'Seat Assignment'}</span>
+              <input
+                type="text"
+                bind:value={formSeat}
+                placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. Suite 3102, Entire Flat' : 'e.g. 14A, Car 3 Seat 12'}
+                class="modal-input"
+              />
             </label>
 
             <label class="form-group">
-              <span class="label-text">Cabin / Class</span>
-              <input type="text" bind:value={formCabinClass} placeholder="e.g. Economy, Business, Standard" class="modal-input" />
+              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Room / Lodging Type' : 'Cabin / Class'}</span>
+              <input
+                type="text"
+                bind:value={formCabinClass}
+                placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. Deluxe Suite, 2 Bedroom Flat' : 'e.g. Economy, Business, Standard'}
+                class="modal-input"
+              />
             </label>
           </div>
 

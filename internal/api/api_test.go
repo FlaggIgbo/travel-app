@@ -97,4 +97,68 @@ func TestBookingsAPI(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("Expected status 200, got %d", w.Code)
 	}
+
+	// 3. Create Hotel booking
+	hotelBooking := db.Booking{
+		Type:             db.BookingTypeHotel,
+		ConfirmationCode: "HTL-101",
+		Carrier:          "Hyatt",
+		Origin:           "TYO",
+		Destination:      "PROP",
+		DepartureTime:    "2026-12-15 15:00",
+		ArrivalTime:      "2026-12-18 11:00",
+		PassengerName:    "Jane Doe",
+		Price:            350.0,
+	}
+	body, _ = json.Marshal(hotelBooking)
+	req, _ = http.NewRequest("POST", "/api/bookings", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("Expected status 201 for hotel booking, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 4. Create Airbnb booking
+	airbnbBooking := db.Booking{
+		Type:             db.BookingTypeAirbnb,
+		ConfirmationCode: "BNB-202",
+		Carrier:          "Airbnb",
+		Origin:           "LON",
+		Destination:      "PROP",
+		DepartureTime:    "2026-12-20 15:00",
+		ArrivalTime:      "2026-12-24 10:00",
+		PassengerName:    "Jane Doe",
+		Price:            480.0,
+	}
+	body, _ = json.Marshal(airbnbBooking)
+	req, _ = http.NewRequest("POST", "/api/bookings", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("Expected status 201 for airbnb booking, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 5. Test invalid booking type
+	invalidBooking := db.Booking{
+		Type:             db.BookingType("invalid-type"),
+		ConfirmationCode: "INV-999",
+		Carrier:          "Spaceship",
+		Origin:           "EARTH",
+		Destination:      "MARS",
+		PassengerName:    "Jane Doe",
+		Price:            1000.0,
+	}
+	body, _ = json.Marshal(invalidBooking)
+	req, _ = http.NewRequest("POST", "/api/bookings", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("Expected status 400 for invalid booking type, got %d: %s", w.Code, w.Body.String())
+	}
 }

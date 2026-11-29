@@ -5,7 +5,7 @@ A modern travel application prototype featuring LLM-assisted flight discovery an
 ## Overview
 
 - **Flight Search**: Clean search interface with natural language LLM search function stubs and TODOs.
-- **Bookings Management**: Unified dashboard to manage reservations across flights, trains, and buses.
+- **Bookings Management**: Unified dashboard to manage reservations across flights, trains, buses, hotels, and airbnbs (homestays).
 - **Stack**: Go (Gin, SQLite) backend with a SvelteKit (TypeScript) frontend.
 
 ## Quick Start
