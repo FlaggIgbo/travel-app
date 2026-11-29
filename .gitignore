@@ -4,6 +4,7 @@ docs/internal/
 # Build outputs
 build/
 triangle_travel
+travel-app
 .svelte-kit/
 
 # Dependencies

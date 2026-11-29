@@ -4,106 +4,170 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"triangle_travel/internal/db"
-	"triangle_travel/internal/flights"
+	"travel-app/internal/db"
+	"travel-app/internal/llm"
 )
 
-// API holds the database connection for API routes
+// API holds database and service dependencies for travel routes.
 type API struct {
 	DB *db.DB
 }
 
-// SearchRequest holds the search form data sent by the client
-type SearchRequest struct {
-	Start     string `json:"start" binding:"required"`
-	End       string `json:"end" binding:"required"`
-	StartDate string `json:"startDate"`
-	EndDate   string `json:"endDate"`
-	Cabin     string `json:"cabin"`
-	Alliance  string `json:"alliance"`
-}
+// ----------------------------------------------------------------------
+// Flight Search Handlers (Function Stubs & TODOs)
+// ----------------------------------------------------------------------
 
-// Search handles POST /api/search
-func (a *API) Search(c *gin.Context) {
-	var req SearchRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Please provide start and end airports"})
-		return
-	}
-
-	// Make sure start and end airports are in different cities
-	sameCity, err := a.DB.SameCity(req.Start, req.End)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Database error"})
-		return
-	}
-	if sameCity {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Start and end must be different cities"})
-		return
-	}
-
-	// Search for triangle travel options
-	input := flights.SearchInput{
-		Start:     req.Start,
-		End:       req.End,
-		StartDate: req.StartDate,
-		EndDate:   req.EndDate,
-		Cabin:     req.Cabin,
-		Alliance:  req.Alliance,
-	}
-
-	result, err := flights.FindTriangleTravel(a.DB, input)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Search failed"})
-		return
-	}
-
-	c.JSON(http.StatusOK, result)
-}
-
-// Cities handles GET /api/cities
-func (a *API) Cities(c *gin.Context) {
-	// Query all unique city codes
-	rows, err := a.DB.Query("SELECT DISTINCT city_code FROM iata_cities ORDER BY city_code")
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not load cities"})
-		return
-	}
-	defer rows.Close()
-
-	var cities []string
-	for rows.Next() {
-		var cityCode string
-		if err := rows.Scan(&cityCode); err == nil {
-			cities = append(cities, cityCode)
-		}
-	}
-
-	c.JSON(http.StatusOK, cities)
-}
-
-// OptimizeRequest holds either a natural-language prompt or a structured TripRequest
-// for the agentic multi-city award and positioning optimizer.
-type OptimizeRequest struct {
-	Prompt      string               `json:"prompt"`
-	TripRequest *flights.TripRequest `json:"tripRequest,omitempty"`
-}
-
-// OptimizeItinerary handles POST /api/optimize
+// LLMFlightSearch handles POST /api/llm/flights/search
 //
-// TODO(step-2 & step-3): Wire this handler to internal/agent.Orchestrator.RunBoundedOptimization
-// (when Prompt is provided) or directly to internal/flights.EvaluateTriangleArbitrage
-// (when a structured TripRequest is provided).
-func (a *API) OptimizeItinerary(c *gin.Context) {
-	var req OptimizeRequest
+// Function Stub:
+// Parses the user's natural language request (or structured inputs) and executes
+// the LLM flight discovery pipeline.
+//
+// TODO(api-llm-search):
+//  1. Add rate limiting / authentication per user session.
+//  2. Stream tokens via Server-Sent Events (SSE) or WebSockets when LLM is generating reasoning.
+//  3. Save user search history and preferred airports to session or database.
+func (a *API) LLMFlightSearch(c *gin.Context) {
+	var req llm.LLMSearchRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid optimization request payload"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid flight search parameters: " + err.Error()})
 		return
 	}
 
-	c.JSON(http.StatusNotImplemented, gin.H{
-		"error":   "Agentic multi-city award & positioning optimizer is not yet wired up",
-		"todo":    "See internal/flights/optimizer.go and internal/agent/orchestrator.go",
-		"request": req,
+	// STUB: Call LLM flight pipeline
+	resp, err := llm.ExecuteLLMFlightSearch(c.Request.Context(), req)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "LLM search failed: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, resp)
+}
+
+// ----------------------------------------------------------------------
+// Bookings Management Handlers (Function Stubs & TODOs)
+// ----------------------------------------------------------------------
+
+// ListBookings handles GET /api/bookings
+//
+// Function Stub:
+// Retrieves all travel bookings (flights, trains, buses) with optional filtering.
+//
+// TODO(api-bookings-list):
+//  1. Support pagination (offset, limit) for large reservation histories.
+//  2. Support sorting by departure_date, price, or carrier.
+//  3. Integrate live departure status updates (e.g. flight delays, platform changes).
+func (a *API) ListBookings(c *gin.Context) {
+	typeFilter := c.Query("type")
+	statusFilter := c.Query("status")
+	search := c.Query("search")
+
+	bookings, err := a.DB.ListBookings(typeFilter, statusFilter, search)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch bookings: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"bookings": bookings,
+		"count":    len(bookings),
 	})
+}
+
+// GetBooking handles GET /api/bookings/:id
+//
+// Function Stub:
+// Retrieves a single reservation by unique ID.
+//
+// TODO(api-booking-get):
+//  1. Enforce user tenancy / authorization checks.
+//  2. Fetch seat map or boarding pass barcode if available.
+func (a *API) GetBooking(c *gin.Context) {
+	id := c.Param("id")
+	booking, err := a.DB.GetBooking(id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Database error: " + err.Error()})
+		return
+	}
+	if booking == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Booking not found"})
+		return
+	}
+
+	c.JSON(http.StatusOK, booking)
+}
+
+// CreateBooking handles POST /api/bookings
+//
+// Function Stub:
+// Creates a new flight, bus, or train reservation.
+//
+// TODO(api-booking-create):
+//  1. Validate IATA airport / station codes and carrier legitimacy.
+//  2. Auto-generate standard PNR / confirmation code if omitted.
+//  3. Trigger booking confirmation email/webhook.
+//  4. Synchronize with external calendar (Google Calendar / Apple Calendar .ics).
+func (a *API) CreateBooking(c *gin.Context) {
+	var newBooking db.Booking
+	if err := c.ShouldBindJSON(&newBooking); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid booking payload: " + err.Error()})
+		return
+	}
+
+	if newBooking.PassengerName == "" || newBooking.Origin == "" || newBooking.Destination == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Passenger name, origin, and destination are required"})
+		return
+	}
+
+	created, err := a.DB.CreateBooking(newBooking)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create booking: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusCreated, created)
+}
+
+// UpdateBooking handles PUT /api/bookings/:id
+//
+// Function Stub:
+// Updates an existing reservation (seat assignment, status, notes).
+//
+// TODO(api-booking-update):
+//  1. Calculate change fees or fare differences according to carrier policy.
+//  2. Dispatch change notification alert to passenger.
+func (a *API) UpdateBooking(c *gin.Context) {
+	id := c.Param("id")
+	var updateData db.Booking
+	if err := c.ShouldBindJSON(&updateData); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid update payload: " + err.Error()})
+		return
+	}
+
+	updated, err := a.DB.UpdateBooking(id, updateData)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update booking: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, updated)
+}
+
+// DeleteBooking handles DELETE /api/bookings/:id
+//
+// Function Stub:
+// Cancels and removes a booking.
+//
+// TODO(api-booking-delete):
+//  1. Implement soft delete with cancellation reason tracking.
+//  2. Check refund eligibility (24-hour rule, flexible ticket rules).
+//  3. Release seat inventory back to provider.
+func (a *API) DeleteBooking(c *gin.Context) {
+	id := c.Param("id")
+	if err := a.DB.DeleteBooking(id); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete booking: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Booking deleted successfully", "id": id})
 }

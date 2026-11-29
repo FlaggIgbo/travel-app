@@ -1,5 +1,5 @@
 {
-  "name": "triangle-travel",
+  "name": "travel-app",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,9 +8,8 @@
     "build": "vite build",
     "preview": "vite preview --port 5173",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "seed": "go run ./cmd/seed",
     "server": "go run .",
-    "build:full": "npm run build && go build -o triangle_travel ."
+    "build:full": "npm run build && go build -o travel-app ."
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^3.0.9",

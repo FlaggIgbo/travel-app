@@ -1,4 +1,4 @@
-module triangle_travel
+module travel-app
 
 go 1.23.0
 

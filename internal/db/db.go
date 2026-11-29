@@ -2,215 +2,270 @@ package db
 
 import (
 	"database/sql"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-// DB wraps our SQLite database connection
+// Booking represents a reservation across flight, train, or bus.
+type Booking struct {
+	ID               string    `json:"id"`
+	Type             string    `json:"type"` // "flight", "train", "bus"
+	ConfirmationCode string    `json:"confirmationCode"`
+	Carrier          string    `json:"carrier"`
+	VehicleNumber    string    `json:"vehicleNumber"` // Flight #, train #, bus route
+	Origin           string    `json:"origin"`
+	OriginName       string    `json:"originName"`
+	Destination      string    `json:"destination"`
+	DestinationName  string    `json:"destinationName"`
+	DepartureTime    string    `json:"departureTime"`
+	ArrivalTime      string    `json:"arrivalTime"`
+	Seat             string    `json:"seat"`
+	CabinClass       string    `json:"cabinClass"`
+	PassengerName    string    `json:"passengerName"`
+	Price            float64   `json:"price"`
+	Currency         string    `json:"currency"`
+	Status           string    `json:"status"` // "confirmed", "upcoming", "completed", "cancelled"
+	Notes            string    `json:"notes"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
+}
+
+// DB wraps our SQLite database connection.
 type DB struct {
 	*sql.DB
 }
 
-// RouteRepository abstracts route graph and distance lookups so data ingestion
-// (cached SQLite, OpenFlights/airline timetable datasets, or live flight APIs)
-// is decoupled from core triangle optimization logic.
-//
-// TODO(step-1): Migrate internal/flights and internal/api to depend on RouteRepository
-// instead of concrete *db.DB, and add an external schedule/API adapter implementation.
-type RouteRepository interface {
-	GetCity(airportCode string) (string, error)
-	SameCity(airport1, airport2 string) (bool, error)
-	GetAirportsForCity(cityCode string) ([]string, error)
-	GetDistancesFrom(fromAirport string) (map[string]float64, error)
-	GetRoutesFrom(cityOrAirport, alliance string) ([]string, error)
-	GetRoutesFromWithFallback(cityOrAirport, alliance string) ([]string, error)
-	GetGroundBridgesFrom(fromAirport string, maxTransitMinutes int) ([]GroundBridge, error)
-	GetTransferPartners(currency string) ([]TransferPartnerRule, error)
-}
-
-// GroundBridge represents a regional rail or one-way car rental link between nearby airports.
-type GroundBridge struct {
-	FromIATA       string  `json:"fromIata"`
-	ToIATA         string  `json:"toIata"`
-	Mode           string  `json:"mode"` // e.g., "RAIL", "CAR_RENTAL", "BUS"
-	DistanceMiles  float64 `json:"distanceMiles"`
-	EstTransitMins int     `json:"estTransitMins"`
-	EstCashCostUSD float64 `json:"estCashCostUsd"`
-}
-
-// TransferPartnerRule encodes credit card or loyalty point transfer ratios and alliance mappings.
-type TransferPartnerRule struct {
-	SourceCurrency  string  `json:"sourceCurrency"`  // e.g., "CHASE_UR", "BILT", "AMEX_MR"
-	PartnerProgram  string  `json:"partnerProgram"`  // e.g., "AVIOS", "AADVANTAGE", "AEROPLAN"
-	Alliance        string  `json:"alliance"`        // e.g., "ONE_WORLD", "STAR_ALLIANCE", "SKY_TEAM"
-	TransferRatio   float64 `json:"transferRatio"`   // e.g., 1.0 for 1:1 transfers
-	BaselineCPP     float64 `json:"baselineCpp"`     // Baseline cents-per-point threshold
-}
-
-// Ensure *DB satisfies RouteRepository at compile time.
-var _ RouteRepository = (*DB)(nil)
-
-// New opens a connection to the SQLite database
+// New opens and initializes the SQLite database.
 func New(dataDir string) (*DB, error) {
-	dbPath := filepath.Join(dataDir, "db", "data.sqlite3")
+	dbDir := filepath.Join(dataDir, "db")
+	if err := os.MkdirAll(dbDir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create db directory: %w", err)
+	}
+
+	dbPath := filepath.Join(dbDir, "data.sqlite3")
 	database, err := sql.Open("sqlite", dbPath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
 	}
 
-	// Check if the connection works
-	err = database.Ping()
-	if err != nil {
+	if err := database.Ping(); err != nil {
 		database.Close()
-		return nil, err
+		return nil, fmt.Errorf("failed to ping sqlite database: %w", err)
 	}
 
-	return &DB{database}, nil
+	wrapped := &DB{database}
+	if err := wrapped.initSchemaAndSeed(dbDir); err != nil {
+		// Log warning but proceed if schema is already ready
+		fmt.Printf("Notice: DB schema init: %v\n", err)
+	}
+
+	return wrapped, nil
 }
 
-// GetCity returns the city code for an airport code
-func (d *DB) GetCity(airportCode string) (string, error) {
-	var cityCode string
-	query := "SELECT city_code FROM iata_cities WHERE airport_code = ? LIMIT 1"
-	err := d.QueryRow(query, airportCode).Scan(&cityCode)
-	if err == sql.ErrNoRows {
-		// If not found, use airport code itself
-		return airportCode, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return cityCode, nil
-}
-
-// SameCity checks if two airports are in the same city
-func (d *DB) SameCity(airport1, airport2 string) (bool, error) {
-	if airport1 == airport2 {
-		return true, nil
-	}
-
-	city1, err := d.GetCity(airport1)
-	if err != nil {
-		return false, err
-	}
-
-	city2, err := d.GetCity(airport2)
-	if err != nil {
-		return false, err
-	}
-
-	return city1 == city2, nil
-}
-
-// GetAirportsForCity returns all airport codes in a city
-func (d *DB) GetAirportsForCity(cityCode string) ([]string, error) {
-	query := "SELECT airport_code FROM iata_cities WHERE city_code = ? ORDER BY airport_code"
-	rows, err := d.Query(query, cityCode)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var airports []string
-	for rows.Next() {
-		var code string
-		if err := rows.Scan(&code); err == nil {
-			airports = append(airports, code)
+func (d *DB) initSchemaAndSeed(dbDir string) error {
+	schemaPath := filepath.Join(dbDir, "schema.sql")
+	if schemaBytes, err := os.ReadFile(schemaPath); err == nil {
+		if _, err := d.Exec(string(schemaBytes)); err != nil {
+			return fmt.Errorf("schema execution failed: %w", err)
 		}
 	}
 
-	// If no airports found, return cityCode itself
-	if len(airports) == 0 {
-		airports = append(airports, cityCode)
-	}
-
-	return airports, nil
-}
-
-// GetDistancesFrom returns a map of destination -> distance in miles
-func (d *DB) GetDistancesFrom(fromAirport string) (map[string]float64, error) {
-	query := "SELECT to_iata, distance_miles FROM distances WHERE from_iata = ?"
-	rows, err := d.Query(query, fromAirport)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	distances := make(map[string]float64)
-	for rows.Next() {
-		var toAirport string
-		var distance float64
-		if err := rows.Scan(&toAirport, &distance); err == nil {
-			distances[toAirport] = distance
-		}
-	}
-
-	return distances, nil
-}
-
-// GetRoutesFrom returns reachable destinations for a city and alliance
-func (d *DB) GetRoutesFrom(cityOrAirport, alliance string) ([]string, error) {
-	query := "SELECT route_to FROM city_routes WHERE city_iata = ? AND alliance = ? ORDER BY route_to"
-	rows, err := d.Query(query, cityOrAirport, alliance)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var routes []string
-	for rows.Next() {
-		var destination string
-		if err := rows.Scan(&destination); err == nil {
-			routes = append(routes, destination)
-		}
-	}
-
-	return routes, nil
-}
-
-// GetRoutesFromWithFallback checks city first, then each airport in that city
-func (d *DB) GetRoutesFromWithFallback(cityOrAirport, alliance string) ([]string, error) {
-	// Try direct lookup first
-	routes, err := d.GetRoutesFrom(cityOrAirport, alliance)
-	if err != nil || len(routes) > 0 {
-		return routes, err
-	}
-
-	// Otherwise, find all airports in the city
-	airports, err := d.GetAirportsForCity(cityOrAirport)
-	if err != nil {
-		return nil, err
-	}
-
-	// Collect unique routes
-	seen := make(map[string]bool)
-	var allRoutes []string
-
-	for _, airport := range airports {
-		airportRoutes, _ := d.GetRoutesFrom(airport, alliance)
-		for _, destination := range airportRoutes {
-			if !seen[destination] {
-				seen[destination] = true
-				allRoutes = append(allRoutes, destination)
+	// Check if bookings table has rows; if not, seed it
+	var count int
+	err := d.QueryRow("SELECT COUNT(*) FROM bookings").Scan(&count)
+	if err != nil || count == 0 {
+		seedPath := filepath.Join(dbDir, "seed_data.sql")
+		if seedBytes, err := os.ReadFile(seedPath); err == nil {
+			if _, err := d.Exec(string(seedBytes)); err != nil {
+				return fmt.Errorf("seed execution failed: %w", err)
 			}
 		}
 	}
 
-	return allRoutes, nil
+	return nil
 }
 
-// GetGroundBridgesFrom returns multi-modal ground transit links (regional rail, one-way car rental)
-// from an airport that unlock alternative departure hubs for open-jaw award redemptions.
-func (d *DB) GetGroundBridgesFrom(fromAirport string, maxTransitMinutes int) ([]GroundBridge, error) {
-	// TODO(multi-modal-bridging): Query ground_bridges table (or compute from distances + rail schedules)
-	// instead of relying solely on straight-line 55-300 mile radius checks.
-	return nil, nil
+// ListBookings queries bookings with optional type, status, and text search filters.
+func (d *DB) ListBookings(typeFilter, statusFilter, search string) ([]Booking, error) {
+	query := `SELECT id, type, confirmation_code, carrier, vehicle_number,
+		origin, origin_name, destination, destination_name,
+		departure_time, arrival_time, seat, cabin_class,
+		passenger_name, price, currency, status, notes,
+		created_at, updated_at
+		FROM bookings WHERE 1=1`
+
+	var args []any
+
+	if typeFilter != "" && typeFilter != "all" {
+		query += " AND type = ?"
+		args = append(args, strings.ToLower(typeFilter))
+	}
+
+	if statusFilter != "" && statusFilter != "all" {
+		query += " AND status = ?"
+		args = append(args, strings.ToLower(statusFilter))
+	}
+
+	if search != "" {
+		searchPattern := "%" + strings.ToLower(search) + "%"
+		query += ` AND (
+			LOWER(confirmation_code) LIKE ? OR
+			LOWER(carrier) LIKE ? OR
+			LOWER(vehicle_number) LIKE ? OR
+			LOWER(origin) LIKE ? OR
+			LOWER(origin_name) LIKE ? OR
+			LOWER(destination) LIKE ? OR
+			LOWER(destination_name) LIKE ? OR
+			LOWER(passenger_name) LIKE ?
+		)`
+		for i := 0; i < 8; i++ {
+			args = append(args, searchPattern)
+		}
+	}
+
+	query += " ORDER BY departure_time ASC"
+
+	rows, err := d.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var bookings []Booking
+	for rows.Next() {
+		var b Booking
+		var createdAt, updatedAt sql.NullTime
+		err := rows.Scan(
+			&b.ID, &b.Type, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
+			&b.Origin, &b.OriginName, &b.Destination, &b.DestinationName,
+			&b.DepartureTime, &b.ArrivalTime, &b.Seat, &b.CabinClass,
+			&b.PassengerName, &b.Price, &b.Currency, &b.Status, &b.Notes,
+			&createdAt, &updatedAt,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if createdAt.Valid {
+			b.CreatedAt = createdAt.Time
+		}
+		if updatedAt.Valid {
+			b.UpdatedAt = updatedAt.Time
+		}
+		bookings = append(bookings, b)
+	}
+
+	return bookings, nil
 }
 
-// GetTransferPartners returns loyalty transfer partner rules and alliance networks for a given point currency.
-func (d *DB) GetTransferPartners(currency string) ([]TransferPartnerRule, error) {
-	// TODO(loyalty-routing): Query loyalty_transfer_partners table to filter out low-value redemptions
-	// and match transfer currencies (Chase, Bilt, Avios, AAdvantage) with alliance direct routes.
-	return nil, nil
+// GetBooking retrieves a single booking by ID.
+func (d *DB) GetBooking(id string) (*Booking, error) {
+	query := `SELECT id, type, confirmation_code, carrier, vehicle_number,
+		origin, origin_name, destination, destination_name,
+		departure_time, arrival_time, seat, cabin_class,
+		passenger_name, price, currency, status, notes,
+		created_at, updated_at
+		FROM bookings WHERE id = ? LIMIT 1`
+
+	var b Booking
+	var createdAt, updatedAt sql.NullTime
+	err := d.QueryRow(query, id).Scan(
+		&b.ID, &b.Type, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
+		&b.Origin, &b.OriginName, &b.Destination, &b.DestinationName,
+		&b.DepartureTime, &b.ArrivalTime, &b.Seat, &b.CabinClass,
+		&b.PassengerName, &b.Price, &b.Currency, &b.Status, &b.Notes,
+		&createdAt, &updatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if createdAt.Valid {
+		b.CreatedAt = createdAt.Time
+	}
+	if updatedAt.Valid {
+		b.UpdatedAt = updatedAt.Time
+	}
+	return &b, nil
+}
+
+// CreateBooking inserts a new reservation into the database.
+func (d *DB) CreateBooking(b Booking) (*Booking, error) {
+	if b.ID == "" {
+		b.ID = fmt.Sprintf("bk-%d", time.Now().UnixNano()%1000000)
+	}
+	if b.Currency == "" {
+		b.Currency = "USD"
+	}
+	if b.Status == "" {
+		b.Status = "confirmed"
+	}
+
+	query := `INSERT INTO bookings (
+		id, type, confirmation_code, carrier, vehicle_number,
+		origin, origin_name, destination, destination_name,
+		departure_time, arrival_time, seat, cabin_class,
+		passenger_name, price, currency, status, notes,
+		created_at, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+
+	_, err := d.Exec(query,
+		b.ID, b.Type, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
+		b.Origin, b.OriginName, b.Destination, b.DestinationName,
+		b.DepartureTime, b.ArrivalTime, b.Seat, b.CabinClass,
+		b.PassengerName, b.Price, b.Currency, b.Status, b.Notes,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return d.GetBooking(b.ID)
+}
+
+// UpdateBooking modifies an existing reservation.
+func (d *DB) UpdateBooking(id string, b Booking) (*Booking, error) {
+	query := `UPDATE bookings SET
+		type = ?, confirmation_code = ?, carrier = ?, vehicle_number = ?,
+		origin = ?, origin_name = ?, destination = ?, destination_name = ?,
+		departure_time = ?, arrival_time = ?, seat = ?, cabin_class = ?,
+		passenger_name = ?, price = ?, currency = ?, status = ?, notes = ?,
+		updated_at = CURRENT_TIMESTAMP
+		WHERE id = ?`
+
+	res, err := d.Exec(query,
+		b.Type, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
+		b.Origin, b.OriginName, b.Destination, b.DestinationName,
+		b.DepartureTime, b.ArrivalTime, b.Seat, b.CabinClass,
+		b.PassengerName, b.Price, b.Currency, b.Status, b.Notes,
+		id,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	rowsAffected, _ := res.RowsAffected()
+	if rowsAffected == 0 {
+		return nil, sql.ErrNoRows
+	}
+
+	return d.GetBooking(id)
+}
+
+// DeleteBooking deletes a reservation by ID.
+func (d *DB) DeleteBooking(id string) error {
+	res, err := d.Exec("DELETE FROM bookings WHERE id = ?", id)
+	if err != nil {
+		return err
+	}
+	rowsAffected, _ := res.RowsAffected()
+	if rowsAffected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }

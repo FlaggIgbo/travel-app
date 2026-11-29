@@ -1,8 +1,8 @@
 package main
 
-import "triangle_travel/internal/server"
+import "travel-app/internal/server"
 
 func main() {
-	// Start the web server
+	// Start the travel app server
 	server.Run()
 }

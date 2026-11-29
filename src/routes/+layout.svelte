@@ -1,43 +1,320 @@
 <script lang="ts">
   import '../app.css';
+  import { page } from '$app/stores';
+
+  let { children } = $props();
+
+  // ----------------------------------------------------------------------
+  // Header Navigation & Shell Function Stubs & TODOs
+  // ----------------------------------------------------------------------
+
+  // Current currency
+  let selectedCurrency = $state('USD');
+
+  /**
+   * FUNCTION STUB: Switch currency preference across app.
+   *
+   * TODO(nav-currency):
+   *  1. Fetch live FX rates from foreign exchange API (e.g. Open Exchange Rates).
+   *  2. Persist chosen currency in localStorage or user profile.
+   *  3. Broadcast currency change event or update global store.
+   */
+  function handleCurrencySwitch(newCurrency: string) {
+    // STUB: update state
+    selectedCurrency = newCurrency;
+    console.log(`[STUB] Currency changed to ${newCurrency}`);
+  }
+
+  /**
+   * FUNCTION STUB: Handle user authentication modal/login.
+   *
+   * TODO(nav-auth):
+   *  1. Open OAuth provider popup (Google / Apple / Email SSO).
+   *  2. Sync user profile and saved passenger details.
+   */
+  function handleUserAuth() {
+    // STUB: Alert user
+    alert('TODO: Implement User Authentication & Passenger Profile sync');
+  }
+
+  /**
+   * FUNCTION STUB: Fetch user travel alerts & notification count.
+   *
+   * TODO(nav-notifications):
+   *  1. Connect to WebSocket / SSE endpoint for live flight delays or gate changes.
+   *  2. Render notification dropdown drawer.
+   */
+  function handleNotificationsToggle() {
+    // STUB:
+    console.log('[STUB] Toggle notification drawer');
+  }
 </script>
 
-<div class="app">
-  <header class="nav-header">
-    <a href="/" class="logo">✈️ Triangle Travel</a>
+<div class="layout">
+  <header class="top-nav">
+    <div class="nav-container">
+      <div class="brand-group">
+        <a href="/" class="kayak-logo">
+          <span class="block-letter">K</span>
+          <span class="block-letter">A</span>
+          <span class="block-letter">Y</span>
+          <span class="block-letter">A</span>
+          <span class="block-letter">K</span>
+          <span class="brand-sub">TRAVEL</span>
+        </a>
+
+        <nav class="main-tabs">
+          <a
+            href="/"
+            class="tab-link"
+            class:active={$page.url.pathname === '/'}
+          >
+            <span class="tab-icon">✈️</span> Flights
+          </a>
+          <a
+            href="/bookings"
+            class="tab-link"
+            class:active={$page.url.pathname.startsWith('/bookings')}
+          >
+            <span class="tab-icon">📋</span> Manage Bookings
+            <span class="badge">Multi-Modal</span>
+          </a>
+        </nav>
+      </div>
+
+      <div class="nav-actions">
+        <!-- Currency Selector Stub -->
+        <select
+          class="currency-select"
+          value={selectedCurrency}
+          onchange={(e) => handleCurrencySwitch(e.currentTarget.value)}
+          aria-label="Select currency"
+        >
+          <option value="USD">USD ($)</option>
+          <option value="EUR">EUR (€)</option>
+          <option value="GBP">GBP (£)</option>
+          <option value="JPY">JPY (¥)</option>
+        </select>
+
+        <button class="icon-btn" onclick={handleNotificationsToggle} title="Travel Alerts">
+          🔔
+        </button>
+
+        <button class="signin-btn" onclick={handleUserAuth}>
+          Sign In
+        </button>
+      </div>
+    </div>
   </header>
-  <main class="content">
-    <slot />
+
+  <main class="page-content">
+    {@render children()}
   </main>
+
+  <footer class="app-footer">
+    <div class="footer-container">
+      <div class="footer-brand">
+        <p><strong>KAYAK Travel Clone</strong> — Multi-modal travel management with LLM flight search stubs.</p>
+        <p class="copyright">© 2026 Travel App. Function Stubs & TODOs architecture.</p>
+      </div>
+      <div class="footer-links">
+        <a href="/">Flight Finder</a>
+        <a href="/bookings">Bookings Hub (Flights, Buses, Trains)</a>
+        <a href="https://github.com/FlaggIgbo/travel-app" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
 </div>
 
 <style>
-  .app {
-    min-height: 100vh;
+  .layout {
     display: flex;
     flex-direction: column;
+    min-height: 100vh;
   }
 
-  .nav-header {
+  .top-nav {
+    background-color: var(--surface);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 100;
+  }
+
+  .nav-container {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 0.75rem 1.5rem;
     display: flex;
     align-items: center;
-    padding: 1rem 1.5rem;
-    background: var(--surface);
-    border-bottom: 1px solid var(--border);
+    justify-content: space-between;
+    gap: 1.5rem;
   }
 
-  .logo {
-    font-weight: 700;
-    font-size: 1.25rem;
-    color: var(--text);
+  .brand-group {
+    display: flex;
+    align-items: center;
+    gap: 2rem;
+  }
+
+  .kayak-logo {
+    display: flex;
+    align-items: center;
+    gap: 2px;
     text-decoration: none;
   }
 
-  .logo:hover {
-    color: var(--accent);
+  .block-letter {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 30px;
+    background-color: var(--kayak-orange);
+    color: #ffffff;
+    font-weight: 900;
+    font-size: 1.1rem;
+    border-radius: 3px;
+    letter-spacing: -0.5px;
   }
 
-  .content {
+  .brand-sub {
+    margin-left: 8px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: var(--text-muted);
+  }
+
+  .main-tabs {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .tab-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.5rem 0.9rem;
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+    font-size: 0.95rem;
+    font-weight: 600;
+    transition: all 0.15s ease;
+  }
+
+  .tab-link:hover {
+    color: var(--text);
+    background-color: var(--surface-alt);
+  }
+
+  .tab-link.active {
+    color: var(--kayak-orange);
+    background-color: var(--kayak-orange-soft);
+  }
+
+  .badge {
+    font-size: 0.7rem;
+    padding: 2px 6px;
+    background: var(--surface-alt);
+    color: var(--kayak-orange);
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    margin-left: 2px;
+  }
+
+  .nav-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  .currency-select {
+    background-color: var(--surface-alt);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 0.4rem 0.6rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.85rem;
+    cursor: pointer;
+  }
+
+  .icon-btn {
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 0.4rem 0.6rem;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    font-size: 0.9rem;
+  }
+
+  .signin-btn {
+    background-color: var(--surface-alt);
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 0.45rem 1rem;
+    border-radius: var(--radius-sm);
+    font-weight: 600;
+    font-size: 0.9rem;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .signin-btn:hover {
+    border-color: var(--kayak-orange);
+    color: var(--kayak-orange);
+  }
+
+  .page-content {
     flex: 1;
+  }
+
+  .app-footer {
+    background-color: var(--surface);
+    border-top: 1px solid var(--border);
+    margin-top: 3rem;
+    padding: 2rem 1.5rem;
+  }
+
+  .footer-container {
+    max-width: 1200px;
+    margin: 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+  }
+
+  .copyright {
+    margin-top: 0.35rem;
+    font-size: 0.8rem;
+  }
+
+  .footer-links {
+    display: flex;
+    gap: 1.25rem;
+  }
+
+  .footer-links a:hover {
+    color: var(--kayak-orange);
+  }
+
+  @media (max-width: 768px) {
+    .nav-container {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.75rem;
+    }
+    .brand-group {
+      justify-content: space-between;
+    }
+    .nav-actions {
+      justify-content: flex-end;
+    }
   }
 </style>
