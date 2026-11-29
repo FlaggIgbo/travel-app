@@ -707,7 +707,7 @@
   }
 
   .action-btn-primary {
-    background-color: var(--kayak-orange);
+    background-color: var(--brand-primary);
     color: #ffffff;
     border: none;
     padding: 0.65rem 1.25rem;
@@ -719,7 +719,7 @@
   }
 
   .action-btn-primary:hover {
-    background-color: var(--kayak-orange-hover);
+    background-color: var(--brand-primary-hover);
   }
 
   .action-btn-secondary {
@@ -735,8 +735,8 @@
   }
 
   .action-btn-secondary:hover {
-    border-color: var(--kayak-orange);
-    color: var(--kayak-orange);
+    border-color: var(--brand-primary);
+    color: var(--brand-primary);
   }
 
   /* Metrics */
@@ -777,7 +777,7 @@
   }
 
   .metric-value.active-val {
-    color: var(--kayak-orange);
+    color: var(--brand-primary);
   }
 
   /* Filters */
@@ -824,8 +824,8 @@
   }
 
   .type-tab.active {
-    background-color: var(--kayak-orange-soft);
-    color: var(--kayak-orange);
+    background-color: var(--brand-primary-soft);
+    color: var(--brand-primary);
   }
 
   .filter-controls-row {
@@ -882,8 +882,8 @@
 
   .status-pill.active {
     background-color: var(--surface-alt);
-    border-color: var(--kayak-orange);
-    color: var(--kayak-orange);
+    border-color: var(--brand-primary);
+    color: var(--brand-primary);
   }
 
   /* Content */
@@ -966,7 +966,7 @@
   .mode-tag {
     font-size: 0.7rem;
     font-weight: 800;
-    color: var(--kayak-orange);
+    color: var(--brand-primary);
     letter-spacing: 0.5px;
   }
 
@@ -1030,8 +1030,8 @@
   }
 
   .pnr-badge:hover {
-    color: var(--kayak-orange);
-    border-color: var(--kayak-orange);
+    color: var(--brand-primary);
+    border-color: var(--brand-primary);
   }
 
   .journey-row {
@@ -1070,7 +1070,7 @@
 
   .journey-time {
     font-size: 0.75rem;
-    color: var(--kayak-orange);
+    color: var(--brand-primary);
     font-weight: 600;
     margin-top: 0.2rem;
   }
@@ -1119,7 +1119,7 @@
   }
 
   .price-val {
-    color: var(--kayak-orange);
+    color: var(--brand-primary);
     font-weight: 800;
   }
 
@@ -1177,7 +1177,7 @@
   }
 
   .btn-subtle:hover {
-    border-color: var(--kayak-orange);
+    border-color: var(--brand-primary);
   }
 
   .btn-danger {
@@ -1224,7 +1224,7 @@
     width: 36px;
     height: 36px;
     border: 3px solid var(--border);
-    border-top-color: var(--kayak-orange);
+    border-top-color: var(--brand-primary);
     border-radius: 50%;
     animation: spin 0.8s linear infinite;
   }
@@ -1318,7 +1318,7 @@
   }
 
   .modal-input:focus, .modal-textarea:focus {
-    border-color: var(--kayak-orange);
+    border-color: var(--brand-primary);
   }
 
   .modal-textarea {

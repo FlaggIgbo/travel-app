@@ -1,10 +1,10 @@
 # travel-app
 
-A pseudo-Kayak travel application prototype featuring LLM-assisted flight discovery and multi-modal reservation management.
+A modern travel application prototype featuring LLM-assisted flight discovery and multi-modal reservation management.
 
 ## Overview
 
-- **Flight Search**: Kayak-style interface with natural language LLM search function stubs and TODOs.
+- **Flight Search**: Clean search interface with natural language LLM search function stubs and TODOs.
 - **Bookings Management**: Unified dashboard to manage reservations across flights, trains, and buses.
 - **Stack**: Go (Gin, SQLite) backend with a SvelteKit (TypeScript) frontend.
 

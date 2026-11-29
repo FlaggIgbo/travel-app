@@ -20,7 +20,7 @@
     currency: string;
     cabinClass: string;
     bookingLink: string;
-    kayakUrl: string;
+    partnerUrl: string;
     llmRecommendationReason: string;
     tags: string[];
   }
@@ -92,7 +92,6 @@
     }
 
     try {
-      // STUB: In production, this calls the backend API endpoint
       const res = await fetch('/api/llm/flights/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -128,7 +127,6 @@
    *  2. Automatically re-trigger search if auto-refresh is enabled in user settings.
    */
   function handleSwapAirports() {
-    // STUB: Swap variables
     const temp = origin;
     origin = destination;
     destination = temp;
@@ -146,13 +144,11 @@
     activeSort = sortBy;
     if (!searchResponse || !searchResponse.results) return;
 
-    // STUB: In-memory sorting simulation
     if (sortBy === 'price') {
       searchResponse.results.sort((a, b) => a.price - b.price);
     } else if (sortBy === 'duration') {
       searchResponse.results.sort((a, b) => a.duration.localeCompare(b.duration));
     } else {
-      // Default 'best'
       searchResponse.results.sort((a, b) => (b.tags.includes('Best') ? 1 : 0) - (a.tags.includes('Best') ? 1 : 0));
     }
     console.log(`[STUB] Sorted flights by ${sortBy}`);
@@ -169,7 +165,6 @@
    */
   async function handleBookFlight(flight: FlightResult) {
     try {
-      // STUB: Direct booking creation
       const res = await fetch('/api/bookings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -189,7 +184,7 @@
           passengerName: 'Alex Rivers',
           price: flight.price,
           status: 'confirmed',
-          notes: `Booked via Kayak clone: ${flight.llmRecommendationReason}`
+          notes: `Booked via Travel App: ${flight.llmRecommendationReason}`
         })
       });
 
@@ -210,20 +205,19 @@
    *
    * TODO(price-alert):
    *  1. Subscribe user email to fare tracker cron worker.
-   *  2. Display historical price trend chart (Kayak price predictor: "Buy now or wait?").
+   *  2. Display historical price trend chart (Fare price predictor: "Buy now or wait?").
    */
   function handleSetPriceAlert() {
     alert(`[STUB] TODO: Created price alert for ${origin} → ${destination}. You will be notified if fares drop!`);
   }
 
   onMount(() => {
-    // Initial search stub run
     handleLLMFlightSearch();
   });
 </script>
 
 <div class="search-page">
-  <!-- Kayak Search Banner -->
+  <!-- Flight Search Banner -->
   <section class="hero-section">
     <div class="hero-container">
       <h1 class="hero-title">Search hundreds of travel sites at once.</h1>
@@ -480,14 +474,16 @@
                     >
                       Book & Reserve (Stub)
                     </button>
-                    <a
-                      href={flight.kayakUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="kayak-ext-link"
-                    >
-                      View on Kayak ↗
-                    </a>
+                    {#if flight.partnerUrl || flight.bookingLink}
+                      <a
+                        href={flight.partnerUrl || flight.bookingLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="partner-ext-link"
+                      >
+                        View Deal ↗
+                      </a>
+                    {/if}
                   </div>
                 </div>
               </div>
@@ -577,8 +573,8 @@
 
   .price-alert-pill {
     background: transparent;
-    color: var(--kayak-orange);
-    border: 1px solid var(--kayak-orange);
+    color: var(--brand-primary);
+    border: 1px solid var(--brand-primary);
     padding: 0.35rem 0.85rem;
     border-radius: 20px;
     font-size: 0.85rem;
@@ -588,7 +584,7 @@
   }
 
   .price-alert-pill:hover {
-    background-color: var(--kayak-orange-soft);
+    background-color: var(--brand-primary-soft);
   }
 
   .inputs-row {
@@ -644,13 +640,13 @@
   }
 
   .swap-btn:hover {
-    border-color: var(--kayak-orange);
-    color: var(--kayak-orange);
+    border-color: var(--brand-primary);
+    color: var(--brand-primary);
     transform: rotate(180deg);
   }
 
   .search-submit-btn {
-    background-color: var(--kayak-orange);
+    background-color: var(--brand-primary);
     color: #ffffff;
     border: none;
     padding: 0.95rem 1.75rem;
@@ -663,7 +659,7 @@
   }
 
   .search-submit-btn:hover:not(:disabled) {
-    background-color: var(--kayak-orange-hover);
+    background-color: var(--brand-primary-hover);
   }
 
   .search-submit-btn:disabled {
@@ -694,7 +690,7 @@
   .ai-prompt-title {
     font-size: 0.85rem;
     font-weight: 700;
-    color: var(--kayak-orange);
+    color: var(--brand-primary);
     text-transform: uppercase;
     letter-spacing: 0.5px;
   }
@@ -716,13 +712,13 @@
   }
 
   .ai-input:focus {
-    border-color: var(--kayak-orange);
+    border-color: var(--brand-primary);
   }
 
   .ai-search-btn {
     background-color: var(--surface-alt);
-    border: 1px solid var(--kayak-orange);
-    color: var(--kayak-orange);
+    border: 1px solid var(--brand-primary);
+    color: var(--brand-primary);
     font-weight: 700;
     padding: 0.75rem 1.5rem;
     border-radius: var(--radius-md);
@@ -731,7 +727,7 @@
   }
 
   .ai-search-btn:hover:not(:disabled) {
-    background-color: var(--kayak-orange);
+    background-color: var(--brand-primary);
     color: #ffffff;
   }
 
@@ -760,7 +756,7 @@
 
   .prompt-chip:hover {
     color: var(--text);
-    border-color: var(--kayak-orange);
+    border-color: var(--brand-primary);
   }
 
   /* Results section */
@@ -805,7 +801,7 @@
   .ai-summary-card {
     background-color: var(--surface);
     border: 1px solid var(--border);
-    border-left: 4px solid var(--kayak-orange);
+    border-left: 4px solid var(--brand-primary);
     border-radius: var(--radius-md);
     padding: 1.25rem;
     display: flex;
@@ -820,7 +816,7 @@
   }
 
   .badge-ai {
-    background-color: var(--kayak-orange);
+    background-color: var(--brand-primary);
     color: #ffffff;
     font-size: 0.75rem;
     font-weight: 800;
@@ -877,7 +873,7 @@
   }
 
   .follow-up-chip:hover {
-    border-color: var(--kayak-orange);
+    border-color: var(--brand-primary);
   }
 
   /* Sort bar */
@@ -920,7 +916,7 @@
 
   .sort-tab.active {
     background-color: var(--surface-alt);
-    border-bottom: 3px solid var(--kayak-orange);
+    border-bottom: 3px solid var(--brand-primary);
   }
 
   .sort-label {
@@ -984,9 +980,9 @@
   }
 
   .tag-pill.ai-tag {
-    background-color: var(--kayak-orange-soft);
-    border-color: var(--kayak-orange);
-    color: var(--kayak-orange);
+    background-color: var(--brand-primary-soft);
+    border-color: var(--brand-primary);
+    color: var(--brand-primary);
   }
 
   .airline-brand {
@@ -997,7 +993,7 @@
 
   .carrier-badge {
     background-color: var(--surface-alt);
-    color: var(--kayak-orange);
+    color: var(--brand-primary);
     font-weight: 800;
     font-size: 0.75rem;
     padding: 2px 6px;
@@ -1032,7 +1028,7 @@
   .airport-code {
     font-size: 0.95rem;
     font-weight: 700;
-    color: var(--kayak-orange);
+    color: var(--brand-primary);
   }
 
   .city-name {
@@ -1065,7 +1061,7 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background-color: var(--kayak-orange);
+    background-color: var(--brand-primary);
   }
 
   .line {
@@ -1105,7 +1101,7 @@
   .price-display {
     display: flex;
     align-items: baseline;
-    color: var(--kayak-orange);
+    color: var(--brand-primary);
   }
 
   .currency-symbol {
@@ -1131,7 +1127,7 @@
   }
 
   .book-btn {
-    background-color: var(--kayak-orange);
+    background-color: var(--brand-primary);
     color: #ffffff;
     border: none;
     padding: 0.5rem 0.9rem;
@@ -1143,10 +1139,10 @@
   }
 
   .book-btn:hover {
-    background-color: var(--kayak-orange-hover);
+    background-color: var(--brand-primary-hover);
   }
 
-  .kayak-ext-link {
+  .partner-ext-link {
     background-color: var(--surface-alt);
     border: 1px solid var(--border);
     color: var(--text-muted);
@@ -1158,7 +1154,7 @@
     align-items: center;
   }
 
-  .kayak-ext-link:hover {
+  .partner-ext-link:hover {
     color: var(--text);
     border-color: var(--text-muted);
   }
@@ -1175,7 +1171,7 @@
   }
 
   .sparkle-tiny {
-    color: var(--kayak-orange);
+    color: var(--brand-primary);
   }
 
   .loading-state {
@@ -1191,7 +1187,7 @@
     width: 36px;
     height: 36px;
     border: 3px solid var(--border);
-    border-top-color: var(--kayak-orange);
+    border-top-color: var(--brand-primary);
     border-radius: 50%;
     animation: spin 0.8s linear infinite;
   }

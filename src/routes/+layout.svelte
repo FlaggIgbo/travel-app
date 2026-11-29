@@ -20,7 +20,6 @@
    *  3. Broadcast currency change event or update global store.
    */
   function handleCurrencySwitch(newCurrency: string) {
-    // STUB: update state
     selectedCurrency = newCurrency;
     console.log(`[STUB] Currency changed to ${newCurrency}`);
   }
@@ -33,7 +32,6 @@
    *  2. Sync user profile and saved passenger details.
    */
   function handleUserAuth() {
-    // STUB: Alert user
     alert('TODO: Implement User Authentication & Passenger Profile sync');
   }
 
@@ -45,7 +43,6 @@
    *  2. Render notification dropdown drawer.
    */
   function handleNotificationsToggle() {
-    // STUB:
     console.log('[STUB] Toggle notification drawer');
   }
 </script>
@@ -54,13 +51,14 @@
   <header class="top-nav">
     <div class="nav-container">
       <div class="brand-group">
-        <a href="/" class="kayak-logo">
-          <span class="block-letter">K</span>
+        <a href="/" class="brand-logo">
+          <span class="block-letter">T</span>
+          <span class="block-letter">R</span>
           <span class="block-letter">A</span>
-          <span class="block-letter">Y</span>
-          <span class="block-letter">A</span>
-          <span class="block-letter">K</span>
-          <span class="brand-sub">TRAVEL</span>
+          <span class="block-letter">V</span>
+          <span class="block-letter">E</span>
+          <span class="block-letter">L</span>
+          <span class="brand-sub">APP</span>
         </a>
 
         <nav class="main-tabs">
@@ -114,7 +112,7 @@
   <footer class="app-footer">
     <div class="footer-container">
       <div class="footer-brand">
-        <p><strong>KAYAK Travel Clone</strong> — Multi-modal travel management with LLM flight search stubs.</p>
+        <p><strong>Travel App</strong> — Multi-modal travel management with LLM flight search stubs.</p>
         <p class="copyright">© 2026 Travel App. Function Stubs & TODOs architecture.</p>
       </div>
       <div class="footer-links">
@@ -157,7 +155,7 @@
     gap: 2rem;
   }
 
-  .kayak-logo {
+  .brand-logo {
     display: flex;
     align-items: center;
     gap: 2px;
@@ -168,12 +166,12 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 26px;
-    height: 30px;
-    background-color: var(--kayak-orange);
+    width: 24px;
+    height: 28px;
+    background-color: var(--brand-primary);
     color: #ffffff;
     font-weight: 900;
-    font-size: 1.1rem;
+    font-size: 1rem;
     border-radius: 3px;
     letter-spacing: -0.5px;
   }
@@ -210,15 +208,15 @@
   }
 
   .tab-link.active {
-    color: var(--kayak-orange);
-    background-color: var(--kayak-orange-soft);
+    color: var(--brand-primary);
+    background-color: var(--brand-primary-soft);
   }
 
   .badge {
     font-size: 0.7rem;
     padding: 2px 6px;
     background: var(--surface-alt);
-    color: var(--kayak-orange);
+    color: var(--brand-primary);
     border-radius: 10px;
     border: 1px solid var(--border);
     margin-left: 2px;
@@ -263,8 +261,8 @@
   }
 
   .signin-btn:hover {
-    border-color: var(--kayak-orange);
-    color: var(--kayak-orange);
+    border-color: var(--brand-primary);
+    color: var(--brand-primary);
   }
 
   .page-content {
@@ -301,7 +299,7 @@
   }
 
   .footer-links a:hover {
-    color: var(--kayak-orange);
+    color: var(--brand-primary);
   }
 
   @media (max-width: 768px) {

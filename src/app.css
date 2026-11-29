@@ -1,7 +1,7 @@
 :root {
-  --kayak-orange: #ff690f;
-  --kayak-orange-hover: #ff7d2e;
-  --kayak-orange-soft: rgba(255, 105, 15, 0.12);
+  --brand-primary: #ff690f;
+  --brand-primary-hover: #ff7d2e;
+  --brand-primary-soft: rgba(255, 105, 15, 0.12);
   --bg: #0e1217;
   --surface: #181f2a;
   --surface-alt: #202938;

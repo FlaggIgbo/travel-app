@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// FlightResult represents a single flight offer displayed in Kayak style.
+// FlightResult represents a single flight offer.
 type FlightResult struct {
 	ID                      string   `json:"id"`
 	Airline                 string   `json:"airline"`
@@ -28,7 +28,7 @@ type FlightResult struct {
 	Currency                string   `json:"currency"`
 	CabinClass              string   `json:"cabinClass"`
 	BookingLink             string   `json:"bookingLink"`
-	KayakURL                string   `json:"kayakUrl"`
+	PartnerURL              string   `json:"partnerUrl"`
 	LLMRecommendationReason string   `json:"llmRecommendationReason"`
 	Tags                    []string `json:"tags"` // "Cheapest", "Best", "Quickest", "AI Pick"
 }
@@ -65,10 +65,10 @@ type LLMSearchRequest struct {
 
 // LLMSearchResponse contains structured results, LLM reasoning, and suggested follow-ups.
 type LLMSearchResponse struct {
-	QueryIntent       FlightSearchIntent `json:"queryIntent"`
-	Results           []FlightResult     `json:"results"`
-	Summary           string             `json:"summary"`
-	Reasoning         string             `json:"reasoning"`
+	QueryIntent        FlightSearchIntent `json:"queryIntent"`
+	Results            []FlightResult     `json:"results"`
+	Summary            string             `json:"summary"`
+	Reasoning          string             `json:"reasoning"`
 	SuggestedFollowUps []string           `json:"suggestedFollowUps"`
 }
 
@@ -90,13 +90,6 @@ type LLMSearchResponse struct {
 //       and layover tolerances.
 //  3. Validate extracted fields and set safe defaults when optional fields are omitted.
 func ParseNaturalLanguagePrompt(ctx context.Context, prompt string) (*FlightSearchIntent, error) {
-	// TODO: Replace this heuristic fallback stub with real LLM inference client.
-	// Example client call:
-	//   resp, err := geminiClient.GenerateContent(ctx,
-	//       gemini.Text("Extract FlightSearchIntent from prompt: " + prompt),
-	//       gemini.WithJSONSchema(FlightSearchIntentSchema),
-	//   )
-
 	intent := &FlightSearchIntent{
 		RawPrompt:     prompt,
 		CabinClass:    "Economy",
@@ -108,7 +101,6 @@ func ParseNaturalLanguagePrompt(ctx context.Context, prompt string) (*FlightSear
 
 	lower := strings.ToLower(prompt)
 
-	// Simple heuristic extraction for mock/stub demonstration
 	if strings.Contains(lower, "business") {
 		intent.CabinClass = "Business"
 	} else if strings.Contains(lower, "first") {
@@ -126,7 +118,6 @@ func ParseNaturalLanguagePrompt(ctx context.Context, prompt string) (*FlightSear
 		intent.ReturnDate = ""
 	}
 
-	// Airport detection stub
 	cityAirports := map[string]string{
 		"new york": "JFK", "nyc": "JFK", "jfk": "JFK", "london": "LHR", "lhr": "LHR",
 		"tokyo": "HND", "hnd": "HND", "san francisco": "SFO", "sfo": "SFO",
@@ -152,16 +143,15 @@ func ParseNaturalLanguagePrompt(ctx context.Context, prompt string) (*FlightSear
 	return intent, nil
 }
 
-// SearchAirlineAggregators queries external flight data sources (Kayak, Skyscanner,
-// Amadeus, or airline MCP servers).
+// SearchAirlineAggregators queries external flight data sources (Skyscanner,
+// Amadeus, Google Flights, or airline MCP servers).
 //
 // TODO(aggregator-integration):
-//  1. Implement client adapter for Kayak RapidAPI, Skyscanner Live Pricing, or Amadeus Flight Offers.
+//  1. Implement client adapter for flight aggregator APIs.
 //  2. Alternatively, invoke MCP tool 'flights-search' in an agentic loop.
 //  3. Normalize disparate provider responses into standard FlightResult slice.
 //  4. Add Redis / in-memory cache to respect rate limits and reduce latency.
 func SearchAirlineAggregators(ctx context.Context, intent *FlightSearchIntent) ([]FlightResult, error) {
-	// TODO: Replace simulated results with live API calls.
 	return generateRealisticMockFlights(intent), nil
 }
 
@@ -176,7 +166,6 @@ func SearchAirlineAggregators(ctx context.Context, intent *FlightSearchIntent) (
 //     recommended flight was chosen.
 //  5. Generate 2-3 intelligent follow-up suggestions (e.g. "Fly 1 day earlier to save $120").
 func RankAndExplainWithLLM(ctx context.Context, intent *FlightSearchIntent, flights []FlightResult) (*LLMSearchResponse, error) {
-	// TODO: Replace with real LLM reasoning call.
 	summary := fmt.Sprintf(
 		"Analyzed flight options from %s to %s for %s. Found %d itineraries meeting your criteria.",
 		intent.Origin, intent.Destination, intent.DepartureDate, len(flights),
@@ -194,10 +183,10 @@ func RankAndExplainWithLLM(ctx context.Context, intent *FlightSearchIntent, flig
 	}
 
 	return &LLMSearchResponse{
-		QueryIntent:       *intent,
-		Results:           flights,
-		Summary:           summary,
-		Reasoning:         reasoning,
+		QueryIntent:        *intent,
+		Results:            flights,
+		Summary:            summary,
+		Reasoning:          reasoning,
 		SuggestedFollowUps: followUps,
 	}, nil
 }
@@ -226,7 +215,6 @@ func ExecuteLLMFlightSearch(ctx context.Context, req LLMSearchRequest) (*LLMSear
 		}
 	}
 
-	// Apply overrides if explicitly provided in request
 	if req.Origin != "" {
 		intent.Origin = strings.ToUpper(req.Origin)
 	}
@@ -249,7 +237,6 @@ func ExecuteLLMFlightSearch(ctx context.Context, req LLMSearchRequest) (*LLMSear
 		intent.DirectOnly = true
 	}
 
-	// Fallback sensible defaults
 	if intent.Origin == "" {
 		intent.Origin = "JFK"
 	}
@@ -263,42 +250,39 @@ func ExecuteLLMFlightSearch(ctx context.Context, req LLMSearchRequest) (*LLMSear
 		intent.CabinClass = "Economy"
 	}
 
-	// Query aggregators
 	candidates, err := SearchAirlineAggregators(ctx, intent)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch flight candidates: %w", err)
 	}
 
-	// Rank and synthesize with LLM
 	return RankAndExplainWithLLM(ctx, intent, candidates)
 }
 
-// Helper: build direct Kayak URL for user convenience
-func buildKayakSearchURL(origin, dest, depDate, retDate, cabin string) string {
-	base := fmt.Sprintf("https://www.kayak.com/flights/%s-%s/%s", origin, dest, depDate)
+// Helper: build direct partner search URL for user convenience
+func buildPartnerSearchURL(origin, dest, depDate, retDate, cabin string) string {
+	base := fmt.Sprintf("https://www.google.com/travel/flights?q=flights+from+%s+to+%s+on+%s", origin, dest, depDate)
 	if retDate != "" {
-		base += "/" + retDate
+		base += "+returning+" + retDate
 	}
 	v := url.Values{}
-	v.Set("sort", "bestflight_a")
 	if strings.EqualFold(cabin, "business") {
-		v.Set("fs", "cabin=b")
+		v.Set("cabin", "business")
 	} else if strings.EqualFold(cabin, "first") {
-		v.Set("fs", "cabin=f")
+		v.Set("cabin", "first")
 	} else if strings.EqualFold(cabin, "premium economy") {
-		v.Set("fs", "cabin=p")
+		v.Set("cabin", "premium")
 	}
-	return base + "?" + v.Encode()
+	return base
 }
 
-// generateRealisticMockFlights produces realistic Kayak-style candidate flights
+// generateRealisticMockFlights produces realistic candidate flights
 // matching the specified intent so the UI is fully functional right away.
 func generateRealisticMockFlights(intent *FlightSearchIntent) []FlightResult {
 	r := rand.New(rand.NewSource(time.Now().UnixNano()))
 
 	type carrierPreset struct {
-		Name string
-		Code string
+		Name      string
+		Code      string
 		BasePrice float64
 	}
 
@@ -339,10 +323,10 @@ func generateRealisticMockFlights(intent *FlightSearchIntent) []FlightResult {
 		cabinMultiplier = 5.0
 	}
 
-	kayakLink := buildKayakSearchURL(intent.Origin, intent.Destination, intent.DepartureDate, intent.ReturnDate, intent.CabinClass)
+	partnerLink := buildPartnerSearchURL(intent.Origin, intent.Destination, intent.DepartureDate, intent.ReturnDate, intent.CabinClass)
 
 	// 1. Direct "Best" option
-	dlPrice := float64(int(carriers[0].BasePrice*cabinMultiplier + float64(r.Intn(40) - 20)))
+	dlPrice := float64(int(carriers[0].BasePrice*cabinMultiplier + float64(r.Intn(40)-20)))
 	results = append(results, FlightResult{
 		ID:                      "fl-best-1",
 		Airline:                 carriers[0].Name,
@@ -359,14 +343,14 @@ func generateRealisticMockFlights(intent *FlightSearchIntent) []FlightResult {
 		Price:                   dlPrice,
 		Currency:                "USD",
 		CabinClass:              intent.CabinClass,
-		BookingLink:             kayakLink,
-		KayakURL:                kayakLink,
+		BookingLink:             partnerLink,
+		PartnerURL:              partnerLink,
 		LLMRecommendationReason: "Best overall balance: Nonstop, highly rated on-time arrival, free Wi-Fi and seat selection included.",
 		Tags:                    []string{"Best", "AI Pick"},
 	})
 
 	// 2. Direct "Cheapest" option
-	jbPrice := float64(int(carriers[3].BasePrice*cabinMultiplier - float64(r.Intn(30) + 10)))
+	jbPrice := float64(int(carriers[3].BasePrice*cabinMultiplier - float64(r.Intn(30)+10)))
 	results = append(results, FlightResult{
 		ID:                      "fl-cheapest-2",
 		Airline:                 carriers[3].Name,
@@ -383,8 +367,8 @@ func generateRealisticMockFlights(intent *FlightSearchIntent) []FlightResult {
 		Price:                   jbPrice,
 		Currency:                "USD",
 		CabinClass:              intent.CabinClass,
-		BookingLink:             kayakLink,
-		KayakURL:                kayakLink,
+		BookingLink:             partnerLink,
+		PartnerURL:              partnerLink,
 		LLMRecommendationReason: "Lowest fare available: Early morning departure with generous seat pitch and carry-on included.",
 		Tags:                    []string{"Cheapest"},
 	})
@@ -407,8 +391,8 @@ func generateRealisticMockFlights(intent *FlightSearchIntent) []FlightResult {
 		Price:                   uaPrice,
 		Currency:                "USD",
 		CabinClass:              intent.CabinClass,
-		BookingLink:             kayakLink,
-		KayakURL:                kayakLink,
+		BookingLink:             partnerLink,
+		PartnerURL:              partnerLink,
 		LLMRecommendationReason: "Fastest non-stop flight duration with convenient afternoon departure time.",
 		Tags:                    []string{"Quickest"},
 	})
@@ -433,8 +417,8 @@ func generateRealisticMockFlights(intent *FlightSearchIntent) []FlightResult {
 			Price:                   aaPrice,
 			Currency:                "USD",
 			CabinClass:              intent.CabinClass,
-			BookingLink:             kayakLink,
-			KayakURL:                kayakLink,
+			BookingLink:             partnerLink,
+			PartnerURL:              partnerLink,
 			LLMRecommendationReason: "Budget 1-stop option: 1h 25m layover at Dallas/Fort Worth, saving $75 compared to direct.",
 			Tags:                    []string{"Budget Option"},
 		})
