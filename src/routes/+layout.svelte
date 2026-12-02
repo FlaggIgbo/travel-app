@@ -52,13 +52,8 @@
     <div class="nav-container">
       <div class="brand-group">
         <a href="/" class="brand-logo">
-          <span class="block-letter">T</span>
-          <span class="block-letter">R</span>
-          <span class="block-letter">A</span>
-          <span class="block-letter">V</span>
-          <span class="block-letter">E</span>
-          <span class="block-letter">L</span>
-          <span class="brand-sub">APP</span>
+          <span class="brand-mark">✈</span>
+          <span class="brand-name">Travel App</span>
         </a>
 
         <nav class="main-tabs">
@@ -142,6 +137,7 @@
   .top-nav {
     background-color: var(--surface);
     border-bottom: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
     position: sticky;
     top: 0;
     z-index: 100;
@@ -166,30 +162,28 @@
   .brand-logo {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 0.6rem;
     text-decoration: none;
   }
 
-  .block-letter {
+  .brand-mark {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
-    height: 28px;
-    background-color: var(--brand-primary);
-    color: #ffffff;
-    font-weight: 900;
-    font-size: 1rem;
-    border-radius: 3px;
-    letter-spacing: -0.5px;
+    width: 34px;
+    height: 34px;
+    background-color: var(--brand-primary-soft);
+    color: var(--brand-primary);
+    font-size: 1.05rem;
+    border-radius: 10px;
   }
 
-  .brand-sub {
-    margin-left: 8px;
-    font-size: 0.85rem;
+  .brand-name {
+    font-family: var(--font-display);
+    font-size: 1.15rem;
     font-weight: 700;
-    letter-spacing: 1px;
-    color: var(--text-muted);
+    letter-spacing: -0.02em;
+    color: var(--text);
   }
 
   .main-tabs {

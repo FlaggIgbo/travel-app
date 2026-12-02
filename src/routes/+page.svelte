@@ -220,8 +220,8 @@
   <!-- Flight Search Banner -->
   <section class="hero-section">
     <div class="hero-container">
-      <h1 class="hero-title">Search hundreds of travel sites at once.</h1>
-      <p class="hero-subtitle">Compare flights with intelligent AI assistance and multi-modal booking management.</p>
+      <h1 class="hero-title">Plan your next flight.</h1>
+      <p class="hero-subtitle">Search flight schedules, compare fares, and ask AI for route recommendations.</p>
 
       <!-- Search Controls Bar -->
       <div class="search-box">
@@ -544,7 +544,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     padding: 1.5rem;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    box-shadow: var(--shadow-md);
   }
 
   .search-toolbar {
