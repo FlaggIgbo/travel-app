@@ -77,6 +77,13 @@
             <span class="tab-icon">📋</span> Manage Bookings
             <span class="badge">Multi-Modal</span>
           </a>
+          <a
+            href="/route-finder"
+            class="tab-link"
+            class:active={$page.url.pathname.startsWith('/route-finder')}
+          >
+            <span class="tab-icon">🧭</span> Route Finder
+          </a>
         </nav>
       </div>
 
@@ -118,6 +125,7 @@
       <div class="footer-links">
         <a href="/">Flight Finder</a>
         <a href="/bookings">Bookings Hub (Flights, Trains, Buses, Hotels, Homestays)</a>
+        <a href="/route-finder">Route Finder</a>
         <a href="https://github.com/FlaggIgbo/travel-app" target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>
     </div>

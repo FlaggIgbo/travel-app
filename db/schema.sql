@@ -1,4 +1,9 @@
 -- Schema for travel-app bookings
+-- TODO(db-architecture):
+--  1. Migrate `bookings` from SQLite to MySQL.
+--  2. Add a lightweight NoSQL database (exact DB TBD) for city-code -> city airports
+--     mapping (e.g. CHI -> (ORD, MDW), NYC -> (EWR, LGA, JFK)).
+--  3. Spin up both databases locally via Docker.
 CREATE TABLE IF NOT EXISTS bookings (
     id TEXT PRIMARY KEY,
     type TEXT NOT NULL, -- 'flight', 'plane', 'train', 'bus', 'hotel', 'airbnb', 'homestay'

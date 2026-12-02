@@ -86,6 +86,12 @@ type Booking struct {
 }
 
 // DB wraps our SQLite database connection.
+//
+// TODO(db-architecture):
+//  1. Migrate the `bookings` table from SQLite to MySQL (exact schema/migration setup TBD).
+//  2. Add a lightweight NoSQL database (exact DB TBD) for `city-code -> city airports`
+//     mappings (e.g., CHI -> (ORD, MDW), NYC -> (EWR, LGA, JFK)).
+//  3. Spin up both the MySQL and NoSQL databases locally via Docker (e.g., docker-compose).
 type DB struct {
 	*sql.DB
 }
