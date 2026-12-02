@@ -7,6 +7,9 @@
   // ----------------------------------------------------------------------
   // Header Navigation & Shell Function Stubs & TODOs
   // ----------------------------------------------------------------------
+  // TODO(pwa): Make the frontend a Progressive Web App (PWA) with a web app
+  // manifest, theme-color support for light/dark mode, offline bookings cache,
+  // and a SvelteKit service worker (src/service-worker.ts) for installability.
 
   // Current currency
   let selectedCurrency = $state('USD');
