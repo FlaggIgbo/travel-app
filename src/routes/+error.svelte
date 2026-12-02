@@ -35,7 +35,7 @@
     font-size: 4rem;
     font-weight: 700;
     margin: 0 0 0.5rem 0;
-    color: var(--muted);
+    color: var(--text-muted);
   }
   .status-label {
     font-size: 1.25rem;
@@ -43,20 +43,20 @@
     margin: 0 0 0.5rem 0;
   }
   .hint {
-    color: var(--muted);
+    color: var(--text-muted);
     font-size: 0.95rem;
     margin: 0 0 1.5rem 0;
   }
   .back-link {
     display: inline-block;
     padding: 0.6rem 1.2rem;
-    background: var(--accent);
-    color: var(--bg);
-    border-radius: 6px;
+    background: var(--brand-primary);
+    color: #ffffff;
+    border-radius: var(--radius-sm);
     text-decoration: none;
     font-weight: 600;
   }
   .back-link:hover {
-    background: var(--accent-hover);
+    background: var(--brand-primary-hover);
   }
 </style>

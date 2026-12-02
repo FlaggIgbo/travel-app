@@ -25,6 +25,30 @@
   --radius-lg: 16px;
 }
 
+@media (prefers-color-scheme: dark) {
+  :root {
+    --brand-primary: #4c8bf5;
+    --brand-primary-hover: #6ea1f7;
+    --brand-primary-soft: rgba(76, 139, 245, 0.16);
+    --bg: #111318;
+    --surface: #1b1f27;
+    --surface-alt: #242933;
+    --border: #333a47;
+    --border-focus: #4c8bf5;
+    --text: #e8eaed;
+    --text-muted: #9aa0a6;
+    --success: #81c995;
+    --success-soft: rgba(129, 201, 149, 0.15);
+    --warning: #fdd663;
+    --warning-soft: rgba(253, 214, 99, 0.15);
+    --danger: #f28b82;
+    --danger-soft: rgba(242, 139, 130, 0.15);
+    --info: #4c8bf5;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 3px 1px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 2px 6px rgba(0, 0, 0, 0.45), 0 4px 12px rgba(0, 0, 0, 0.3);
+  }
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
