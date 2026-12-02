@@ -8,6 +8,7 @@ This directory documents the significant architectural and design decisions made
 |--------|------|-------|--------|
 | [0001](./0001-record-architecture-decisions.md) | 2026-11-24 | Record Architecture Decisions | Accepted |
 | [0002](./0002-os-automatic-dark-mode.md) | 2026-12-01 | OS-Automatic Dark Mode via CSS Custom Properties | Accepted |
+| [0003](./0003-memcached-sessions-and-users-table.md) | 2026-12-02 | Memcached Session Management, Users Table, and Bookings-Only Authentication | Accepted |
 
 ## ADR Lifecycle
 

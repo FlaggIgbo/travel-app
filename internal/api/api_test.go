@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"travel-app/internal/db"
 	"travel-app/internal/llm"
+	"travel-app/internal/session"
 )
 
 func setupTestRouter(t *testing.T) (*gin.Engine, *db.DB, func()) {
@@ -33,11 +34,20 @@ func setupTestRouter(t *testing.T) (*gin.Engine, *db.DB, func()) {
 		t.Fatal(err)
 	}
 
-	handler := &API{DB: database}
+	handler := &API{
+		DB:       database,
+		Sessions: session.NewMemoryStore(),
+	}
 	router := gin.New()
 	router.POST("/api/llm/flights/search", handler.LLMFlightSearch)
-	router.GET("/api/bookings", handler.ListBookings)
-	router.POST("/api/bookings", handler.CreateBooking)
+	router.POST("/api/auth/register", handler.Register)
+	router.POST("/api/auth/login", handler.Login)
+	router.POST("/api/auth/logout", handler.Logout)
+	router.GET("/api/auth/me", handler.Me)
+
+	bookings := router.Group("/api/bookings", handler.RequireAuth())
+	bookings.GET("", handler.ListBookings)
+	bookings.POST("", handler.CreateBooking)
 
 	cleanup := func() {
 		database.Close()
@@ -63,9 +73,107 @@ func TestLLMFlightSearch(t *testing.T) {
 	}
 }
 
+func registerAndGetCookie(t *testing.T, router *gin.Engine) *http.Cookie {
+	t.Helper()
+	payload, _ := json.Marshal(map[string]string{
+		"name":  "Test User",
+		"email": "tester@example.com",
+	})
+	req, _ := http.NewRequest("POST", "/api/auth/register", bytes.NewBuffer(payload))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("Expected status 201 on register, got %d: %s", w.Code, w.Body.String())
+	}
+
+	for _, c := range w.Result().Cookies() {
+		if c.Name == SessionCookieName {
+			return c
+		}
+	}
+	t.Fatal("Expected session cookie to be set on register")
+	return nil
+}
+
+func TestBookingsRequiresAuth(t *testing.T) {
+	router, _, cleanup := setupTestRouter(t)
+	defer cleanup()
+
+	req, _ := http.NewRequest("GET", "/api/bookings", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("Expected 401 for unauthenticated GET /api/bookings, got %d", w.Code)
+	}
+
+	req, _ = http.NewRequest("POST", "/api/bookings", bytes.NewBufferString(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("Expected 401 for unauthenticated POST /api/bookings, got %d", w.Code)
+	}
+}
+
+func TestAuthFlow(t *testing.T) {
+	router, _, cleanup := setupTestRouter(t)
+	defer cleanup()
+
+	cookie := registerAndGetCookie(t, router)
+
+	// /api/auth/me with cookie -> authenticated: true
+	req, _ := http.NewRequest("GET", "/api/auth/me", nil)
+	req.AddCookie(cookie)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected 200 for /api/auth/me, got %d", w.Code)
+	}
+	var meResp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &meResp); err != nil {
+		t.Fatal(err)
+	}
+	if meResp["authenticated"] != true {
+		t.Fatalf("Expected authenticated=true, got %v", meResp["authenticated"])
+	}
+
+	// Logout invalidates session
+	req, _ = http.NewRequest("POST", "/api/auth/logout", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected 200 for /api/auth/logout, got %d", w.Code)
+	}
+
+	req, _ = http.NewRequest("GET", "/api/bookings", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("Expected 401 after logout, got %d", w.Code)
+	}
+
+	// Login with demo user works
+	loginBody, _ := json.Marshal(map[string]string{
+		"email": "alex@travelapp.demo",
+	})
+	req, _ = http.NewRequest("POST", "/api/auth/login", bytes.NewBuffer(loginBody))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected 200 for demo user login, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
 func TestBookingsAPI(t *testing.T) {
 	router, _, cleanup := setupTestRouter(t)
 	defer cleanup()
+
+	cookie := registerAndGetCookie(t, router)
 
 	// 1. Create booking
 	newBooking := db.Booking{
@@ -82,6 +190,7 @@ func TestBookingsAPI(t *testing.T) {
 	body, _ := json.Marshal(newBooking)
 	req, _ := http.NewRequest("POST", "/api/bookings", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -91,6 +200,7 @@ func TestBookingsAPI(t *testing.T) {
 
 	// 2. List bookings
 	req, _ = http.NewRequest("GET", "/api/bookings", nil)
+	req.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -113,6 +223,7 @@ func TestBookingsAPI(t *testing.T) {
 	body, _ = json.Marshal(hotelBooking)
 	req, _ = http.NewRequest("POST", "/api/bookings", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -135,6 +246,7 @@ func TestBookingsAPI(t *testing.T) {
 	body, _ = json.Marshal(airbnbBooking)
 	req, _ = http.NewRequest("POST", "/api/bookings", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -155,6 +267,7 @@ func TestBookingsAPI(t *testing.T) {
 	body, _ = json.Marshal(invalidBooking)
 	req, _ = http.NewRequest("POST", "/api/bookings", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 

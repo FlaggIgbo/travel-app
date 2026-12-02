@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"travel-app/internal/api"
 	"travel-app/internal/db"
+	"travel-app/internal/session"
 )
 
 // Run starts the Travel App backend web server.
@@ -30,22 +31,34 @@ func Run() {
 	}
 	defer database.Close()
 
+	// Initialize Memcached session store
+	memcachedAddr := os.Getenv("MEMCACHED_ADDR")
+	if memcachedAddr == "" {
+		memcachedAddr = "127.0.0.1:11211"
+	}
+	sessionStore := session.NewMemcachedStore(memcachedAddr)
+
 	// Initialize Gin router
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.Default()
 
 	// Setup API endpoints
-	apiHandler := &api.API{DB: database}
+	apiHandler := &api.API{DB: database, Sessions: sessionStore}
 
-	// LLM Flight Search endpoint
+	// Public endpoints (Flight Search & Auth)
 	router.POST("/api/llm/flights/search", apiHandler.LLMFlightSearch)
+	router.POST("/api/auth/register", apiHandler.Register)
+	router.POST("/api/auth/login", apiHandler.Login)
+	router.POST("/api/auth/logout", apiHandler.Logout)
+	router.GET("/api/auth/me", apiHandler.Me)
 
-	// Unified Bookings API (Flights, Trains, Buses, Hotels, Homestays/Airbnbs)
-	router.GET("/api/bookings", apiHandler.ListBookings)
-	router.GET("/api/bookings/:id", apiHandler.GetBooking)
-	router.POST("/api/bookings", apiHandler.CreateBooking)
-	router.PUT("/api/bookings/:id", apiHandler.UpdateBooking)
-	router.DELETE("/api/bookings/:id", apiHandler.DeleteBooking)
+	// Protected Bookings API (only Manage Bookings requires authentication)
+	bookingsGroup := router.Group("/api/bookings", apiHandler.RequireAuth())
+	bookingsGroup.GET("", apiHandler.ListBookings)
+	bookingsGroup.GET("/:id", apiHandler.GetBooking)
+	bookingsGroup.POST("", apiHandler.CreateBooking)
+	bookingsGroup.PUT("/:id", apiHandler.UpdateBooking)
+	bookingsGroup.DELETE("/:id", apiHandler.DeleteBooking)
 
 	// Serve static frontend files if built
 	buildFolder := filepath.Join(".", "build")

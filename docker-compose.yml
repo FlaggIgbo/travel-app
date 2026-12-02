@@ -1,0 +1,19 @@
+services:
+  memcached:
+    image: memcached:1.6-alpine
+    ports:
+      - "11211:11211"
+    restart: unless-stopped
+
+  app:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - MEMCACHED_ADDR=memcached:11211
+    depends_on:
+      - memcached
+    volumes:
+      - ./db:/app/db
+    restart: unless-stopped

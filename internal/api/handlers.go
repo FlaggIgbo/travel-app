@@ -7,11 +7,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"travel-app/internal/db"
 	"travel-app/internal/llm"
+	"travel-app/internal/session"
 )
 
 // API holds database and service dependencies for travel routes.
 type API struct {
-	DB *db.DB
+	DB       *db.DB
+	Sessions session.Store
 }
 
 // ----------------------------------------------------------------------

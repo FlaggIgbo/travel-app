@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Booking, BookingType } from '$lib/types';
+  import { authState, initAuth, openAuthModal, clearSessionUser } from '$lib/auth.svelte';
 
   // State
   let bookings = $state<Booking[]>([]);
@@ -49,6 +50,11 @@
    *  3. Handle real-time WebSocket updates for delay and gate change alerts.
    */
   async function loadBookings() {
+    if (!authState.user) {
+      bookings = [];
+      loading = false;
+      return;
+    }
     loading = true;
     error = null;
     try {
@@ -57,7 +63,12 @@
       if (activeStatusFilter !== 'all') params.set('status', activeStatusFilter);
       if (searchQuery.trim()) params.set('search', searchQuery.trim());
 
-      const res = await fetch(`/api/bookings?${params.toString()}`);
+      const res = await fetch(`/api/bookings?${params.toString()}`, { credentials: 'same-origin' });
+      if (res.status === 401) {
+        clearSessionUser();
+        bookings = [];
+        return;
+      }
       if (!res.ok) {
         throw new Error(`Failed to load bookings: HTTP ${res.status}`);
       }
@@ -309,11 +320,63 @@
   const homestayCount = $derived(bookings.filter((b) => b.type === 'airbnb' || b.type === 'homestay').length);
   const upcomingCount = $derived(bookings.filter((b) => b.status === 'upcoming' || b.status === 'confirmed').length);
 
+  let lastLoadedUserId = $state<string | null>(null);
+
   onMount(() => {
-    loadBookings();
+    initAuth();
+  });
+
+  $effect(() => {
+    if (!authState.initialized) return;
+    if (authState.user) {
+      if (lastLoadedUserId !== authState.user.id) {
+        lastLoadedUserId = authState.user.id;
+        loadBookings();
+      }
+    } else {
+      lastLoadedUserId = null;
+      bookings = [];
+      loading = false;
+    }
   });
 </script>
 
+{#if !authState.initialized || authState.loading}
+  <div class="auth-gate-wrapper">
+    <div class="auth-gate-card">
+      <div class="spinner"></div>
+      <p>Checking your session...</p>
+    </div>
+  </div>
+{:else if !authState.user}
+  <div class="auth-gate-wrapper">
+    <div class="auth-gate-card">
+      <div class="auth-gate-icon">🔒</div>
+      <h1>Sign in to Manage Bookings</h1>
+      <p class="auth-gate-desc">
+        Flight Search and Route Finder are open to everyone, while your personal reservations and itineraries require an account.
+      </p>
+      <div class="auth-gate-actions">
+        <button
+          class="action-btn-primary"
+          onclick={() => openAuthModal('login', 'Sign in to view and manage your reservations.')}
+        >
+          Sign In
+        </button>
+        <button
+          class="action-btn-secondary"
+          onclick={() => openAuthModal('register', 'Create an account to save and manage your bookings.')}
+        >
+          Create Account
+        </button>
+      </div>
+      <div class="auth-gate-links">
+        <a href="/">← Back to Flight Search</a>
+        <a href="/route-finder">Open Route Finder →</a>
+      </div>
+    </div>
+  </div>
+{:else}
 <div class="bookings-page">
   <!-- Top Header Banner -->
   <header class="bookings-header">
@@ -744,6 +807,7 @@
     </div>
   {/if}
 </div>
+{/if}
 
 <style>
   .bookings-page {
@@ -1432,5 +1496,65 @@
     .bookings-grid {
       grid-template-columns: 1fr;
     }
+  }
+
+  .auth-gate-wrapper {
+    max-width: 640px;
+    margin: 4rem auto;
+    padding: 0 1.5rem;
+  }
+
+  .auth-gate-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg, 14px);
+    box-shadow: var(--shadow-sm);
+    padding: 2.5rem 2rem;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1rem;
+  }
+
+  .auth-gate-icon {
+    font-size: 2.5rem;
+  }
+
+  .auth-gate-card h1 {
+    margin: 0;
+    font-size: 1.5rem;
+  }
+
+  .auth-gate-desc {
+    margin: 0;
+    color: var(--text-muted);
+    max-width: 460px;
+    line-height: 1.5;
+  }
+
+  .auth-gate-actions {
+    display: flex;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    justify-content: center;
+    margin-top: 0.5rem;
+  }
+
+  .auth-gate-links {
+    display: flex;
+    gap: 1.5rem;
+    margin-top: 0.75rem;
+    font-size: 0.9rem;
+  }
+
+  .auth-gate-links a {
+    color: var(--brand-primary);
+    text-decoration: none;
+    font-weight: 500;
+  }
+
+  .auth-gate-links a:hover {
+    text-decoration: underline;
   }
 </style>

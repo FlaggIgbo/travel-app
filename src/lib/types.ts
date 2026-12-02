@@ -20,6 +20,13 @@ export const BOOKING_TYPES = [
 
 export type BookingType = (typeof BOOKING_TYPES)[number] | 'plane';
 
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  createdAt?: string;
+}
+
 export interface Booking {
   id: string;
   type: BookingType;

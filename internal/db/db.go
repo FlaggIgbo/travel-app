@@ -143,6 +143,10 @@ func (d *DB) initSchemaAndSeed(dbDir string) error {
 		}
 	}
 
+	if err := d.seedDemoUser(); err != nil {
+		return fmt.Errorf("demo user seed failed: %w", err)
+	}
+
 	return nil
 }
 
