@@ -24,6 +24,7 @@ type loginRequest struct {
 	Email string `json:"email" binding:"required"`
 }
 
+// setSessionCookie writes (or deletes when maxAge < 0) an HttpOnly session cookie.
 func setSessionCookie(c *gin.Context, sessionID string, maxAge int) {
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(SessionCookieName, sessionID, maxAge, "/", "", false, true)

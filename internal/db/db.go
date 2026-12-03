@@ -152,6 +152,7 @@ func (d *DB) initSchemaAndSeed(dbDir string) error {
 
 // ListBookings queries bookings with optional type, status, and text search filters.
 func (d *DB) ListBookings(typeFilter, statusFilter, search string) ([]Booking, error) {
+	// 1=1 lets us append "AND ..." filters safely below.
 	query := `SELECT id, type, confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
 		departure_time, arrival_time, seat, cabin_class,

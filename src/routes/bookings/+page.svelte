@@ -94,27 +94,22 @@
   async function handleSaveBooking() {
     try {
       const isLodging = formType === 'hotel' || formType === 'airbnb' || formType === 'homestay';
-      const defaultCarrier =
-        formType === 'flight' || formType === 'plane'
-          ? 'Delta'
-          : formType === 'train'
-          ? 'Amtrak'
-          : formType === 'bus'
-          ? 'FlixBus'
-          : formType === 'hotel'
-          ? 'Marriott'
-          : 'Airbnb';
-
-      const defaultVehicle =
-        formType === 'flight' || formType === 'plane'
-          ? 'DL 240'
-          : formType === 'train'
-          ? 'Acela 2150'
-          : formType === 'bus'
-          ? 'Line 101'
-          : formType === 'hotel'
-          ? 'Room 3102'
-          : 'Listing #8472910';
+      const defaultCarriers: Record<string, string> = {
+        flight: 'Delta',
+        plane: 'Delta',
+        train: 'Amtrak',
+        bus: 'FlixBus',
+        hotel: 'Marriott',
+      };
+      const defaultVehicles: Record<string, string> = {
+        flight: 'DL 240',
+        plane: 'DL 240',
+        train: 'Acela 2150',
+        bus: 'Line 101',
+        hotel: 'Room 3102',
+      };
+      const defaultCarrier = defaultCarriers[formType] ?? 'Airbnb';
+      const defaultVehicle = defaultVehicles[formType] ?? 'Listing #8472910';
 
       const payload: Partial<Booking> = {
         type: formType,
@@ -326,6 +321,7 @@
     initAuth();
   });
 
+  // Fetch bookings once whenever the signed-in user changes.
   $effect(() => {
     if (!authState.initialized) return;
     if (authState.user) {

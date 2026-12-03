@@ -1,5 +1,6 @@
 import type { User } from '$lib/types';
 
+// Shared reactive auth state across pages.
 export const authState = $state<{
   user: User | null;
   loading: boolean;
@@ -16,6 +17,7 @@ export const authState = $state<{
   authPromptMessage: null,
 });
 
+// Holds an in-flight /api/auth/me request so concurrent calls share it.
 let initPromise: Promise<void> | null = null;
 
 export async function initAuth(force = false): Promise<void> {

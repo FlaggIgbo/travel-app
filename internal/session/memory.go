@@ -14,7 +14,7 @@ type memoryEntry struct {
 
 // MemoryStore is an in-memory session Store for unit testing without a Memcached daemon.
 type MemoryStore struct {
-	mu      sync.RWMutex
+	mu      sync.RWMutex // allows multiple concurrent readers or one writer
 	entries map[string]memoryEntry
 }
 

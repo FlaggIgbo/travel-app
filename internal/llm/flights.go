@@ -95,7 +95,7 @@ func ParseNaturalLanguagePrompt(ctx context.Context, prompt string) (*FlightSear
 		CabinClass:    "Economy",
 		TripType:      "roundtrip",
 		DirectOnly:    false,
-		DepartureDate: time.Now().AddDate(0, 1, 0).Format("2006-01-02"),
+		DepartureDate: time.Now().AddDate(0, 1, 0).Format("2006-01-02"), // 2006-01-02 is Go's YYYY-MM-DD format
 		ReturnDate:    time.Now().AddDate(0, 1, 7).Format("2006-01-02"),
 	}
 
