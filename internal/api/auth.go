@@ -151,3 +151,10 @@ func (a *API) RequireAuth() gin.HandlerFunc {
 		c.Next()
 	}
 }
+
+// OAuthLogin is a placeholder handler for third-party OAuth authentication.
+// TODO: Consider adding Google and GitHub OAuth for login options alongside OTP.
+func (a *API) OAuthLogin(c *gin.Context) {
+	// TODO: Implement Google and GitHub OAuth login flows alongside OTP authentication.
+	c.JSON(http.StatusNotImplemented, gin.H{"error": "OAuth login not yet implemented"})
+}
