@@ -27,17 +27,23 @@ type BookingWithBenefits struct {
 	CarrierMeta         *traveldata.CarrierMeta     `json:"carrierMeta,omitempty"`
 	SeatMap             *traveldata.SeatMapSpec     `json:"seatMap,omitempty"`
 	Benefits            *traveldata.FlightBenefits  `json:"benefits,omitempty"`
+	Rewards             *traveldata.BookingRewards  `json:"rewards,omitempty"`
 	SegmentBenefits     []traveldata.FlightBenefits `json:"segmentBenefits,omitempty"`
 	SegmentTimezones    []SegmentTimezone           `json:"segmentTimezones,omitempty"`
 }
 
-func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.LoyaltyStatus) BookingWithBenefits {
+func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.LoyaltyStatus, cachedCards []db.PaymentCard) BookingWithBenefits {
 	out := BookingWithBenefits{Booking: b}
 	meta := traveldata.ResolveCarrierMeta(string(b.Type), b.Carrier, b.VehicleNumber, b.AircraftType)
 	if meta.LogoURL != "" || meta.ManageBookingURL != "" || meta.AeroLOPAURL != "" {
 		out.CarrierMeta = &meta
 	}
+	cards := cachedCards
+	if cards == nil {
+		cards, _ = a.DB.ListPaymentCards(userID)
+	}
 	if b.Type != db.BookingTypeFlight && b.Type != db.BookingTypePlane {
+		out.Rewards = traveldata.ResolveBookingRewards(string(b.Type), b.Origin, b.Destination, b.CabinClass, b.BookingClass, b.Price, b.PaymentCard, cards, nil)
 		return out
 	}
 	out.OriginTimezone = traveldata.AirportTimezoneLabel("", b.Origin)
@@ -49,6 +55,7 @@ func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.Loy
 	}
 	benefits := traveldata.ResolveFlightBenefits(b.Carrier, b.VehicleNumber, b.CabinClass, b.BookingClass, b.LoyaltyOverride, statuses)
 	out.Benefits = &benefits
+	out.Rewards = traveldata.ResolveBookingRewards(string(b.Type), b.Origin, b.Destination, b.CabinClass, b.BookingClass, b.Price, b.PaymentCard, cards, &benefits)
 	if len(b.Segments) > 0 {
 		segBenefits := make([]traveldata.FlightBenefits, 0, len(b.Segments))
 		segTimezones := make([]SegmentTimezone, 0, len(b.Segments))
@@ -145,9 +152,10 @@ func (a *API) ListBookings(c *gin.Context) {
 	}
 
 	statuses, _ := a.DB.ListLoyaltyStatuses(user.ID)
+	cards, _ := a.DB.ListPaymentCards(user.ID)
 	enriched := make([]BookingWithBenefits, 0, len(bookings))
 	for _, b := range bookings {
-		enriched = append(enriched, a.enrichBooking(user.ID, b, statuses))
+		enriched = append(enriched, a.enrichBooking(user.ID, b, statuses, cards))
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -177,7 +185,7 @@ func (a *API) GetBooking(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, a.enrichBooking(user.ID, *booking, nil))
+	c.JSON(http.StatusOK, a.enrichBooking(user.ID, *booking, nil, nil))
 }
 
 // CreateBooking handles POST /api/bookings
@@ -214,7 +222,7 @@ func (a *API) CreateBooking(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusCreated, a.enrichBooking(user.ID, *created, nil))
+	c.JSON(http.StatusCreated, a.enrichBooking(user.ID, *created, nil, nil))
 }
 
 // UpdateBooking handles PUT /api/bookings/:id
@@ -249,7 +257,7 @@ func (a *API) UpdateBooking(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, a.enrichBooking(user.ID, *updated, nil))
+	c.JSON(http.StatusOK, a.enrichBooking(user.ID, *updated, nil, nil))
 }
 
 // DeleteBooking handles DELETE /api/bookings/:id

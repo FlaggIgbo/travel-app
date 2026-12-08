@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import SeatMap from '$lib/SeatMap.svelte';
-  import type { Booking, BookingSegment, BookingType, FlightBenefits, LoyaltyProgram, LoyaltyStatus, TripType } from '$lib/types';
+  import type { Booking, BookingSegment, BookingType, CreditCardSpec, FlightBenefits, LoyaltyProgram, LoyaltyStatus, PaymentCard, TripType } from '$lib/types';
   import {
     authState,
     initAuth,
@@ -55,6 +55,7 @@
   let formCabinClass = $state('Economy');
   let formBookingClass = $state('');
   let formLoyaltyOverride = $state('');
+  let formPaymentCard = $state('');
   let formAircraftType = $state('');
   let formAircraftName = $state('');
   let previewBenefits = $state<FlightBenefits | null>(null);
@@ -158,14 +159,11 @@
     }
   }
 
-  // Loyalty Profile State
+  // Loyalty & Card Profile State (managed on /profile)
   let loyaltyPrograms = $state<LoyaltyProgram[]>([]);
   let userLoyalty = $state<LoyaltyStatus[]>([]);
-  let showLoyaltyModal = $state(false);
-  let loyaltyAirline = $state('BA');
-  let loyaltyTier = $state('Bronze');
-  let loyaltyMemberNum = $state('');
-  let loyaltySaving = $state(false);
+  let cardCatalog = $state<CreditCardSpec[]>([]);
+  let userCards = $state<PaymentCard[]>([]);
   let formPrice = $state(150);
   let formStatus = $state<'confirmed' | 'upcoming' | 'completed' | 'cancelled'>('upcoming');
   let formNotes = $state('');
@@ -363,6 +361,7 @@
         cabinClass: formCabinClass || (isLodging ? 'Standard Room' : 'Economy'),
         bookingClass: formBookingClass.trim(),
         loyaltyOverride: formLoyaltyOverride,
+        paymentCard: formPaymentCard,
         aircraftType: formAircraftType.trim(),
         aircraftName: formAircraftName.trim(),
         segments,
@@ -525,6 +524,7 @@
     formCabinClass = 'Economy';
     formBookingClass = '';
     formLoyaltyOverride = '';
+    formPaymentCard = '';
     formAircraftType = '';
     formAircraftName = '';
     previewBenefits = null;
@@ -558,6 +558,7 @@
     formCabinClass = booking.cabinClass;
     formBookingClass = booking.bookingClass || '';
     formLoyaltyOverride = booking.loyaltyOverride || '';
+    formPaymentCard = booking.paymentCard || '';
     formAircraftType = booking.aircraftType || '';
     formAircraftName = booking.aircraftName || '';
     previewBenefits = booking.benefits || null;
@@ -622,62 +623,26 @@
 
   async function loadLoyaltyData() {
     try {
-      const [progRes, userRes] = await Promise.all([
+      const [progRes, userRes, catRes, cardRes] = await Promise.all([
         fetch('/api/loyalty/programs'),
         fetch('/api/profile/loyalty', { credentials: 'same-origin' }),
+        fetch('/api/cards/catalog'),
+        fetch('/api/profile/cards', { credentials: 'same-origin' }),
       ]);
       if (progRes.ok) {
-        const progData = await progRes.json();
-        loyaltyPrograms = progData.programs || [];
+        loyaltyPrograms = (await progRes.json()).programs || [];
       }
       if (userRes.ok) {
-        const userData = await userRes.json();
-        userLoyalty = userData.statuses || [];
+        userLoyalty = (await userRes.json()).statuses || [];
+      }
+      if (catRes.ok) {
+        cardCatalog = (await catRes.json()).cards || [];
+      }
+      if (cardRes.ok) {
+        userCards = (await cardRes.json()).cards || [];
       }
     } catch {
-      // Non-fatal: loyalty UI stays empty
-    }
-  }
-
-  async function saveLoyaltyStatus(e: Event) {
-    e.preventDefault();
-    if (!loyaltyAirline || !loyaltyTier) return;
-    loyaltySaving = true;
-    try {
-      const res = await fetch('/api/profile/loyalty', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({
-          airlineCode: loyaltyAirline,
-          tier: loyaltyTier,
-          memberNumber: loyaltyMemberNum.trim(),
-        }),
-      });
-      if (!res.ok) throw new Error('Failed to save loyalty status');
-      await loadLoyaltyData();
-      await loadBookings();
-      loyaltyMemberNum = '';
-      showToast(`Saved ${loyaltyAirline} ${loyaltyTier} to your profile!`);
-    } catch {
-      showToast('Could not save loyalty status.');
-    } finally {
-      loyaltySaving = false;
-    }
-  }
-
-  async function deleteLoyaltyStatus(id: string) {
-    try {
-      const res = await fetch(`/api/profile/loyalty/${id}`, {
-        method: 'DELETE',
-        credentials: 'same-origin',
-      });
-      if (!res.ok) throw new Error('Delete failed');
-      userLoyalty = userLoyalty.filter((s) => s.id !== id);
-      await loadBookings();
-      showToast('Removed airline status from profile.');
-    } catch {
-      showToast('Could not remove airline status.');
+      // Non-fatal: profile metadata stays empty
     }
   }
 
@@ -694,8 +659,8 @@
     }
   }
 
-  const selectedProgramTiers = $derived(
-    loyaltyPrograms.find((p) => p.airlineCode === loyaltyAirline)?.tiers || []
+  const defaultCardName = $derived(
+    userCards.find((c) => c.isDefault)?.cardName || userCards[0]?.cardName || ''
   );
 
   let lastLoadedUserId = $state<string | null>(null);
@@ -807,9 +772,9 @@
       </div>
 
       <div class="header-actions">
-        <button class="action-btn-secondary" onclick={() => showLoyaltyModal = true}>
-          ✈️ Airline Status{userLoyalty.length > 0 ? ` (${userLoyalty.length})` : ''}
-        </button>
+        <a href="/profile" class="action-btn-secondary">
+          🪪 Profile &amp; Cards{userLoyalty.length + userCards.length > 0 ? ` (${userLoyalty.length + userCards.length})` : ''}
+        </a>
         <button class="action-btn-secondary future-feature-btn" disabled title="Future feature">
           📧 Auto-Sync Email · Future feature
         </button>
@@ -1070,6 +1035,38 @@
                     </div>
                   {/if}
 
+                  {#if b.rewards}
+                    <div class="benefits-box">
+                      <div class="benefits-header">
+                        <span class="benefits-title">Estimated Rewards</span>
+                        <span class="benefits-badge muted">Estimated</span>
+                      </div>
+                      <div class="benefits-pills">
+                        {#if b.rewards.cardPoints}
+                          <span class="benefit-pill">
+                            💳 +{b.rewards.cardPoints.toLocaleString()} {b.rewards.cardCurrency}
+                            {#if b.rewards.cardValueUsd} (~${b.rewards.cardValueUsd.toFixed(2)}){/if}
+                          </span>
+                        {/if}
+                        {#if b.rewards.airlineMiles}
+                          <span class="benefit-pill">
+                            ✈️ +{b.rewards.airlineMiles.toLocaleString()} {b.rewards.airlineCurrency}
+                          </span>
+                        {/if}
+                        {#if b.rewards.tierPoints}
+                          <span class="benefit-pill">
+                            🏅 +{b.rewards.tierPoints.toLocaleString()} {b.rewards.tierPointsLabel}
+                          </span>
+                        {/if}
+                      </div>
+                      {#if b.rewards.cardProtections && b.rewards.cardProtections.length > 0}
+                        <div class="rewards-protections">
+                          {b.rewards.cardName}: {b.rewards.cardProtections.join(' · ')}
+                        </div>
+                      {/if}
+                    </div>
+                  {/if}
+
                   {#if b.seatMap}
                     <SeatMap seatMap={b.seatMap} seat={b.seat} aeroLopaUrl={b.carrierMeta?.aeroLopaUrl} />
                   {:else if b.carrierMeta?.aeroLopaUrl}
@@ -1273,6 +1270,21 @@
             </div>
 
             <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">Booked With Card</span>
+                <select bind:value={formPaymentCard} class="modal-select">
+                  <option value="">
+                    {defaultCardName ? `Profile default (${defaultCardName})` : 'Profile default (none set)'}
+                  </option>
+                  <option value="none">None / Debit</option>
+                  {#each cardCatalog as card}
+                    <option value={card.slug}>
+                      {card.name} ({card.flightMultiplier}x flights)
+                    </option>
+                  {/each}
+                </select>
+              </label>
+
               <label class="form-group">
                 <span class="label-text">Price ($)</span>
                 <input type="number" step="0.01" bind:value={formPrice} class="modal-input" />
@@ -1591,89 +1603,6 @@
             </button>
           </div>
         </form>
-      </div>
-    </div>
-  {/if}
-
-  <!-- Airline Loyalty Status Modal -->
-  {#if showLoyaltyModal}
-    <div class="modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) showLoyaltyModal = false; }}>
-      <div class="modal-card">
-        <div class="modal-header">
-          <h2>Profile Airline Loyalty Status</h2>
-          <button class="modal-close" onclick={() => showLoyaltyModal = false}>✕</button>
-        </div>
-
-        <div class="modal-form">
-          <p class="loyalty-desc">
-            Attach your frequent-flyer tiers here. Flights on partner airlines in the same alliance (oneworld, Star Alliance, SkyTeam) automatically inherit reciprocal baggage &amp; seat benefits.
-          </p>
-
-          {#if userLoyalty.length > 0}
-            <div class="loyalty-list">
-              {#each userLoyalty as st (st.id)}
-                <div class="loyalty-item">
-                  <div class="loyalty-item-info">
-                    <strong>{st.airlineName || st.airlineCode} · {st.tier}</strong>
-                    <span class="loyalty-meta">
-                      {st.programName}
-                      {#if st.allianceTier} · {formatAllianceTier(st.allianceTier)}{/if}
-                      {#if st.memberNumber} · #{st.memberNumber}{/if}
-                    </span>
-                  </div>
-                  <button type="button" class="btn-subtle btn-danger" onclick={() => deleteLoyaltyStatus(st.id)}>
-                    Remove
-                  </button>
-                </div>
-              {/each}
-            </div>
-          {:else}
-            <div class="loyalty-empty">No airline statuses saved yet. Add one below (e.g. British Airways · Bronze).</div>
-          {/if}
-
-          <form class="loyalty-add-form" onsubmit={saveLoyaltyStatus}>
-            <div class="form-row">
-              <label class="form-group">
-                <span class="label-text">Airline</span>
-                <select
-                  bind:value={loyaltyAirline}
-                  class="modal-select"
-                  onchange={() => {
-                    const tiers = loyaltyPrograms.find((p) => p.airlineCode === loyaltyAirline)?.tiers || [];
-                    loyaltyTier = tiers[0]?.tier || '';
-                  }}
-                >
-                  {#each loyaltyPrograms as prog}
-                    <option value={prog.airlineCode}>{prog.airlineName} ({prog.airlineCode})</option>
-                  {/each}
-                </select>
-              </label>
-
-              <label class="form-group">
-                <span class="label-text">Status Tier</span>
-                <select bind:value={loyaltyTier} class="modal-select">
-                  {#each selectedProgramTiers as t}
-                    <option value={t.tier}>
-                      {t.tier}{t.allianceTier ? ` (${formatAllianceTier(t.allianceTier)})` : ''}
-                    </option>
-                  {/each}
-                </select>
-              </label>
-            </div>
-
-            <label class="form-group">
-              <span class="label-text">Membership Number (Optional)</span>
-              <input type="text" bind:value={loyaltyMemberNum} placeholder="e.g. 12345678" class="modal-input" />
-            </label>
-
-            <div class="modal-actions">
-              <button type="button" class="btn-cancel" onclick={() => showLoyaltyModal = false}>Done</button>
-              <button type="submit" class="action-btn-primary" disabled={loyaltySaving || !loyaltyTier}>
-                {loyaltySaving ? 'Saving…' : 'Save Status'}
-              </button>
-            </div>
-          </form>
-        </div>
       </div>
     </div>
   {/if}
@@ -2811,5 +2740,10 @@
 
   .aerolopa-fallback-link:hover {
     text-decoration: underline;
+  }
+
+  .rewards-protections {
+    font-size: 0.74rem;
+    color: var(--text-muted);
   }
 </style>

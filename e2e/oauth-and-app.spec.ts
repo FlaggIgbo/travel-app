@@ -285,16 +285,23 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await page.waitForURL('**/bookings');
     await expect(page.locator('header.bookings-header')).toBeVisible();
 
-    // Open Airline Status modal and save British Airways Bronze
-    await page.locator('header.bookings-header button', { hasText: 'Airline Status' }).click();
-    await expect(page.locator('.modal-card h2', { hasText: 'Profile Airline Loyalty Status' })).toBeVisible();
+    // Navigate to /profile to save British Airways Bronze + Chase Sapphire Reserve
+    await page.locator('header.bookings-header a', { hasText: 'Profile & Cards' }).click();
+    await page.waitForURL('**/profile');
+    await expect(page.locator('h1', { hasText: 'Travel Profile & Rewards' })).toBeVisible();
+
     await page.locator('.loyalty-add-form select').first().selectOption('BA');
     await page.locator('.loyalty-add-form select').nth(1).selectOption('Bronze');
     await page.locator('.loyalty-add-form button[type="submit"]').click();
+    await expect(page.locator('.profile-grid')).toContainText('British Airways · Bronze');
+    await expect(page.locator('.profile-grid')).toContainText('oneworld Ruby');
 
-    await expect(page.locator('.loyalty-list')).toContainText('British Airways · Bronze');
-    await expect(page.locator('.loyalty-list')).toContainText('oneworld Ruby');
-    await page.locator('.loyalty-add-form button', { hasText: 'Done' }).click();
+    await page.locator('.card-add-form select').selectOption('chase_sapphire_reserve');
+    await page.locator('.card-add-form button[type="submit"]').click();
+    await expect(page.locator('.profile-grid')).toContainText('Chase Sapphire Reserve');
+
+    await page.locator('.profile-header a', { hasText: 'Back to Bookings' }).click();
+    await page.waitForURL('**/bookings');
 
     // Open Add Reservation, enter AA 2388 + booking class O, verify live oneworld Ruby benefits
     await page.locator('header.bookings-header .action-btn-primary', { hasText: '+ Add Reservation' }).click();
@@ -329,5 +336,8 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(rtCard.locator('.itinerary-legs')).toContainText('Itinerary Legs (2)');
     await expect(rtCard.locator('.itinerary-legs')).toContainText('AA 2389');
     await expect(rtCard.locator('.btn-manage')).toHaveAttribute('href', 'https://www.aa.com/reservation/view/find-your-reservation');
+    await expect(rtCard.locator('.card-details')).toContainText('Estimated Rewards');
+    await expect(rtCard.locator('.card-details')).toContainText('Chase UR pts');
+    await expect(rtCard.locator('.card-details')).toContainText('Avios');
   });
 });

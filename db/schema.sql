@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS bookings (
     cabin_class TEXT, -- 'Economy', 'Premium Economy', 'Business', 'First', 'Standard Coach'
     booking_class TEXT DEFAULT '', -- Fare/booking code or family (e.g. 'O', 'Y', 'Basic Economy', 'Main Cabin')
     loyalty_override TEXT DEFAULT '', -- Optional per-booking status override (e.g. 'BA:Bronze' or 'none')
+    payment_card TEXT DEFAULT '', -- Optional payment card slug (e.g. 'chase_sapphire_reserve')
     aircraft_type TEXT DEFAULT '', -- ICAO aircraft type code (e.g. 'B738', 'A321')
     aircraft_name TEXT DEFAULT '', -- Human-readable aircraft model (e.g. 'Boeing 737-800')
     passenger_name TEXT NOT NULL,
@@ -85,3 +86,16 @@ CREATE TABLE IF NOT EXISTS user_loyalty_statuses (
 );
 
 CREATE INDEX IF NOT EXISTS idx_user_loyalty_user_id ON user_loyalty_statuses(user_id);
+
+CREATE TABLE IF NOT EXISTS user_payment_cards (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    card_slug TEXT NOT NULL,
+    card_name TEXT NOT NULL DEFAULT '',
+    issuer TEXT NOT NULL DEFAULT '',
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(user_id, card_slug)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_cards_user_id ON user_payment_cards(user_id);
