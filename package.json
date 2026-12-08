@@ -7,7 +7,7 @@
     "dev": "vite dev --port 5173 --open",
     "build": "vite build",
     "preview": "vite preview --port 5173",
-    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "server": "go run .",
     "build:full": "npm run build && go build -o travel-app .",
     "test:e2e": "npx playwright test"
