@@ -114,6 +114,13 @@
           >
             <span class="tab-icon">🧭</span> Route Finder
           </a>
+          <a
+            href="/profile"
+            class="tab-link"
+            class:active={$page.url.pathname.startsWith('/profile')}
+          >
+            <span class="tab-icon">🪪</span> Profile
+          </a>
         </nav>
       </div>
 

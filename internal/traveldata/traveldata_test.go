@@ -225,3 +225,27 @@ func TestResolveCarrierMetaAndSeatMap(t *testing.T) {
 		t.Fatalf("unexpected B738 seat map: %+v", seatMap)
 	}
 }
+
+func TestResolveBookingRewards(t *testing.T) {
+	csr := db.PaymentCard{
+		CardSlug:  "chase_sapphire_reserve",
+		CardName:  "Chase Sapphire Reserve",
+		Issuer:    "Chase",
+		IsDefault: true,
+	}
+	baBenefits := &FlightBenefits{
+		MatchedAirlineCode: "BA",
+		MatchedTier:        "Bronze",
+	}
+
+	rewards := ResolveBookingRewards("flight", "LGA", "ORD", "Economy", "O", 420, "", []db.PaymentCard{csr}, baBenefits)
+	if rewards == nil {
+		t.Fatal("expected non-nil rewards")
+	}
+	if rewards.CardPoints != 1260 || rewards.CardCurrency != "Chase UR pts" {
+		t.Fatalf("expected 1260 Chase UR pts, got %d %q", rewards.CardPoints, rewards.CardCurrency)
+	}
+	if rewards.AirlineMiles <= 0 || rewards.AirlineCurrency != "Avios" || rewards.TierPoints <= 0 {
+		t.Fatalf("expected Avios and BA Tier Points, got %+v", rewards)
+	}
+}

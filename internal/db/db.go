@@ -102,6 +102,7 @@ type Booking struct {
 	CabinClass       string           `json:"cabinClass"`
 	BookingClass     string           `json:"bookingClass"`
 	LoyaltyOverride  string           `json:"loyaltyOverride"`
+	PaymentCard      string           `json:"paymentCard"`
 	AircraftType     string           `json:"aircraftType"`
 	AircraftName     string           `json:"aircraftName"`
 	Segments         []BookingSegment `json:"segments,omitempty"`
@@ -238,6 +239,7 @@ func (d *DB) migrateExistingTables() error {
 		table string
 		name  string
 	}{
+		{"bookings", "payment_card"},
 		{"bookings", "aircraft_type"},
 		{"bookings", "aircraft_name"},
 		{"booking_segments", "aircraft_type"},
@@ -319,7 +321,7 @@ func (d *DB) ListBookings(userID, typeFilter, statusFilter, search string) ([]Bo
 	query := `SELECT id, user_id, type, COALESCE(trip_type, 'oneway'), confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
 		departure_time, arrival_time, seat, cabin_class, COALESCE(booking_class, ''), COALESCE(loyalty_override, ''),
-		COALESCE(aircraft_type, ''), COALESCE(aircraft_name, ''),
+		COALESCE(payment_card, ''), COALESCE(aircraft_type, ''), COALESCE(aircraft_name, ''),
 		passenger_name, price, currency, status, notes,
 		created_at, updated_at
 		FROM bookings WHERE user_id = ?`
@@ -369,7 +371,7 @@ func (d *DB) ListBookings(userID, typeFilter, statusFilter, search string) ([]Bo
 			&b.ID, &b.UserID, &b.Type, &b.TripType, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
 			&b.Origin, &b.OriginName, &b.Destination, &b.DestinationName,
 			&b.DepartureTime, &b.ArrivalTime, &b.Seat, &b.CabinClass, &b.BookingClass, &b.LoyaltyOverride,
-			&b.AircraftType, &b.AircraftName,
+			&b.PaymentCard, &b.AircraftType, &b.AircraftName,
 			&b.PassengerName, &b.Price, &b.Currency, &b.Status, &b.Notes,
 			&createdAt, &updatedAt,
 		)
@@ -402,7 +404,7 @@ func (d *DB) GetBooking(userID, id string) (*Booking, error) {
 	query := `SELECT id, user_id, type, COALESCE(trip_type, 'oneway'), confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
 		departure_time, arrival_time, seat, cabin_class, COALESCE(booking_class, ''), COALESCE(loyalty_override, ''),
-		COALESCE(aircraft_type, ''), COALESCE(aircraft_name, ''),
+		COALESCE(payment_card, ''), COALESCE(aircraft_type, ''), COALESCE(aircraft_name, ''),
 		passenger_name, price, currency, status, notes,
 		created_at, updated_at
 		FROM bookings WHERE id = ? AND user_id = ? LIMIT 1`
@@ -413,7 +415,7 @@ func (d *DB) GetBooking(userID, id string) (*Booking, error) {
 		&b.ID, &b.UserID, &b.Type, &b.TripType, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
 		&b.Origin, &b.OriginName, &b.Destination, &b.DestinationName,
 		&b.DepartureTime, &b.ArrivalTime, &b.Seat, &b.CabinClass, &b.BookingClass, &b.LoyaltyOverride,
-		&b.AircraftType, &b.AircraftName,
+		&b.PaymentCard, &b.AircraftType, &b.AircraftName,
 		&b.PassengerName, &b.Price, &b.Currency, &b.Status, &b.Notes,
 		&createdAt, &updatedAt,
 	)
@@ -578,16 +580,16 @@ func (d *DB) CreateBooking(userID string, b Booking) (*Booking, error) {
 		id, user_id, type, trip_type, confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
 		departure_time, arrival_time, seat, cabin_class, booking_class, loyalty_override,
-		aircraft_type, aircraft_name,
+		payment_card, aircraft_type, aircraft_name,
 		passenger_name, price, currency, status, notes,
 		created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
 
 	if _, err := tx.Exec(query,
 		b.ID, b.UserID, b.Type, b.TripType, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
 		b.Origin, b.OriginName, b.Destination, b.DestinationName,
 		b.DepartureTime, b.ArrivalTime, b.Seat, b.CabinClass, b.BookingClass, b.LoyaltyOverride,
-		b.AircraftType, b.AircraftName,
+		b.PaymentCard, b.AircraftType, b.AircraftName,
 		b.PassengerName, b.Price, b.Currency, b.Status, b.Notes,
 	); err != nil {
 		return nil, err
@@ -625,7 +627,7 @@ func (d *DB) UpdateBooking(userID, id string, b Booking) (*Booking, error) {
 		origin = ?, origin_name = ?, destination = ?, destination_name = ?,
 		departure_time = ?, arrival_time = ?, seat = ?, cabin_class = ?,
 		booking_class = ?, loyalty_override = ?,
-		aircraft_type = ?, aircraft_name = ?,
+		payment_card = ?, aircraft_type = ?, aircraft_name = ?,
 		passenger_name = ?, price = ?, currency = ?, status = ?, notes = ?,
 		updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND user_id = ?`
@@ -635,7 +637,7 @@ func (d *DB) UpdateBooking(userID, id string, b Booking) (*Booking, error) {
 		b.Origin, b.OriginName, b.Destination, b.DestinationName,
 		b.DepartureTime, b.ArrivalTime, b.Seat, b.CabinClass,
 		b.BookingClass, b.LoyaltyOverride,
-		b.AircraftType, b.AircraftName,
+		b.PaymentCard, b.AircraftType, b.AircraftName,
 		b.PassengerName, b.Price, b.Currency, b.Status, b.Notes,
 		id, userID,
 	)

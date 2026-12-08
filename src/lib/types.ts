@@ -76,6 +76,43 @@ export interface FlightBenefits {
 
 export type TripType = 'oneway' | 'roundtrip' | 'multicity';
 
+export interface CreditCardSpec {
+  slug: string;
+  name: string;
+  issuer: string;
+  pointsCurrency: string;
+  flightMultiplier: number;
+  travelMultiplier: number;
+  centsPerPoint: number;
+  protections: string[];
+}
+
+export interface PaymentCard {
+  id: string;
+  userId: string;
+  cardSlug: string;
+  cardName: string;
+  issuer: string;
+  isDefault: boolean;
+  createdAt?: string;
+}
+
+export interface BookingRewards {
+  cardSlug?: string;
+  cardName?: string;
+  cardPoints?: number;
+  cardCurrency?: string;
+  cardValueUsd?: number;
+  cardProtections?: string[];
+  loyaltyProgram?: string;
+  airlineMiles?: number;
+  airlineCurrency?: string;
+  tierPoints?: number;
+  tierPointsLabel?: string;
+  estimatedDistanceMi?: number;
+  note?: string;
+}
+
 export interface CarrierMeta {
   code?: string;
   logoUrl?: string;
@@ -137,6 +174,7 @@ export interface Booking {
   cabinClass: string;
   bookingClass?: string;
   loyaltyOverride?: string;
+  paymentCard?: string;
   aircraftType?: string;
   aircraftName?: string;
   segments?: BookingSegment[];
@@ -145,6 +183,7 @@ export interface Booking {
   carrierMeta?: CarrierMeta;
   seatMap?: SeatMapSpec;
   benefits?: FlightBenefits;
+  rewards?: BookingRewards;
   segmentBenefits?: FlightBenefits[];
   segmentTimezones?: { originTimezone?: string; destinationTimezone?: string }[];
   passengerName: string;
