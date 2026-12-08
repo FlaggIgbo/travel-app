@@ -61,6 +61,9 @@ func setupTestRouter(t *testing.T, enableDemo bool, profiles *mockOAuthProfiles)
 		t.Fatal(err)
 	}
 
+	if os.Getenv("TURSO_DATABASE_URL") == "" && os.Getenv("LIBSQL_URL") == "" {
+		t.Skip("TURSO_DATABASE_URL not set; skipping Turso DB API test")
+	}
 	database, err := db.New(tempDir)
 	if err != nil {
 		t.Fatal(err)
@@ -576,6 +579,9 @@ func TestMockOAuthEndToEndFlow(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tempDir, "db", "schema.sql"), schemaData, 0644); err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("TURSO_DATABASE_URL") == "" && os.Getenv("LIBSQL_URL") == "" {
+		t.Skip("TURSO_DATABASE_URL not set; skipping Turso DB API test")
+	}
 	database, err := db.New(tempDir)
 	if err != nil {
 		t.Fatal(err)
@@ -691,6 +697,9 @@ func TestMockOAuth4xxCredentialsErrorsBlockLogin(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(tempDir, "db", "schema.sql"), schemaData, 0644); err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("TURSO_DATABASE_URL") == "" && os.Getenv("LIBSQL_URL") == "" {
+		t.Skip("TURSO_DATABASE_URL not set; skipping Turso DB API test")
 	}
 	database, err := db.New(tempDir)
 	if err != nil {

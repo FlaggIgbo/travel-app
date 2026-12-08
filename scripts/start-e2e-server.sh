@@ -37,6 +37,7 @@ ENABLE_MOCK_OAUTH=true \
 ENABLE_DEMO_LOGIN=false \
 SESSION_STORE=cookie \
 SESSION_SECRET=e2e-test-session-secret \
+TURSO_DATABASE_URL="${TURSO_DATABASE_URL:-http://127.0.0.1:8081}" \
   "$ROOT_DIR/travel-app" -host 127.0.0.1 -port "$PORT" &
 SERVER_PID=$!
 wait "$SERVER_PID"

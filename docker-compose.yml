@@ -1,8 +1,12 @@
 services:
-  memcached:
-    image: memcached:1.6-alpine
+  turso:
+    image: ghcr.io/tursodatabase/libsql-server:latest
     ports:
-      - "11211:11211"
+      - "8081:8080"
+    environment:
+      - SQLD_NODE=primary
+    volumes:
+      - ./db/libsql-data:/var/lib/sqld
     restart: unless-stopped
 
   app:
@@ -12,7 +16,10 @@ services:
     environment:
       - ENV=${ENV:-development}
       - PORT=8080
-      - MEMCACHED_ADDR=memcached:11211
+      - SESSION_STORE=${SESSION_STORE:-cookie}
+      - SESSION_SECRET=${SESSION_SECRET:-dev-session-secret}
+      - TURSO_DATABASE_URL=${TURSO_DATABASE_URL:-http://turso:8080}
+      - TURSO_AUTH_TOKEN=${TURSO_AUTH_TOKEN:-}
       - APP_BASE_URL=${APP_BASE_URL:-http://localhost:8080}
       - ENABLE_MOCK_OAUTH=${ENABLE_MOCK_OAUTH:-true}
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
@@ -21,7 +28,7 @@ services:
       - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET:-}
       - ENABLE_DEMO_LOGIN=${ENABLE_DEMO_LOGIN:-false}
     depends_on:
-      - memcached
+      - turso
     volumes:
       - ./db:/app/db
     restart: unless-stopped
