@@ -8,7 +8,8 @@ A modern travel application featuring LLM-assisted flight discovery, Google & Gi
 
 - **Flight Search**: Clean search interface with natural language LLM search function stubs and TODOs.
 - **Bookings Management**: Unified dashboard to manage reservations across flights, trains, buses, hotels, and airbnbs (homestays).
-- **Stack**: Go (Gin, SQLite) backend with a SvelteKit (TypeScript) frontend.
+- **Stack**: Go (Gin, SQLite / Turso libSQL) backend with a SvelteKit (TypeScript) frontend.
+- **Hosting & Services**: Deployed on [Render](https://render.com) with [Turso](https://turso.tech) for persistent libSQL/SQLite storage and optional [Upstash](https://upstash.com) Redis (or stateless HMAC-SHA256 cookies) for sessions.
 
 ## Quick Start
 

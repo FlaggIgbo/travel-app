@@ -116,12 +116,9 @@ type Booking struct {
 	UpdatedAt        time.Time   `json:"updatedAt"`
 }
 
-// DB wraps our SQLite database connection.
-//
-// TODO(db-architecture):
-//  1. Migrate the `bookings` table from SQLite to MySQL (exact schema/migration setup TBD).
-//  2. City-code -> city airports mappings (e.g., CHI -> (ORD, MDW), NYC -> (EWR, LGA, JFK))
-//     are provided by `internal/traveldata` (derived from OpenTravelData / OpenFlights).
+// DB wraps our SQLite / Turso (libSQL) database connection.
+// City-code -> city airports mappings (e.g., CHI -> (ORD, MDW), NYC -> (EWR, LGA, JFK))
+// are provided by `internal/traveldata` (derived from OpenTravelData / OpenFlights).
 type DB struct {
 	*sql.DB
 }
