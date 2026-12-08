@@ -19,11 +19,11 @@ services:
       - key: APP_BASE_URL
         value: https://trip.sarl
       - key: SESSION_STORE
-        value: memory
+        value: cookie
+      - key: SESSION_SECRET
+        sync: false
       - key: ENABLE_MOCK_OAUTH
         value: "false"
-      - key: MEMCACHED_ADDR
-        sync: false
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: GOOGLE_CLIENT_SECRET

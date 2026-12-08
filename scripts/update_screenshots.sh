@@ -12,7 +12,7 @@ npm run build --silent
 go build -o travel-app .
 
 echo "[screenshots] Starting temporary server on ${APP_URL}..."
-SESSION_STORE=memory ENABLE_DEMO_LOGIN=true ./travel-app -host 127.0.0.1 -port "$PORT" >/tmp/travel-app-screenshots.log 2>&1 &
+SESSION_STORE=cookie SESSION_SECRET=dev-screenshots-secret ENABLE_DEMO_LOGIN=true ./travel-app -host 127.0.0.1 -port "$PORT" >/tmp/travel-app-screenshots.log 2>&1 &
 SERVER_PID=$!
 
 cleanup() {
