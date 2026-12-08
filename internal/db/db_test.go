@@ -10,6 +10,9 @@ import (
 
 func openTestDB(t *testing.T) (*DB, func()) {
 	t.Helper()
+	if os.Getenv("TURSO_DATABASE_URL") == "" && os.Getenv("LIBSQL_URL") == "" {
+		t.Skip("TURSO_DATABASE_URL not set; skipping Turso DB test")
+	}
 	tempDir, err := os.MkdirTemp("", "travel_db_test_*")
 	if err != nil {
 		t.Fatal(err)
@@ -29,6 +32,9 @@ func openTestDB(t *testing.T) (*DB, func()) {
 		t.Fatal(err)
 	}
 
+	if os.Getenv("TURSO_DATABASE_URL") == "" && os.Getenv("LIBSQL_URL") == "" {
+		t.Skip("TURSO_DATABASE_URL not set; skipping Turso DB test")
+	}
 	database, err := New(tempDir)
 	if err != nil {
 		os.RemoveAll(tempDir)
@@ -292,14 +298,21 @@ func TestBookingTypeEnum(t *testing.T) {
 }
 
 func TestLegacyDBMigration(t *testing.T) {
+	tursoURL := os.Getenv("TURSO_DATABASE_URL")
+	if tursoURL == "" {
+		tursoURL = os.Getenv("LIBSQL_URL")
+	}
+	if tursoURL == "" {
+		t.Skip("TURSO_DATABASE_URL not set; skipping Turso legacy migration test")
+	}
 	tempDir := t.TempDir()
 	dbDir := filepath.Join(tempDir, "db")
 	if err := os.MkdirAll(dbDir, 0755); err != nil {
 		t.Fatal(err)
 	}
 
-	// Simulate a pre-OAuth SQLite DB without users.avatar_url, oauth_accounts, or bookings.user_id
-	rawDB, err := sql.Open("sqlite", filepath.Join(dbDir, "data.sqlite3"))
+	// Simulate a pre-OAuth DB without users.avatar_url, oauth_accounts, or bookings.user_id
+	rawDB, err := sql.Open("libsql", tursoURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,6 +361,9 @@ func TestLegacyDBMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if os.Getenv("TURSO_DATABASE_URL") == "" && os.Getenv("LIBSQL_URL") == "" {
+		t.Skip("TURSO_DATABASE_URL not set; skipping Turso DB test")
+	}
 	database, err := New(tempDir)
 	if err != nil {
 		t.Fatalf("Expected legacy DB migration to succeed, got %v", err)
@@ -382,6 +398,9 @@ func TestRoundTripAndMultiCitySegments(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if os.Getenv("TURSO_DATABASE_URL") == "" && os.Getenv("LIBSQL_URL") == "" {
+		t.Skip("TURSO_DATABASE_URL not set; skipping Turso DB test")
+	}
 	database, err := New(tempDir)
 	if err != nil {
 		t.Fatalf("Failed to init DB: %v", err)
