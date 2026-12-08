@@ -13,11 +13,20 @@ import (
 	"travel-app/internal/traveldata"
 )
 
-// BookingWithBenefits wraps a Booking with computed airline loyalty/fare benefits for flights.
+// SegmentTimezone carries the origin/destination timezone labels for a booking segment.
+type SegmentTimezone struct {
+	OriginTimezone      string `json:"originTimezone,omitempty"`
+	DestinationTimezone string `json:"destinationTimezone,omitempty"`
+}
+
+// BookingWithBenefits wraps a Booking with computed airline loyalty/fare benefits and timezone labels for flights.
 type BookingWithBenefits struct {
 	db.Booking
-	Benefits        *traveldata.FlightBenefits  `json:"benefits,omitempty"`
-	SegmentBenefits []traveldata.FlightBenefits `json:"segmentBenefits,omitempty"`
+	OriginTimezone      string                      `json:"originTimezone,omitempty"`
+	DestinationTimezone string                      `json:"destinationTimezone,omitempty"`
+	Benefits            *traveldata.FlightBenefits  `json:"benefits,omitempty"`
+	SegmentBenefits     []traveldata.FlightBenefits `json:"segmentBenefits,omitempty"`
+	SegmentTimezones    []SegmentTimezone           `json:"segmentTimezones,omitempty"`
 }
 
 func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.LoyaltyStatus) BookingWithBenefits {
@@ -25,6 +34,8 @@ func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.Loy
 	if b.Type != db.BookingTypeFlight && b.Type != db.BookingTypePlane {
 		return out
 	}
+	out.OriginTimezone = traveldata.AirportTimezoneLabel("", b.Origin)
+	out.DestinationTimezone = traveldata.AirportTimezoneLabel("", b.Destination)
 	statuses := cachedStatuses
 	if statuses == nil {
 		statuses, _ = a.DB.ListLoyaltyStatuses(userID)
@@ -33,6 +44,7 @@ func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.Loy
 	out.Benefits = &benefits
 	if len(b.Segments) > 0 {
 		segBenefits := make([]traveldata.FlightBenefits, 0, len(b.Segments))
+		segTimezones := make([]SegmentTimezone, 0, len(b.Segments))
 		for _, seg := range b.Segments {
 			carrier := seg.Carrier
 			if carrier == "" {
@@ -47,8 +59,13 @@ func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.Loy
 				bc = b.BookingClass
 			}
 			segBenefits = append(segBenefits, traveldata.ResolveFlightBenefits(carrier, seg.VehicleNumber, cabin, bc, b.LoyaltyOverride, statuses))
+			segTimezones = append(segTimezones, SegmentTimezone{
+				OriginTimezone:      traveldata.AirportTimezoneLabel("", seg.Origin),
+				DestinationTimezone: traveldata.AirportTimezoneLabel("", seg.Destination),
+			})
 		}
 		out.SegmentBenefits = segBenefits
+		out.SegmentTimezones = segTimezones
 	}
 	return out
 }

@@ -112,8 +112,11 @@ export interface Booking {
   bookingClass?: string;
   loyaltyOverride?: string;
   segments?: BookingSegment[];
+  originTimezone?: string;
+  destinationTimezone?: string;
   benefits?: FlightBenefits;
   segmentBenefits?: FlightBenefits[];
+  segmentTimezones?: { originTimezone?: string; destinationTimezone?: string }[];
   passengerName: string;
   price: number;
   currency: string;
