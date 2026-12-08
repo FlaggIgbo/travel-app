@@ -202,3 +202,26 @@ func TestResolveFlightBenefits(t *testing.T) {
 		t.Fatalf("expected Star Alliance Gold benefits on LH, got %+v", b4)
 	}
 }
+
+func TestResolveCarrierMetaAndSeatMap(t *testing.T) {
+	aaMeta := ResolveCarrierMeta("flight", "American Airlines", "AA 2388", "B738")
+	if aaMeta.Code != "AA" || aaMeta.LogoURL != "https://pics.avs.io/80/80/AA.png" {
+		t.Fatalf("unexpected AA meta: %+v", aaMeta)
+	}
+	if aaMeta.ManageBookingURL != "https://www.aa.com/reservation/view/find-your-reservation" {
+		t.Fatalf("unexpected AA manage booking URL: %q", aaMeta.ManageBookingURL)
+	}
+	if aaMeta.AeroLOPAURL != "https://www.aerolopa.com/aa-738k" {
+		t.Fatalf("unexpected AA B738 AeroLOPA URL: %q", aaMeta.AeroLOPAURL)
+	}
+
+	amtrakMeta := ResolveCarrierMeta("train", "Amtrak", "Acela 2150", "")
+	if amtrakMeta.ManageBookingURL == "" || amtrakMeta.LogoURL == "" {
+		t.Fatalf("expected Amtrak logo & manage booking URL, got %+v", amtrakMeta)
+	}
+
+	seatMap := ResolveSeatMap("American Airlines", "AA 2388", "B738", "Boeing 737-800")
+	if seatMap == nil || len(seatMap.Sections) != 3 || seatMap.AeroLOPAURL != "https://www.aerolopa.com/aa-738k" {
+		t.Fatalf("unexpected B738 seat map: %+v", seatMap)
+	}
+}

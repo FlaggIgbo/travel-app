@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import SeatMap from '$lib/SeatMap.svelte';
   import type { Booking, BookingSegment, BookingType, FlightBenefits, LoyaltyProgram, LoyaltyStatus, TripType } from '$lib/types';
   import {
     authState,
@@ -54,7 +55,10 @@
   let formCabinClass = $state('Economy');
   let formBookingClass = $state('');
   let formLoyaltyOverride = $state('');
+  let formAircraftType = $state('');
+  let formAircraftName = $state('');
   let previewBenefits = $state<FlightBenefits | null>(null);
+  let failedLogos = $state<Record<string, boolean>>({});
   let formPassengerName = $state('Alex Rivers');
 
   interface ExtraLegDraft {
@@ -71,6 +75,8 @@
     bookingClass: string;
     originTimezone?: string;
     destinationTimezone?: string;
+    aircraftType?: string;
+    aircraftName?: string;
     lookupDate?: string;
     lookupLoading?: boolean;
     lookupStatus?: string | null;
@@ -139,6 +145,8 @@
       leg.arrivalTime = toDateTimeLocal(data.arrivalTime || '') || leg.arrivalTime;
       leg.originTimezone = data.originTimezone || leg.originTimezone;
       leg.destinationTimezone = data.destinationTimezone || leg.destinationTimezone;
+      leg.aircraftType = data.aircraftType || leg.aircraftType;
+      leg.aircraftName = data.aircraftName || leg.aircraftName;
       if (data.departureTime) leg.lookupDate = data.departureTime.slice(0, 10);
       const depTz = data.originTimezone ? ` ${data.originTimezone}` : '';
       const arrTz = data.destinationTimezone ? ` ${data.destinationTimezone}` : '';
@@ -210,6 +218,8 @@
       formArrivalTime = toDateTimeLocal(data.arrivalTime || '') || formArrivalTime;
       formOriginTz = data.originTimezone || '';
       formDestinationTz = data.destinationTimezone || '';
+      formAircraftType = data.aircraftType || formAircraftType;
+      formAircraftName = data.aircraftName || formAircraftName;
       if (data.departureTime) formLookupDate = data.departureTime.slice(0, 10);
       const depTz = data.originTimezone ? ` ${data.originTimezone}` : '';
       const arrTz = data.destinationTimezone ? ` ${data.destinationTimezone}` : '';
@@ -315,6 +325,8 @@
               seat: formSeat || '12A',
               cabinClass: formCabinClass || 'Economy',
               bookingClass: formBookingClass.trim(),
+              aircraftType: formAircraftType.trim(),
+              aircraftName: formAircraftName.trim(),
             },
             ...extraLegs.map((leg, i) => ({
               segmentIndex: i + 1,
@@ -329,6 +341,8 @@
               seat: leg.seat || formSeat || '12A',
               cabinClass: leg.cabinClass || formCabinClass || 'Economy',
               bookingClass: leg.bookingClass.trim() || formBookingClass.trim(),
+              aircraftType: leg.aircraftType || formAircraftType.trim(),
+              aircraftName: leg.aircraftName || formAircraftName.trim(),
             })),
           ]
         : [];
@@ -349,6 +363,8 @@
         cabinClass: formCabinClass || (isLodging ? 'Standard Room' : 'Economy'),
         bookingClass: formBookingClass.trim(),
         loyaltyOverride: formLoyaltyOverride,
+        aircraftType: formAircraftType.trim(),
+        aircraftName: formAircraftName.trim(),
         segments,
         passengerName: formPassengerName,
         price: Number(formPrice) || 120,
@@ -509,6 +525,8 @@
     formCabinClass = 'Economy';
     formBookingClass = '';
     formLoyaltyOverride = '';
+    formAircraftType = '';
+    formAircraftName = '';
     previewBenefits = null;
     formPassengerName = authState.user?.name || 'Alex Rivers';
     formPrice = 120;
@@ -540,6 +558,8 @@
     formCabinClass = booking.cabinClass;
     formBookingClass = booking.bookingClass || '';
     formLoyaltyOverride = booking.loyaltyOverride || '';
+    formAircraftType = booking.aircraftType || '';
+    formAircraftName = booking.aircraftName || '';
     previewBenefits = booking.benefits || null;
     extraLegs = (booking.segments && booking.segments.length > 1)
       ? booking.segments.slice(1).map((seg, i) => ({
@@ -927,7 +947,18 @@
                 <!-- Card Header -->
                 <div class="card-header">
                   <div class="header-left">
-                    <span class="mode-icon">{getModeIcon(b.type)}</span>
+                    <span class="mode-icon">
+                      {#if b.carrierMeta?.logoUrl && !failedLogos[b.id]}
+                        <img
+                          src={b.carrierMeta.logoUrl}
+                          alt={b.carrier}
+                          class="carrier-logo"
+                          onerror={() => { failedLogos = { ...failedLogos, [b.id]: true }; }}
+                        />
+                      {:else}
+                        {getModeIcon(b.type)}
+                      {/if}
+                    </span>
                     <div>
                       <h3 class="carrier-title">{b.carrier} · {b.vehicleNumber}</h3>
                     </div>
@@ -1039,6 +1070,16 @@
                     </div>
                   {/if}
 
+                  {#if b.seatMap}
+                    <SeatMap seatMap={b.seatMap} seat={b.seat} aeroLopaUrl={b.carrierMeta?.aeroLopaUrl} />
+                  {:else if b.carrierMeta?.aeroLopaUrl}
+                    <div class="aerolopa-fallback-row">
+                      <a href={b.carrierMeta.aeroLopaUrl} target="_blank" rel="noopener noreferrer" class="aerolopa-fallback-link">
+                        🪑 View {b.carrier} Seat Maps on AeroLOPA ↗
+                      </a>
+                    </div>
+                  {/if}
+
                   <!-- Notes Snippet -->
                   {#if b.notes}
                     <div class="notes-snippet">
@@ -1063,6 +1104,20 @@
                     </div>
 
                     <div class="buttons-right">
+                      {#if b.carrierMeta?.manageBookingUrl}
+                        <a
+                          href={b.carrierMeta.manageBookingUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="btn-manage"
+                          onclick={() => {
+                            navigator.clipboard?.writeText(b.confirmationCode);
+                            showToast(`Copied PNR ${b.confirmationCode} — opening ${b.carrier}`);
+                          }}
+                        >
+                          Manage Booking ↗
+                        </a>
+                      {/if}
                       <button class="btn-subtle" onclick={() => openEditModal(b)}>
                         Edit
                       </button>
@@ -2712,5 +2767,49 @@
   .lookup-date-input {
     max-width: 155px;
     flex: 0 0 auto;
+  }
+
+  .carrier-logo {
+    width: 28px;
+    height: 28px;
+    object-fit: contain;
+    border-radius: 6px;
+    background-color: #ffffff;
+    padding: 2px;
+    border: 1px solid var(--border);
+  }
+
+  .btn-manage {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.42rem 0.78rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.82rem;
+    font-weight: 600;
+    background-color: var(--brand-primary-soft);
+    color: var(--brand-primary);
+    text-decoration: none;
+    border: 1px solid transparent;
+  }
+
+  .btn-manage:hover {
+    border-color: var(--brand-primary);
+  }
+
+  .aerolopa-fallback-row {
+    display: flex;
+    align-items: center;
+  }
+
+  .aerolopa-fallback-link {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--brand-primary);
+    text-decoration: none;
+  }
+
+  .aerolopa-fallback-link:hover {
+    text-decoration: underline;
   }
 </style>

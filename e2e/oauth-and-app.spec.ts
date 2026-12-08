@@ -324,8 +324,10 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(rtCard).toBeVisible();
     await expect(rtCard).toContainText('ET');
     await expect(rtCard).toContainText('CT');
+    await expect(rtCard.locator('img.carrier-logo')).toHaveAttribute('src', /\/AA\.png$/);
     await rtCard.locator('.card-summary').click();
     await expect(rtCard.locator('.itinerary-legs')).toContainText('Itinerary Legs (2)');
     await expect(rtCard.locator('.itinerary-legs')).toContainText('AA 2389');
+    await expect(rtCard.locator('.btn-manage')).toHaveAttribute('href', 'https://www.aa.com/reservation/view/find-your-reservation');
   });
 });

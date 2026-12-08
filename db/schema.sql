@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS bookings (
     cabin_class TEXT, -- 'Economy', 'Premium Economy', 'Business', 'First', 'Standard Coach'
     booking_class TEXT DEFAULT '', -- Fare/booking code or family (e.g. 'O', 'Y', 'Basic Economy', 'Main Cabin')
     loyalty_override TEXT DEFAULT '', -- Optional per-booking status override (e.g. 'BA:Bronze' or 'none')
+    aircraft_type TEXT DEFAULT '', -- ICAO aircraft type code (e.g. 'B738', 'A321')
+    aircraft_name TEXT DEFAULT '', -- Human-readable aircraft model (e.g. 'Boeing 737-800')
     passenger_name TEXT NOT NULL,
     price REAL NOT NULL,
     currency TEXT DEFAULT 'USD',
@@ -61,7 +63,9 @@ CREATE TABLE IF NOT EXISTS booking_segments (
     arrival_time TEXT NOT NULL,
     seat TEXT DEFAULT '',
     cabin_class TEXT DEFAULT '',
-    booking_class TEXT DEFAULT ''
+    booking_class TEXT DEFAULT '',
+    aircraft_type TEXT DEFAULT '',
+    aircraft_name TEXT DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_booking_segments_booking_id ON booking_segments(booking_id);

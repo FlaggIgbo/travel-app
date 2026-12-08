@@ -76,6 +76,30 @@ export interface FlightBenefits {
 
 export type TripType = 'oneway' | 'roundtrip' | 'multicity';
 
+export interface CarrierMeta {
+  code?: string;
+  logoUrl?: string;
+  manageBookingUrl?: string;
+  aeroLopaUrl?: string;
+}
+
+export interface SeatSection {
+  name: string;
+  startRow: number;
+  endRow: number;
+  left: string[];
+  center?: string[];
+  right: string[];
+}
+
+export interface SeatMapSpec {
+  aircraftType: string;
+  aircraftName: string;
+  aeroLopaUrl?: string;
+  exitRows?: number[];
+  sections: SeatSection[];
+}
+
 export interface BookingSegment {
   id?: string;
   bookingId?: string;
@@ -91,6 +115,8 @@ export interface BookingSegment {
   seat: string;
   cabinClass: string;
   bookingClass: string;
+  aircraftType?: string;
+  aircraftName?: string;
 }
 
 export interface Booking {
@@ -111,9 +137,13 @@ export interface Booking {
   cabinClass: string;
   bookingClass?: string;
   loyaltyOverride?: string;
+  aircraftType?: string;
+  aircraftName?: string;
   segments?: BookingSegment[];
   originTimezone?: string;
   destinationTimezone?: string;
+  carrierMeta?: CarrierMeta;
+  seatMap?: SeatMapSpec;
   benefits?: FlightBenefits;
   segmentBenefits?: FlightBenefits[];
   segmentTimezones?: { originTimezone?: string; destinationTimezone?: string }[];

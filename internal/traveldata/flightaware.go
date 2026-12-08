@@ -159,13 +159,23 @@ type flightAwareTimes struct {
 	Scheduled *int64 `json:"scheduled"`
 }
 
+type flightAwareAircraft struct {
+	Type         string `json:"type"`
+	FriendlyType string `json:"friendlyType"`
+	TypeDetails  struct {
+		Manufacturer string `json:"manufacturer"`
+		Model        string `json:"model"`
+	} `json:"typeDetails"`
+}
+
 type flightAwareLeg struct {
-	Origin             flightAwareAirport `json:"origin"`
-	Destination        flightAwareAirport `json:"destination"`
-	GateDepartureTimes flightAwareTimes   `json:"gateDepartureTimes"`
-	GateArrivalTimes   flightAwareTimes   `json:"gateArrivalTimes"`
-	TakeoffTimes       flightAwareTimes   `json:"takeoffTimes"`
-	LandingTimes       flightAwareTimes   `json:"landingTimes"`
+	Origin             flightAwareAirport  `json:"origin"`
+	Destination        flightAwareAirport  `json:"destination"`
+	Aircraft           flightAwareAircraft `json:"aircraft"`
+	GateDepartureTimes flightAwareTimes    `json:"gateDepartureTimes"`
+	GateArrivalTimes   flightAwareTimes    `json:"gateArrivalTimes"`
+	TakeoffTimes       flightAwareTimes    `json:"takeoffTimes"`
+	LandingTimes       flightAwareTimes    `json:"landingTimes"`
 }
 
 func (l flightAwareLeg) scheduledTimes() (int64, int64, bool) {
@@ -277,21 +287,31 @@ func legToLookupResult(airline Airline, flightNum string, leg flightAwareLeg, sh
 		}
 	}
 
+	aircraftType := strings.ToUpper(strings.TrimSpace(leg.Aircraft.Type))
+	aircraftName := strings.TrimSpace(leg.Aircraft.FriendlyType)
+	if aircraftName == "" && (leg.Aircraft.TypeDetails.Manufacturer != "" || leg.Aircraft.TypeDetails.Model != "") {
+		aircraftName = strings.TrimSpace(leg.Aircraft.TypeDetails.Manufacturer + " " + leg.Aircraft.TypeDetails.Model)
+	}
+	aircraftName = strings.TrimSuffix(aircraftName, " (twin-jet)")
+	aircraftName = strings.TrimSuffix(aircraftName, " (quad-jet)")
+
 	return FlightLookupResult{
-		AirlineCode:     airline.Code,
-		AirlineName:     airline.Name,
-		FlightNumber:    fmt.Sprintf("%s %s", airline.Code, flightNum),
-		Origin:          origCode,
-		OriginName:      origName,
-		OriginCity:      origCity,
-		Destination:     destCode,
-		DestinationName: destName,
-		DestinationCity: destCity,
+		AirlineCode:         airline.Code,
+		AirlineName:         airline.Name,
+		FlightNumber:        fmt.Sprintf("%s %s", airline.Code, flightNum),
+		Origin:              origCode,
+		OriginName:          origName,
+		OriginCity:          origCity,
+		Destination:         destCode,
+		DestinationName:     destName,
+		DestinationCity:     destCity,
 		DepartureTime:       depTime.Format("2006-01-02 15:04"),
 		ArrivalTime:         arrTime.Format("2006-01-02 15:04"),
 		OriginTimezone:      AirportTimezoneLabel(leg.Origin.TZ, origCode),
 		DestinationTimezone: AirportTimezoneLabel(leg.Destination.TZ, destCode),
+		AircraftType:        aircraftType,
+		AircraftName:        aircraftName,
 		DurationMinutes:     int(duration.Minutes()),
-		Source:          source,
+		Source:              source,
 	}
 }
