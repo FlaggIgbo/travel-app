@@ -68,8 +68,10 @@ func Run() {
 		OAuth:    oauthConfig,
 	}
 
-	// Public endpoints (Flight Search & OAuth Auth)
+	// Public endpoints (Flight Search, Travel Data Lookup & OAuth Auth)
 	router.POST("/api/llm/flights/search", apiHandler.LLMFlightSearch)
+	router.GET("/api/flights/lookup", apiHandler.LookupFlight)
+	router.GET("/api/airports/city/:code", apiHandler.CityAirports)
 	router.GET("/api/auth/google", apiHandler.OAuthStartProvider("google"))
 	router.GET("/api/auth/google/callback", apiHandler.OAuthCallbackProvider("google"))
 	router.GET("/api/auth/github", apiHandler.OAuthStartProvider("github"))

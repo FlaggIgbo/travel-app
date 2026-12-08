@@ -248,8 +248,12 @@
             </select>
           </div>
 
-          <button class="price-alert-pill" onclick={handleSetPriceAlert}>
-            🔔 Track Prices (Stub)
+          <button
+            class="price-alert-pill future-feature-btn"
+            disabled
+            title="Future feature"
+          >
+            🔔 Track Prices · Future feature
           </button>
         </div>
 
@@ -306,7 +310,7 @@
         <div class="ai-prompt-box">
           <div class="ai-prompt-header">
             <span class="sparkle-icon">✨</span>
-            <span class="ai-prompt-title">AI Natural Language Flight Search (Function Stub)</span>
+            <span class="ai-prompt-title">AI Natural Language Flight Search</span>
           </div>
           <div class="ai-prompt-input-row">
             <input
@@ -477,9 +481,9 @@
                     <button
                       class="book-btn"
                       onclick={() => handleBookFlight(flight)}
-                      title="Function Stub: Save to reservations"
+                      title="Save to reservations"
                     >
-                      Book & Reserve (Stub)
+                      Book &amp; Reserve
                     </button>
                     {#if flight.partnerUrl || flight.bookingLink}
                       <a
@@ -590,8 +594,16 @@
     transition: all 0.15s ease;
   }
 
-  .price-alert-pill:hover {
+  .price-alert-pill:hover:not(:disabled) {
     background-color: var(--brand-primary-soft);
+  }
+
+  .price-alert-pill.future-feature-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+    color: var(--text-muted);
+    border-color: var(--border);
+    background-color: var(--surface-alt);
   }
 
   .inputs-row {

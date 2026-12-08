@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"travel-app/internal/traveldata"
 )
 
 // FlightResult represents a single flight offer.
@@ -118,17 +120,22 @@ func ParseNaturalLanguagePrompt(ctx context.Context, prompt string) (*FlightSear
 		intent.ReturnDate = ""
 	}
 
-	cityAirports := map[string]string{
-		"new york": "JFK", "nyc": "JFK", "jfk": "JFK", "london": "LHR", "lhr": "LHR",
-		"tokyo": "HND", "hnd": "HND", "san francisco": "SFO", "sfo": "SFO",
-		"chicago": "ORD", "ord": "ORD", "los angeles": "LAX", "lax": "LAX",
-		"miami": "MIA", "mia": "MIA", "paris": "CDG", "cdg": "CDG",
+	cityTerms := []string{
+		"new york", "nyc", "jfk", "lga", "ewr",
+		"london", "lhr", "lgw", "lon",
+		"tokyo", "hnd", "nrt", "tyo",
+		"san francisco", "sfo",
+		"chicago", "chi", "ord", "mdw",
+		"los angeles", "lax",
+		"miami", "mia",
+		"paris", "cdg", "par",
 	}
 
-	for word, code := range cityAirports {
-		if strings.Contains(lower, "to "+word) || strings.Contains(lower, "into "+word) {
+	for _, term := range cityTerms {
+		code := traveldata.PrimaryAirportForCity(term)
+		if strings.Contains(lower, "to "+term) || strings.Contains(lower, "into "+term) {
 			intent.Destination = code
-		} else if strings.Contains(lower, "from "+word) || strings.Contains(lower, "out of "+word) {
+		} else if strings.Contains(lower, "from "+term) || strings.Contains(lower, "out of "+term) {
 			intent.Origin = code
 		}
 	}
@@ -295,20 +302,13 @@ func generateRealisticMockFlights(intent *FlightSearchIntent) []FlightResult {
 		{"Lufthansa", "LH", 610.0},
 	}
 
-	cityNames := map[string]string{
-		"JFK": "New York", "EWR": "New York / Newark", "LGA": "New York",
-		"SFO": "San Francisco", "LAX": "Los Angeles", "ORD": "Chicago",
-		"LHR": "London", "CDG": "Paris", "HND": "Tokyo", "NRT": "Tokyo",
-		"MIA": "Miami", "SEA": "Seattle", "BOS": "Boston",
+	originCity := intent.Origin
+	if ap, ok := traveldata.GetAirport(intent.Origin); ok && ap.City != "" {
+		originCity = ap.City
 	}
-
-	originCity := cityNames[intent.Origin]
-	if originCity == "" {
-		originCity = intent.Origin
-	}
-	destCity := cityNames[intent.Destination]
-	if destCity == "" {
-		destCity = intent.Destination
+	destCity := intent.Destination
+	if ap, ok := traveldata.GetAirport(intent.Destination); ok && ap.City != "" {
+		destCity = ap.City
 	}
 
 	results := make([]FlightResult, 0, 5)
