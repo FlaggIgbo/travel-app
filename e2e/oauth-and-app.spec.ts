@@ -320,6 +320,8 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
 
     const rtCard = page.locator('.booking-card', { hasText: 'Round-trip' }).first();
     await expect(rtCard).toBeVisible();
+    await expect(rtCard).toContainText('ET');
+    await expect(rtCard).toContainText('CT');
     await rtCard.locator('.card-summary').click();
     await expect(rtCard.locator('.itinerary-legs')).toContainText('Itinerary Legs (2)');
     await expect(rtCard.locator('.itinerary-legs')).toContainText('AA 2389');

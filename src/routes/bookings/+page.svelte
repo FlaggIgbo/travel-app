@@ -48,6 +48,8 @@
   let formDestinationName = $state('');
   let formDepartureTime = $state('');
   let formArrivalTime = $state('');
+  let formOriginTz = $state('');
+  let formDestinationTz = $state('');
   let formSeat = $state('');
   let formCabinClass = $state('Economy');
   let formBookingClass = $state('');
@@ -67,6 +69,8 @@
     seat: string;
     cabinClass: string;
     bookingClass: string;
+    originTimezone?: string;
+    destinationTimezone?: string;
     lookupDate?: string;
     lookupLoading?: boolean;
     lookupStatus?: string | null;
@@ -133,8 +137,12 @@
       leg.destinationName = data.destinationName || leg.destinationName;
       leg.departureTime = toDateTimeLocal(data.departureTime || '') || leg.departureTime;
       leg.arrivalTime = toDateTimeLocal(data.arrivalTime || '') || leg.arrivalTime;
+      leg.originTimezone = data.originTimezone || leg.originTimezone;
+      leg.destinationTimezone = data.destinationTimezone || leg.destinationTimezone;
       if (data.departureTime) leg.lookupDate = data.departureTime.slice(0, 10);
-      leg.lookupStatus = `${data.origin} → ${data.destination} · ${data.departureTime}`;
+      const depTz = data.originTimezone ? ` ${data.originTimezone}` : '';
+      const arrTz = data.destinationTimezone ? ` ${data.destinationTimezone}` : '';
+      leg.lookupStatus = `${data.origin} → ${data.destination} · ${data.departureTime}${depTz} – ${data.arrivalTime}${arrTz}`;
     } catch {
       leg.lookupError = 'Unable to look up flight.';
     } finally {
@@ -200,9 +208,13 @@
       formDestinationName = data.destinationName || formDestinationName;
       formDepartureTime = toDateTimeLocal(data.departureTime || '') || formDepartureTime;
       formArrivalTime = toDateTimeLocal(data.arrivalTime || '') || formArrivalTime;
+      formOriginTz = data.originTimezone || '';
+      formDestinationTz = data.destinationTimezone || '';
       if (data.departureTime) formLookupDate = data.departureTime.slice(0, 10);
+      const depTz = data.originTimezone ? ` ${data.originTimezone}` : '';
+      const arrTz = data.destinationTimezone ? ` ${data.destinationTimezone}` : '';
       const sourceNote = data.source ? ` · ${data.source}` : '';
-      flightLookupStatus = `${data.origin} (${data.originCity}) → ${data.destination} (${data.destinationCity}) · ${data.departureTime} – ${data.arrivalTime}${sourceNote}`;
+      flightLookupStatus = `${data.origin} (${data.originCity}) → ${data.destination} (${data.destinationCity}) · ${data.departureTime}${depTz} – ${data.arrivalTime}${arrTz}${sourceNote}`;
     } catch {
       flightLookupError = 'Unable to look up flight right now.';
     } finally {
@@ -491,6 +503,8 @@
     formDestinationName = '';
     formDepartureTime = '';
     formArrivalTime = '';
+    formOriginTz = '';
+    formDestinationTz = '';
     formSeat = '';
     formCabinClass = 'Economy';
     formBookingClass = '';
@@ -519,6 +533,8 @@
     formDestinationName = booking.destinationName;
     formDepartureTime = toDateTimeLocal(booking.departureTime);
     formArrivalTime = toDateTimeLocal(booking.arrivalTime);
+    formOriginTz = booking.originTimezone || '';
+    formDestinationTz = booking.destinationTimezone || '';
     formLookupDate = booking.departureTime ? booking.departureTime.slice(0, 10) : '';
     formSeat = booking.seat;
     formCabinClass = booking.cabinClass;
@@ -526,7 +542,7 @@
     formLoyaltyOverride = booking.loyaltyOverride || '';
     previewBenefits = booking.benefits || null;
     extraLegs = (booking.segments && booking.segments.length > 1)
-      ? booking.segments.slice(1).map((seg) => ({
+      ? booking.segments.slice(1).map((seg, i) => ({
           carrier: seg.carrier,
           vehicleNumber: seg.vehicleNumber,
           origin: seg.origin,
@@ -538,6 +554,8 @@
           seat: seg.seat,
           cabinClass: seg.cabinClass,
           bookingClass: seg.bookingClass,
+          originTimezone: booking.segmentTimezones?.[i + 1]?.originTimezone,
+          destinationTimezone: booking.segmentTimezones?.[i + 1]?.destinationTimezone,
         }))
       : [];
     formPassengerName = booking.passengerName;
@@ -942,7 +960,7 @@
                   <div class="station-block">
                     <span class="station-code">{b.origin}</span>
                     <span class="station-name">{b.originName}</span>
-                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-in: ' : 'Dep: '}{b.departureTime}</span>
+                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-in: ' : 'Dep: '}{b.departureTime}{b.originTimezone ? ` ${b.originTimezone}` : ''}</span>
                   </div>
 
                   <div class="journey-arrow">
@@ -952,7 +970,7 @@
                   <div class="station-block dest-align">
                     <span class="station-code">{b.destination}</span>
                     <span class="station-name">{b.destinationName}</span>
-                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-out: ' : 'Arr: '}{b.arrivalTime}</span>
+                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-out: ' : 'Arr: '}{b.arrivalTime}{b.destinationTimezone ? ` ${b.destinationTimezone}` : ''}</span>
                   </div>
                 </div>
               </div>
@@ -987,7 +1005,7 @@
                           <span class="leg-badge">Leg {idx + 1}</span>
                           <strong>{seg.vehicleNumber || seg.carrier}</strong>
                           <span>{seg.origin} → {seg.destination}</span>
-                          <span class="leg-times">{seg.departureTime} – {seg.arrivalTime}</span>
+                          <span class="leg-times">{seg.departureTime}{b.segmentTimezones?.[idx]?.originTimezone ? ` ${b.segmentTimezones[idx].originTimezone}` : ''} – {seg.arrivalTime}{b.segmentTimezones?.[idx]?.destinationTimezone ? ` ${b.segmentTimezones[idx].destinationTimezone}` : ''}</span>
                           {#if b.segmentBenefits?.[idx]?.matchedAirlineCode}
                             <span class="benefits-badge">
                               {b.segmentBenefits[idx].matchedAirlineCode} {b.segmentBenefits[idx].matchedTier}
@@ -1182,14 +1200,14 @@
               </label>
 
               <label class="form-group">
-                <span class="label-text">Departure Date &amp; Time</span>
+                <span class="label-text">Departure Date &amp; Time{formOriginTz ? ` (${formOriginTz})` : ''}</span>
                 <input type="datetime-local" name="departureTime" bind:value={formDepartureTime} class="modal-input" />
               </label>
             </div>
 
             <div class="form-row">
               <label class="form-group">
-                <span class="label-text">Arrival Date &amp; Time</span>
+                <span class="label-text">Arrival Date &amp; Time{formDestinationTz ? ` (${formDestinationTz})` : ''}</span>
                 <input type="datetime-local" name="arrivalTime" bind:value={formArrivalTime} class="modal-input" />
               </label>
 
@@ -1324,11 +1342,11 @@
                     </div>
                     <div class="form-row">
                       <label class="form-group">
-                        <span class="label-text">Departure Date &amp; Time</span>
+                        <span class="label-text">Departure Date &amp; Time{leg.originTimezone ? ` (${leg.originTimezone})` : ''}</span>
                         <input type="datetime-local" bind:value={leg.departureTime} class="modal-input" />
                       </label>
                       <label class="form-group">
-                        <span class="label-text">Arrival Date &amp; Time</span>
+                        <span class="label-text">Arrival Date &amp; Time{leg.destinationTimezone ? ` (${leg.destinationTimezone})` : ''}</span>
                         <input type="datetime-local" bind:value={leg.arrivalTime} class="modal-input" />
                       </label>
                     </div>

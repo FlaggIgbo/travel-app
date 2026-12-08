@@ -122,6 +122,9 @@ func TestLookupFlightWithDateOrder(t *testing.T) {
 	if res1.DepartureTime != "2026-12-10 12:00" {
 		t.Fatalf("expected 2026-12-10 12:00, got %q", res1.DepartureTime)
 	}
+	if res1.OriginTimezone != "ET" || res1.DestinationTimezone != "CT" {
+		t.Fatalf("expected ET -> CT timezones, got %q -> %q", res1.OriginTimezone, res1.DestinationTimezone)
+	}
 
 	// 2. Date outside FlightAware window (2026-12-14) -> falls back to tomorrow (2026-12-09) schedule shifted to 2026-12-14
 	res2, ok := lookupFlightWithDate(context.Background(), "AA 2388", "2026-12-14", fixedNow, fetcher)

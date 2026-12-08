@@ -36,9 +36,11 @@ type FlightLookupResult struct {
 	Destination     string `json:"destination"`
 	DestinationName string `json:"destinationName"`
 	DestinationCity string `json:"destinationCity"`
-	DepartureTime   string `json:"departureTime"`
-	ArrivalTime     string `json:"arrivalTime"`
-	DurationMinutes int    `json:"durationMinutes"`
+	DepartureTime       string `json:"departureTime"`
+	ArrivalTime         string `json:"arrivalTime"`
+	OriginTimezone      string `json:"originTimezone,omitempty"`
+	DestinationTimezone string `json:"destinationTimezone,omitempty"`
+	DurationMinutes     int    `json:"durationMinutes"`
 	Source          string `json:"source"`
 }
 
@@ -309,9 +311,11 @@ func LookupFlight(rawCode string, now time.Time) (FlightLookupResult, bool) {
 		Destination:     sched.Destination,
 		DestinationName: formatAirportDisplay(destAp, sched.Destination),
 		DestinationCity: destAp.City,
-		DepartureTime:   depTime.Format("2006-01-02 15:04"),
-		ArrivalTime:     arrTime.Format("2006-01-02 15:04"),
-		DurationMinutes: sched.DurationMinutes,
+		DepartureTime:       depTime.Format("2006-01-02 15:04"),
+		ArrivalTime:         arrTime.Format("2006-01-02 15:04"),
+		OriginTimezone:      AirportTimezoneLabel("", sched.Origin),
+		DestinationTimezone: AirportTimezoneLabel("", sched.Destination),
+		DurationMinutes:     sched.DurationMinutes,
 		Source:          "OpenFlights / OpenTravelData / flightsfrom",
 	}, true
 }

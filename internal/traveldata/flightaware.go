@@ -287,9 +287,11 @@ func legToLookupResult(airline Airline, flightNum string, leg flightAwareLeg, sh
 		Destination:     destCode,
 		DestinationName: destName,
 		DestinationCity: destCity,
-		DepartureTime:   depTime.Format("2006-01-02 15:04"),
-		ArrivalTime:     arrTime.Format("2006-01-02 15:04"),
-		DurationMinutes: int(duration.Minutes()),
+		DepartureTime:       depTime.Format("2006-01-02 15:04"),
+		ArrivalTime:         arrTime.Format("2006-01-02 15:04"),
+		OriginTimezone:      AirportTimezoneLabel(leg.Origin.TZ, origCode),
+		DestinationTimezone: AirportTimezoneLabel(leg.Destination.TZ, destCode),
+		DurationMinutes:     int(duration.Minutes()),
 		Source:          source,
 	}
 }
