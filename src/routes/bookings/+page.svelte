@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { Booking, BookingType, FlightBenefits, LoyaltyProgram, LoyaltyStatus } from '$lib/types';
+  import type { Booking, BookingSegment, BookingType, FlightBenefits, LoyaltyProgram, LoyaltyStatus, TripType } from '$lib/types';
   import {
     authState,
     initAuth,
@@ -37,6 +37,7 @@
 
   // Form State
   let formType = $state<BookingType>('flight');
+  let formTripType = $state<TripType>('oneway');
   let formConfirmation = $state('');
   let formCarrier = $state('');
   let formVehicleNumber = $state('');
@@ -52,6 +53,91 @@
   let formLoyaltyOverride = $state('');
   let previewBenefits = $state<FlightBenefits | null>(null);
   let formPassengerName = $state('Alex Rivers');
+
+  interface ExtraLegDraft {
+    carrier: string;
+    vehicleNumber: string;
+    origin: string;
+    originName: string;
+    destination: string;
+    destinationName: string;
+    departureTime: string;
+    arrivalTime: string;
+    seat: string;
+    cabinClass: string;
+    bookingClass: string;
+    lookupLoading?: boolean;
+    lookupStatus?: string | null;
+    lookupError?: string | null;
+  }
+  let extraLegs = $state<ExtraLegDraft[]>([]);
+
+  function createEmptyLeg(origin = '', destination = ''): ExtraLegDraft {
+    return {
+      carrier: formCarrier,
+      vehicleNumber: '',
+      origin,
+      originName: '',
+      destination,
+      destinationName: '',
+      departureTime: '',
+      arrivalTime: '',
+      seat: '',
+      cabinClass: formCabinClass || 'Economy',
+      bookingClass: formBookingClass,
+    };
+  }
+
+  function setTripType(nextType: TripType) {
+    formTripType = nextType;
+    if (nextType === 'oneway') {
+      extraLegs = [];
+    } else if (nextType === 'roundtrip') {
+      if (extraLegs.length === 0) {
+        extraLegs = [createEmptyLeg(formDestination, formOrigin)];
+      } else {
+        extraLegs = [extraLegs[0]];
+      }
+    } else if (nextType === 'multicity' && extraLegs.length === 0) {
+      extraLegs = [createEmptyLeg(formDestination, '')];
+    }
+  }
+
+  async function lookupExtraLegFlight(index: number) {
+    const leg = extraLegs[index];
+    if (!leg) return;
+    const code = leg.vehicleNumber.trim();
+    if (!code) return;
+    leg.lookupLoading = true;
+    leg.lookupError = null;
+    try {
+      const params = new URLSearchParams({ code });
+      const lookupDate = leg.departureTime.trim().slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(lookupDate)) {
+        params.set('date', lookupDate);
+      }
+      const res = await fetch(`/api/flights/lookup?${params.toString()}`);
+      if (!res.ok) {
+        leg.lookupStatus = null;
+        if (res.status === 404) leg.lookupError = 'Airline code not recognized.';
+        return;
+      }
+      const data = await res.json();
+      leg.carrier = data.airlineName || leg.carrier;
+      leg.vehicleNumber = data.flightNumber || leg.vehicleNumber;
+      leg.origin = data.origin || leg.origin;
+      leg.originName = data.originName || leg.originName;
+      leg.destination = data.destination || leg.destination;
+      leg.destinationName = data.destinationName || leg.destinationName;
+      leg.departureTime = toDateTimeLocal(data.departureTime || '') || leg.departureTime;
+      leg.arrivalTime = toDateTimeLocal(data.arrivalTime || '') || leg.arrivalTime;
+      leg.lookupStatus = `${data.origin} → ${data.destination} · ${data.departureTime}`;
+    } catch {
+      leg.lookupError = 'Unable to look up flight.';
+    } finally {
+      leg.lookupLoading = false;
+    }
+  }
 
   // Loyalty Profile State
   let loyaltyPrograms = $state<LoyaltyProgram[]>([]);
@@ -194,8 +280,46 @@
       const defaultCarrier = defaultCarriers[formType] ?? 'Airbnb';
       const defaultVehicle = defaultVehicles[formType] ?? 'Listing #8472910';
 
+      const isFlight = formType === 'flight' || formType === 'plane';
+      const depTimeStr = fromDateTimeLocal(formDepartureTime) || new Date().toISOString().slice(0, 16).replace('T', ' ');
+      const arrTimeStr = fromDateTimeLocal(formArrivalTime) || new Date(Date.now() + 4 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
+
+      const segments: BookingSegment[] = isFlight && formTripType !== 'oneway' && extraLegs.length > 0
+        ? [
+            {
+              segmentIndex: 0,
+              carrier: formCarrier || defaultCarrier,
+              vehicleNumber: formVehicleNumber || defaultVehicle,
+              origin: formOrigin.toUpperCase() || 'JFK',
+              originName: formOriginName || formOrigin || 'Departure Airport',
+              destination: formDestination.toUpperCase() || 'BOS',
+              destinationName: formDestinationName || formDestination || 'Arrival Airport',
+              departureTime: depTimeStr,
+              arrivalTime: arrTimeStr,
+              seat: formSeat || '12A',
+              cabinClass: formCabinClass || 'Economy',
+              bookingClass: formBookingClass.trim(),
+            },
+            ...extraLegs.map((leg, i) => ({
+              segmentIndex: i + 1,
+              carrier: leg.carrier || formCarrier || defaultCarrier,
+              vehicleNumber: leg.vehicleNumber || defaultVehicle,
+              origin: leg.origin.toUpperCase() || formDestination.toUpperCase() || 'BOS',
+              originName: leg.originName || leg.origin || 'Departure Airport',
+              destination: leg.destination.toUpperCase() || formOrigin.toUpperCase() || 'JFK',
+              destinationName: leg.destinationName || leg.destination || 'Arrival Airport',
+              departureTime: fromDateTimeLocal(leg.departureTime) || arrTimeStr,
+              arrivalTime: fromDateTimeLocal(leg.arrivalTime) || arrTimeStr,
+              seat: leg.seat || formSeat || '12A',
+              cabinClass: leg.cabinClass || formCabinClass || 'Economy',
+              bookingClass: leg.bookingClass.trim() || formBookingClass.trim(),
+            })),
+          ]
+        : [];
+
       const payload: Partial<Booking> = {
         type: formType,
+        tripType: isFlight ? formTripType : 'oneway',
         confirmationCode: formConfirmation || `${formType.toUpperCase().slice(0, 2)}-${Math.floor(10000 + Math.random() * 90000)}`,
         carrier: formCarrier || defaultCarrier,
         vehicleNumber: formVehicleNumber || defaultVehicle,
@@ -203,12 +327,13 @@
         originName: formOriginName || formOrigin || (isLodging ? 'Destination City' : 'Departure Station'),
         destination: formDestination.toUpperCase() || (isLodging ? 'PROP' : 'BOS'),
         destinationName: formDestinationName || formDestination || (isLodging ? 'Property Location' : 'Arrival Station'),
-        departureTime: fromDateTimeLocal(formDepartureTime) || new Date().toISOString().slice(0, 16).replace('T', ' '),
-        arrivalTime: fromDateTimeLocal(formArrivalTime) || new Date(Date.now() + 4 * 3600000).toISOString().slice(0, 16).replace('T', ' '),
+        departureTime: depTimeStr,
+        arrivalTime: arrTimeStr,
         seat: formSeat || (isLodging ? 'Room / Unit' : '12A'),
         cabinClass: formCabinClass || (isLodging ? 'Standard Room' : 'Economy'),
         bookingClass: formBookingClass.trim(),
         loyaltyOverride: formLoyaltyOverride,
+        segments,
         passengerName: formPassengerName,
         price: Number(formPrice) || 120,
         currency: 'USD',
@@ -350,6 +475,8 @@
     modalMode = 'create';
     editingId = null;
     formType = 'flight';
+    formTripType = 'oneway';
+    extraLegs = [];
     formConfirmation = '';
     formCarrier = '';
     formVehicleNumber = '';
@@ -377,6 +504,7 @@
     modalMode = 'edit';
     editingId = booking.id;
     formType = booking.type;
+    formTripType = booking.tripType || 'oneway';
     formConfirmation = booking.confirmationCode;
     formCarrier = booking.carrier;
     formVehicleNumber = booking.vehicleNumber;
@@ -391,6 +519,21 @@
     formBookingClass = booking.bookingClass || '';
     formLoyaltyOverride = booking.loyaltyOverride || '';
     previewBenefits = booking.benefits || null;
+    extraLegs = (booking.segments && booking.segments.length > 1)
+      ? booking.segments.slice(1).map((seg) => ({
+          carrier: seg.carrier,
+          vehicleNumber: seg.vehicleNumber,
+          origin: seg.origin,
+          originName: seg.originName,
+          destination: seg.destination,
+          destinationName: seg.destinationName,
+          departureTime: toDateTimeLocal(seg.departureTime),
+          arrivalTime: toDateTimeLocal(seg.arrivalTime),
+          seat: seg.seat,
+          cabinClass: seg.cabinClass,
+          bookingClass: seg.bookingClass,
+        }))
+      : [];
     formPassengerName = booking.passengerName;
     formPrice = booking.price;
     formStatus = booking.status;
@@ -767,6 +910,11 @@
                   </div>
 
                   <div class="header-right">
+                    {#if b.tripType === 'roundtrip'}
+                      <span class="trip-type-pill">Round-trip</span>
+                    {:else if b.tripType === 'multicity'}
+                      <span class="trip-type-pill">Multi-city ({b.segments?.length || 2} legs)</span>
+                    {/if}
                     <span class="status-badge status-{b.status}">
                       {b.status}
                     </span>
@@ -792,7 +940,7 @@
                   </div>
 
                   <div class="journey-arrow">
-                    <span class="arrow-line">➔</span>
+                    <span class="arrow-line">{b.tripType === 'roundtrip' ? '⇄' : '➔'}</span>
                   </div>
 
                   <div class="station-block dest-align">
@@ -824,6 +972,25 @@
                       <span class="meta-val price-val">${b.price.toFixed(2)}</span>
                     </div>
                   </div>
+
+                  {#if b.segments && b.segments.length > 1}
+                    <div class="itinerary-legs">
+                      <span class="benefits-title">Itinerary Legs ({b.segments.length})</span>
+                      {#each b.segments as seg, idx}
+                        <div class="itinerary-leg-row">
+                          <span class="leg-badge">Leg {idx + 1}</span>
+                          <strong>{seg.vehicleNumber || seg.carrier}</strong>
+                          <span>{seg.origin} → {seg.destination}</span>
+                          <span class="leg-times">{seg.departureTime} – {seg.arrivalTime}</span>
+                          {#if b.segmentBenefits?.[idx]?.matchedAirlineCode}
+                            <span class="benefits-badge">
+                              {b.segmentBenefits[idx].matchedAirlineCode} {b.segmentBenefits[idx].matchedTier}
+                            </span>
+                          {/if}
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
 
                   {#if b.benefits}
                     <div class="benefits-box">
@@ -923,6 +1090,18 @@
           </div>
 
           {#if formType === 'flight' || formType === 'plane'}
+            <div class="trip-type-toggle" role="group" aria-label="Trip type">
+              <button type="button" class="trip-type-btn" class:active={formTripType === 'oneway'} onclick={() => setTripType('oneway')}>
+                One-way
+              </button>
+              <button type="button" class="trip-type-btn" class:active={formTripType === 'roundtrip'} onclick={() => setTripType('roundtrip')}>
+                Round-trip
+              </button>
+              <button type="button" class="trip-type-btn" class:active={formTripType === 'multicity'} onclick={() => setTripType('multicity')}>
+                Multi-city
+              </button>
+            </div>
+
             <div class="flight-lookup-box">
               <div class="flight-lookup-header">
                 <span class="label-text">Airline / Flight Code</span>
@@ -1073,6 +1252,80 @@
                     <span class="benefit-pill">✓ {item}</span>
                   {/each}
                 </div>
+              </div>
+            {/if}
+
+            {#if formTripType !== 'oneway'}
+              <div class="extra-legs-section">
+                {#each extraLegs as leg, idx}
+                  <div class="extra-leg-card">
+                    <div class="extra-leg-header">
+                      <strong>{formTripType === 'roundtrip' ? 'Return Flight (Leg 2)' : `Flight Leg ${idx + 2}`}</strong>
+                      {#if formTripType === 'multicity' && extraLegs.length > 1}
+                        <button type="button" class="btn-subtle btn-danger" onclick={() => { extraLegs = extraLegs.filter((_, i) => i !== idx); }}>
+                          Remove
+                        </button>
+                      {/if}
+                    </div>
+                    <div class="flight-lookup-row">
+                      <input
+                        type="text"
+                        bind:value={leg.vehicleNumber}
+                        placeholder="Flight # (e.g. AA 2389)"
+                        class="modal-input"
+                      />
+                      <button
+                        type="button"
+                        class="lookup-btn"
+                        disabled={leg.lookupLoading || !leg.vehicleNumber.trim()}
+                        onclick={() => lookupExtraLegFlight(idx)}
+                      >
+                        {leg.lookupLoading ? 'Looking up…' : 'Auto-fill'}
+                      </button>
+                    </div>
+                    {#if leg.lookupStatus}
+                      <div class="lookup-status">✓ {leg.lookupStatus}</div>
+                    {:else if leg.lookupError}
+                      <div class="lookup-error">{leg.lookupError}</div>
+                    {/if}
+                    <div class="form-row">
+                      <label class="form-group">
+                        <span class="label-text">Carrier</span>
+                        <input type="text" bind:value={leg.carrier} placeholder="e.g. American Airlines" class="modal-input" />
+                      </label>
+                      <label class="form-group">
+                        <span class="label-text">Origin</span>
+                        <input type="text" bind:value={leg.origin} placeholder="e.g. ORD" class="modal-input" />
+                      </label>
+                      <label class="form-group">
+                        <span class="label-text">Destination</span>
+                        <input type="text" bind:value={leg.destination} placeholder="e.g. LGA" class="modal-input" />
+                      </label>
+                    </div>
+                    <div class="form-row">
+                      <label class="form-group">
+                        <span class="label-text">Departure Date &amp; Time</span>
+                        <input type="datetime-local" bind:value={leg.departureTime} class="modal-input" />
+                      </label>
+                      <label class="form-group">
+                        <span class="label-text">Arrival Date &amp; Time</span>
+                        <input type="datetime-local" bind:value={leg.arrivalTime} class="modal-input" />
+                      </label>
+                    </div>
+                  </div>
+                {/each}
+                {#if formTripType === 'multicity'}
+                  <button
+                    type="button"
+                    class="btn-subtle"
+                    onclick={() => {
+                      const prevDest = extraLegs[extraLegs.length - 1]?.destination || formDestination;
+                      extraLegs = [...extraLegs, createEmptyLeg(prevDest, '')];
+                    }}
+                  >
+                    + Add Another Flight Leg
+                  </button>
+                {/if}
               </div>
             {/if}
 
@@ -2323,5 +2576,98 @@
     gap: 0.85rem;
     padding-top: 0.5rem;
     border-top: 1px solid var(--border);
+  }
+
+  .trip-type-toggle {
+    display: inline-flex;
+    gap: 0.35rem;
+    background-color: var(--surface-alt);
+    padding: 0.25rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    align-self: flex-start;
+  }
+
+  .trip-type-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.82rem;
+    font-weight: 600;
+    padding: 0.35rem 0.75rem;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .trip-type-btn.active {
+    background-color: var(--surface);
+    color: var(--brand-primary);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .trip-type-pill {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.18rem 0.5rem;
+    border-radius: 999px;
+    background-color: var(--surface-alt);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+
+  .extra-legs-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .extra-leg-card {
+    background-color: var(--surface-alt);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.75rem 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .extra-leg-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.85rem;
+  }
+
+  .itinerary-legs {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    background-color: var(--surface-alt);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.65rem 0.85rem;
+  }
+
+  .itinerary-leg-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.82rem;
+  }
+
+  .leg-badge {
+    font-size: 0.7rem;
+    font-weight: 700;
+    padding: 0.1rem 0.45rem;
+    border-radius: 4px;
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+
+  .leg-times {
+    color: var(--text-muted);
+    font-size: 0.78rem;
   }
 </style>

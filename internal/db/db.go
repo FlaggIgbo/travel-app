@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 )
 
@@ -62,25 +63,45 @@ func (b BookingType) Normalize() BookingType {
 	}
 }
 
+// BookingSegment represents an individual leg of a one-way, round-trip, or multi-city booking.
+type BookingSegment struct {
+	ID              string `json:"id"`
+	BookingID       string `json:"bookingId,omitempty"`
+	SegmentIndex    int    `json:"segmentIndex"`
+	Carrier         string `json:"carrier"`
+	VehicleNumber   string `json:"vehicleNumber"`
+	Origin          string `json:"origin"`
+	OriginName      string `json:"originName"`
+	Destination     string `json:"destination"`
+	DestinationName string `json:"destinationName"`
+	DepartureTime   string `json:"departureTime"`
+	ArrivalTime     string `json:"arrivalTime"`
+	Seat            string `json:"seat"`
+	CabinClass      string `json:"cabinClass"`
+	BookingClass    string `json:"bookingClass"`
+}
+
 // Booking represents a reservation across flight, train, bus, hotel, or airbnb/homestay.
 type Booking struct {
-	ID               string      `json:"id"`
-	UserID           string      `json:"userId"`
-	Type             BookingType `json:"type"` // "flight", "plane", "train", "bus", "hotel", "airbnb", "homestay"
-	ConfirmationCode string      `json:"confirmationCode"`
-	Carrier          string      `json:"carrier"`
-	VehicleNumber    string      `json:"vehicleNumber"` // Flight #, train #, bus route, room #, listing ID
-	Origin           string      `json:"origin"`
-	OriginName       string      `json:"originName"`
-	Destination      string      `json:"destination"`
-	DestinationName  string      `json:"destinationName"`
-	DepartureTime    string      `json:"departureTime"`
-	ArrivalTime      string      `json:"arrivalTime"`
-	Seat             string      `json:"seat"`
-	CabinClass       string      `json:"cabinClass"`
-	BookingClass     string      `json:"bookingClass"`
-	LoyaltyOverride  string      `json:"loyaltyOverride"`
-	PassengerName    string      `json:"passengerName"`
+	ID               string           `json:"id"`
+	UserID           string           `json:"userId"`
+	Type             BookingType      `json:"type"`     // "flight", "plane", "train", "bus", "hotel", "airbnb", "homestay"
+	TripType         string           `json:"tripType"` // "oneway", "roundtrip", "multicity"
+	ConfirmationCode string           `json:"confirmationCode"`
+	Carrier          string           `json:"carrier"`
+	VehicleNumber    string           `json:"vehicleNumber"` // Flight #, train #, bus route, room #, listing ID
+	Origin           string           `json:"origin"`
+	OriginName       string           `json:"originName"`
+	Destination      string           `json:"destination"`
+	DestinationName  string           `json:"destinationName"`
+	DepartureTime    string           `json:"departureTime"`
+	ArrivalTime      string           `json:"arrivalTime"`
+	Seat             string           `json:"seat"`
+	CabinClass       string           `json:"cabinClass"`
+	BookingClass     string           `json:"bookingClass"`
+	LoyaltyOverride  string           `json:"loyaltyOverride"`
+	Segments         []BookingSegment `json:"segments,omitempty"`
+	PassengerName    string           `json:"passengerName"`
 	Price            float64     `json:"price"`
 	Currency         string      `json:"currency"`
 	Status           string      `json:"status"` // "confirmed", "upcoming", "completed", "cancelled"
@@ -199,6 +220,16 @@ func (d *DB) migrateExistingTables() error {
 		}
 	}
 
+	hasTripType, err := d.hasColumn("bookings", "trip_type")
+	if err != nil {
+		return err
+	}
+	if !hasTripType {
+		if _, err := d.Exec(`ALTER TABLE bookings ADD COLUMN trip_type TEXT DEFAULT 'oneway'`); err != nil {
+			return fmt.Errorf("failed to add bookings.trip_type: %w", err)
+		}
+	}
+
 	return nil
 }
 
@@ -257,7 +288,7 @@ func (d *DB) ListBookings(userID, typeFilter, statusFilter, search string) ([]Bo
 		return nil, errors.New("userID is required")
 	}
 
-	query := `SELECT id, user_id, type, confirmation_code, carrier, vehicle_number,
+	query := `SELECT id, user_id, type, COALESCE(trip_type, 'oneway'), confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
 		departure_time, arrival_time, seat, cabin_class, COALESCE(booking_class, ''), COALESCE(loyalty_override, ''),
 		passenger_name, price, currency, status, notes,
@@ -306,7 +337,7 @@ func (d *DB) ListBookings(userID, typeFilter, statusFilter, search string) ([]Bo
 		var b Booking
 		var createdAt, updatedAt sql.NullTime
 		err := rows.Scan(
-			&b.ID, &b.UserID, &b.Type, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
+			&b.ID, &b.UserID, &b.Type, &b.TripType, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
 			&b.Origin, &b.OriginName, &b.Destination, &b.DestinationName,
 			&b.DepartureTime, &b.ArrivalTime, &b.Seat, &b.CabinClass, &b.BookingClass, &b.LoyaltyOverride,
 			&b.PassengerName, &b.Price, &b.Currency, &b.Status, &b.Notes,
@@ -321,6 +352,11 @@ func (d *DB) ListBookings(userID, typeFilter, statusFilter, search string) ([]Bo
 		if updatedAt.Valid {
 			b.UpdatedAt = updatedAt.Time
 		}
+		segs, err := d.listBookingSegments(b.ID)
+		if err != nil {
+			return nil, err
+		}
+		b.Segments = segs
 		bookings = append(bookings, b)
 	}
 
@@ -333,7 +369,7 @@ func (d *DB) GetBooking(userID, id string) (*Booking, error) {
 		return nil, errors.New("userID is required")
 	}
 
-	query := `SELECT id, user_id, type, confirmation_code, carrier, vehicle_number,
+	query := `SELECT id, user_id, type, COALESCE(trip_type, 'oneway'), confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
 		departure_time, arrival_time, seat, cabin_class, COALESCE(booking_class, ''), COALESCE(loyalty_override, ''),
 		passenger_name, price, currency, status, notes,
@@ -343,7 +379,7 @@ func (d *DB) GetBooking(userID, id string) (*Booking, error) {
 	var b Booking
 	var createdAt, updatedAt sql.NullTime
 	err := d.QueryRow(query, id, userID).Scan(
-		&b.ID, &b.UserID, &b.Type, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
+		&b.ID, &b.UserID, &b.Type, &b.TripType, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
 		&b.Origin, &b.OriginName, &b.Destination, &b.DestinationName,
 		&b.DepartureTime, &b.ArrivalTime, &b.Seat, &b.CabinClass, &b.BookingClass, &b.LoyaltyOverride,
 		&b.PassengerName, &b.Price, &b.Currency, &b.Status, &b.Notes,
@@ -361,7 +397,110 @@ func (d *DB) GetBooking(userID, id string) (*Booking, error) {
 	if updatedAt.Valid {
 		b.UpdatedAt = updatedAt.Time
 	}
+	segs, err := d.listBookingSegments(b.ID)
+	if err != nil {
+		return nil, err
+	}
+	b.Segments = segs
 	return &b, nil
+}
+
+func normalizeBookingTrip(b *Booking) {
+	switch strings.ToLower(strings.TrimSpace(b.TripType)) {
+	case "roundtrip", "multicity":
+		b.TripType = strings.ToLower(strings.TrimSpace(b.TripType))
+	default:
+		b.TripType = "oneway"
+	}
+
+	if len(b.Segments) == 0 {
+		return
+	}
+
+	first := b.Segments[0]
+	last := b.Segments[len(b.Segments)-1]
+	b.Origin = first.Origin
+	b.OriginName = first.OriginName
+	b.DepartureTime = first.DepartureTime
+	b.ArrivalTime = last.ArrivalTime
+
+	if b.TripType == "roundtrip" && len(b.Segments) >= 2 {
+		b.Destination = first.Destination
+		b.DestinationName = first.DestinationName
+	} else {
+		b.Destination = last.Destination
+		b.DestinationName = last.DestinationName
+	}
+
+	if b.Carrier == "" {
+		b.Carrier = first.Carrier
+	}
+	if b.VehicleNumber == "" {
+		b.VehicleNumber = first.VehicleNumber
+	}
+	if b.Seat == "" {
+		b.Seat = first.Seat
+	}
+	if b.CabinClass == "" {
+		b.CabinClass = first.CabinClass
+	}
+	if b.BookingClass == "" {
+		b.BookingClass = first.BookingClass
+	}
+}
+
+func (d *DB) listBookingSegments(bookingID string) ([]BookingSegment, error) {
+	rows, err := d.Query(`
+		SELECT id, booking_id, segment_index, carrier, COALESCE(vehicle_number, ''),
+			origin, COALESCE(origin_name, ''), destination, COALESCE(destination_name, ''),
+			departure_time, arrival_time, COALESCE(seat, ''), COALESCE(cabin_class, ''), COALESCE(booking_class, '')
+		FROM booking_segments
+		WHERE booking_id = ?
+		ORDER BY segment_index ASC
+	`, bookingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var segs []BookingSegment
+	for rows.Next() {
+		var s BookingSegment
+		if err := rows.Scan(
+			&s.ID, &s.BookingID, &s.SegmentIndex, &s.Carrier, &s.VehicleNumber,
+			&s.Origin, &s.OriginName, &s.Destination, &s.DestinationName,
+			&s.DepartureTime, &s.ArrivalTime, &s.Seat, &s.CabinClass, &s.BookingClass,
+		); err != nil {
+			return nil, err
+		}
+		segs = append(segs, s)
+	}
+	return segs, rows.Err()
+}
+
+func replaceBookingSegmentsTx(tx *sql.Tx, bookingID string, segs []BookingSegment) error {
+	if _, err := tx.Exec(`DELETE FROM booking_segments WHERE booking_id = ?`, bookingID); err != nil {
+		return err
+	}
+	for i, s := range segs {
+		segID := strings.TrimSpace(s.ID)
+		if segID == "" {
+			segID = "seg-" + uuid.NewString()
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO booking_segments (
+				id, booking_id, segment_index, carrier, vehicle_number,
+				origin, origin_name, destination, destination_name,
+				departure_time, arrival_time, seat, cabin_class, booking_class
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, segID, bookingID, i, s.Carrier, s.VehicleNumber,
+			s.Origin, s.OriginName, s.Destination, s.DestinationName,
+			s.DepartureTime, s.ArrivalTime, s.Seat, s.CabinClass, s.BookingClass,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CreateBooking inserts a new reservation owned by userID into the database.
@@ -385,22 +524,35 @@ func (d *DB) CreateBooking(userID string, b Booking) (*Booking, error) {
 	} else {
 		b.Type = b.Type.Normalize()
 	}
+	normalizeBookingTrip(&b)
+
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 
 	query := `INSERT INTO bookings (
-		id, user_id, type, confirmation_code, carrier, vehicle_number,
+		id, user_id, type, trip_type, confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
 		departure_time, arrival_time, seat, cabin_class, booking_class, loyalty_override,
 		passenger_name, price, currency, status, notes,
 		created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
 
-	_, err := d.Exec(query,
-		b.ID, b.UserID, b.Type, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
+	if _, err := tx.Exec(query,
+		b.ID, b.UserID, b.Type, b.TripType, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
 		b.Origin, b.OriginName, b.Destination, b.DestinationName,
 		b.DepartureTime, b.ArrivalTime, b.Seat, b.CabinClass, b.BookingClass, b.LoyaltyOverride,
 		b.PassengerName, b.Price, b.Currency, b.Status, b.Notes,
-	)
-	if err != nil {
+	); err != nil {
+		return nil, err
+	}
+
+	if err := replaceBookingSegmentsTx(tx, b.ID, b.Segments); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 
@@ -416,8 +568,16 @@ func (d *DB) UpdateBooking(userID, id string, b Booking) (*Booking, error) {
 	if b.Type != "" {
 		b.Type = b.Type.Normalize()
 	}
+	normalizeBookingTrip(&b)
+
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
 	query := `UPDATE bookings SET
-		type = ?, confirmation_code = ?, carrier = ?, vehicle_number = ?,
+		type = ?, trip_type = ?, confirmation_code = ?, carrier = ?, vehicle_number = ?,
 		origin = ?, origin_name = ?, destination = ?, destination_name = ?,
 		departure_time = ?, arrival_time = ?, seat = ?, cabin_class = ?,
 		booking_class = ?, loyalty_override = ?,
@@ -425,8 +585,8 @@ func (d *DB) UpdateBooking(userID, id string, b Booking) (*Booking, error) {
 		updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND user_id = ?`
 
-	res, err := d.Exec(query,
-		b.Type, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
+	res, err := tx.Exec(query,
+		b.Type, b.TripType, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
 		b.Origin, b.OriginName, b.Destination, b.DestinationName,
 		b.DepartureTime, b.ArrivalTime, b.Seat, b.CabinClass,
 		b.BookingClass, b.LoyaltyOverride,
@@ -440,6 +600,13 @@ func (d *DB) UpdateBooking(userID, id string, b Booking) (*Booking, error) {
 	rowsAffected, _ := res.RowsAffected()
 	if rowsAffected == 0 {
 		return nil, sql.ErrNoRows
+	}
+
+	if err := replaceBookingSegmentsTx(tx, id, b.Segments); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 
 	return d.GetBooking(userID, id)

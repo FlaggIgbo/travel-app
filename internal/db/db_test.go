@@ -367,3 +367,87 @@ func TestLegacyDBMigration(t *testing.T) {
 		t.Fatalf("Expected legacy booking assigned to demo user, got %+v", bookings)
 	}
 }
+
+func TestRoundTripAndMultiCitySegments(t *testing.T) {
+	tempDir := t.TempDir()
+	dbDir := filepath.Join(tempDir, "db")
+	if err := os.MkdirAll(dbDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	schemaData, err := os.ReadFile(filepath.Join("..", "..", "db", "schema.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dbDir, "schema.sql"), schemaData, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	database, err := New(tempDir)
+	if err != nil {
+		t.Fatalf("Failed to init DB: %v", err)
+	}
+	defer database.Close()
+
+	user, err := database.EnsureDemoUser()
+	if err != nil || user == nil {
+		t.Fatalf("Failed to get demo user: %v", err)
+	}
+
+	created, err := database.CreateBooking(user.ID, Booking{
+		Type:             "flight",
+		TripType:         "roundtrip",
+		ConfirmationCode: "RT-9988",
+		PassengerName:    "Alex Rivers",
+		Price:            420.00,
+		Status:           "upcoming",
+		Segments: []BookingSegment{
+			{
+				Carrier:       "American Airlines",
+				VehicleNumber: "AA 2388",
+				Origin:        "LGA",
+				Destination:   "ORD",
+				DepartureTime: "2026-12-14 11:36",
+				ArrivalTime:   "2026-12-14 13:15",
+				CabinClass:    "Economy",
+				BookingClass:  "O",
+			},
+			{
+				Carrier:       "American Airlines",
+				VehicleNumber: "AA 2389",
+				Origin:        "ORD",
+				Destination:   "LGA",
+				DepartureTime: "2026-12-18 16:00",
+				ArrivalTime:   "2026-12-18 19:20",
+				CabinClass:    "Economy",
+				BookingClass:  "O",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateBooking roundtrip failed: %v", err)
+	}
+	if created.TripType != "roundtrip" || len(created.Segments) != 2 {
+		t.Fatalf("expected roundtrip with 2 segments, got tripType=%q len=%d", created.TripType, len(created.Segments))
+	}
+	if created.Origin != "LGA" || created.Destination != "ORD" || created.ArrivalTime != "2026-12-18 19:20" {
+		t.Fatalf("unexpected roundtrip summary: %+v", created)
+	}
+
+	// Update to multi-city with 3 legs
+	created.TripType = "multicity"
+	created.Segments = append(created.Segments, BookingSegment{
+		Carrier:       "British Airways",
+		VehicleNumber: "BA 178",
+		Origin:        "JFK",
+		Destination:   "LHR",
+		DepartureTime: "2026-12-20 20:05",
+		ArrivalTime:   "2026-12-21 08:10",
+	})
+	updated, err := database.UpdateBooking(user.ID, created.ID, *created)
+	if err != nil {
+		t.Fatalf("UpdateBooking multicity failed: %v", err)
+	}
+	if updated.TripType != "multicity" || len(updated.Segments) != 3 || updated.Destination != "LHR" {
+		t.Fatalf("unexpected multicity update: %+v", updated)
+	}
+}

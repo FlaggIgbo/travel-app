@@ -74,10 +74,30 @@ export interface FlightBenefits {
   highlights: string[];
 }
 
+export type TripType = 'oneway' | 'roundtrip' | 'multicity';
+
+export interface BookingSegment {
+  id?: string;
+  bookingId?: string;
+  segmentIndex: number;
+  carrier: string;
+  vehicleNumber: string;
+  origin: string;
+  originName: string;
+  destination: string;
+  destinationName: string;
+  departureTime: string;
+  arrivalTime: string;
+  seat: string;
+  cabinClass: string;
+  bookingClass: string;
+}
+
 export interface Booking {
   id: string;
   userId?: string;
   type: BookingType;
+  tripType?: TripType;
   confirmationCode: string;
   carrier: string;
   vehicleNumber: string;
@@ -91,7 +111,9 @@ export interface Booking {
   cabinClass: string;
   bookingClass?: string;
   loyaltyOverride?: string;
+  segments?: BookingSegment[];
   benefits?: FlightBenefits;
+  segmentBenefits?: FlightBenefits[];
   passengerName: string;
   price: number;
   currency: string;
