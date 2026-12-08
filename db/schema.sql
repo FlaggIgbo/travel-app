@@ -1,9 +1,6 @@
 -- Schema for travel-app users, OAuth accounts, and bookings
--- TODO(db-architecture):
---  1. Migrate `bookings` from SQLite to MySQL.
---  2. Add a lightweight NoSQL database (exact DB TBD) for city-code -> city airports
---     mapping (e.g. CHI -> (ORD, MDW), NYC -> (EWR, LGA, JFK)).
---  3. Spin up both databases locally via Docker.
+-- Note: City-code -> city airports mappings (e.g. CHI -> (ORD, MDW), NYC -> (EWR, LGA, JFK))
+-- are served from OpenTravelData / OpenFlights data in internal/traveldata.
 
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,

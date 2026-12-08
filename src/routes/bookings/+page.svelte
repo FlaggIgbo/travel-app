@@ -20,6 +20,16 @@
   let activeStatusFilter = $state<string>('all');
   let searchQuery = $state<string>('');
 
+  // Expanded reservation details (progressive disclosure)
+  let expandedBookingIds = $state<Record<string, boolean>>({});
+
+  function toggleBookingDetails(id: string) {
+    expandedBookingIds = {
+      ...expandedBookingIds,
+      [id]: !expandedBookingIds[id],
+    };
+  }
+
   // Modal State for New / Edit Reservation
   let showModal = $state(false);
   let modalMode = $state<'create' | 'edit'>('create');
@@ -42,6 +52,40 @@
   let formPrice = $state(150);
   let formStatus = $state<'confirmed' | 'upcoming' | 'completed' | 'cancelled'>('upcoming');
   let formNotes = $state('');
+  let flightLookupLoading = $state(false);
+  let flightLookupStatus = $state<string | null>(null);
+  let flightLookupError = $state<string | null>(null);
+
+  async function lookupFlightByCode(rawCode?: string) {
+    const code = (rawCode ?? formVehicleNumber).trim();
+    if (!code || (formType !== 'flight' && formType !== 'plane')) return;
+    flightLookupLoading = true;
+    flightLookupError = null;
+    try {
+      const res = await fetch(`/api/flights/lookup?code=${encodeURIComponent(code)}`);
+      if (!res.ok) {
+        flightLookupStatus = null;
+        if (res.status === 404) {
+          flightLookupError = 'Airline code not recognized — enter details manually below.';
+        }
+        return;
+      }
+      const data = await res.json();
+      formCarrier = data.airlineName || formCarrier;
+      formVehicleNumber = data.flightNumber || formVehicleNumber;
+      formOrigin = data.origin || formOrigin;
+      formOriginName = data.originName || formOriginName;
+      formDestination = data.destination || formDestination;
+      formDestinationName = data.destinationName || formDestinationName;
+      formDepartureTime = data.departureTime || formDepartureTime;
+      formArrivalTime = data.arrivalTime || formArrivalTime;
+      flightLookupStatus = `Inferred ${data.origin} (${data.originCity}) → ${data.destination} (${data.destinationCity}) · ${data.departureTime} – ${data.arrivalTime}`;
+    } catch {
+      flightLookupError = 'Unable to look up flight right now.';
+    } finally {
+      flightLookupLoading = false;
+    }
+  }
 
   // ----------------------------------------------------------------------
   // FUNCTION STUBS & TODOs
@@ -286,6 +330,8 @@
     formPrice = 120;
     formStatus = 'upcoming';
     formNotes = '';
+    flightLookupStatus = null;
+    flightLookupError = null;
     showModal = true;
   }
 
@@ -308,6 +354,8 @@
     formPrice = booking.price;
     formStatus = booking.status;
     formNotes = booking.notes;
+    flightLookupStatus = null;
+    flightLookupError = null;
     showModal = true;
   }
 
@@ -343,7 +391,6 @@
   const busCount = $derived(bookings.filter((b) => b.type === 'bus').length);
   const hotelCount = $derived(bookings.filter((b) => b.type === 'hotel').length);
   const homestayCount = $derived(bookings.filter((b) => b.type === 'airbnb' || b.type === 'homestay').length);
-  const upcomingCount = $derived(bookings.filter((b) => b.status === 'upcoming' || b.status === 'confirmed').length);
 
   let lastLoadedUserId = $state<string | null>(null);
 
@@ -420,52 +467,18 @@
       </div>
 
       <div class="header-actions">
-        <button class="action-btn-secondary" onclick={handleSyncEmailReservations}>
-          📧 Auto-Sync Email (Stub)
+        <button class="action-btn-secondary future-feature-btn" disabled title="Future feature">
+          📧 Auto-Sync Email · Future feature
         </button>
-        <button class="action-btn-secondary" onclick={() => handleExportItinerary('ics')}>
-          📅 Export to Calendar (Stub)
+        <button class="action-btn-secondary future-feature-btn" disabled title="Future feature">
+          📅 Export to Calendar · Future feature
         </button>
         <button class="action-btn-primary" onclick={openCreateModal}>
-          + Add Reservation (Stub)
+          + Add Reservation
         </button>
       </div>
     </div>
   </header>
-
-  <!-- Metrics Bar -->
-  <section class="metrics-section">
-    <div class="metrics-grid">
-      <div class="metric-card">
-        <span class="metric-label">Total Reservations</span>
-        <span class="metric-value">{bookings.length}</span>
-      </div>
-      <div class="metric-card">
-        <span class="metric-label">Upcoming Trips</span>
-        <span class="metric-value active-val">{upcomingCount}</span>
-      </div>
-      <div class="metric-card">
-        <span class="metric-label">Flights ✈️</span>
-        <span class="metric-value">{flightCount}</span>
-      </div>
-      <div class="metric-card">
-        <span class="metric-label">Trains 🚆</span>
-        <span class="metric-value">{trainCount}</span>
-      </div>
-      <div class="metric-card">
-        <span class="metric-label">Buses 🚌</span>
-        <span class="metric-value">{busCount}</span>
-      </div>
-      <div class="metric-card">
-        <span class="metric-label">Hotels 🏨</span>
-        <span class="metric-value">{hotelCount}</span>
-      </div>
-      <div class="metric-card">
-        <span class="metric-label">Homestays 🏡</span>
-        <span class="metric-value">{homestayCount}</span>
-      </div>
-    </div>
-  </section>
 
   <!-- Filter Bar -->
   <section class="filters-section">
@@ -577,96 +590,119 @@
       {:else}
         <div class="bookings-grid">
           {#each bookings as b (b.id)}
-            <div class="booking-card" class:cancelled-card={b.status === 'cancelled'}>
-              <!-- Card Header -->
-              <div class="card-header">
-                <div class="header-left">
-                  <span class="mode-icon">{getModeIcon(b.type)}</span>
-                  <div>
-                    <span class="mode-tag">{b.type.toUpperCase()}</span>
-                    <h3 class="carrier-title">{b.carrier} · {b.vehicleNumber}</h3>
+            {@const isExpanded = !!expandedBookingIds[b.id]}
+            <div class="booking-card" class:cancelled-card={b.status === 'cancelled'} class:expanded-card={isExpanded}>
+              <!-- Summary (click to toggle full reservation details) -->
+              <div
+                class="card-summary"
+                role="button"
+                tabindex="0"
+                aria-expanded={isExpanded}
+                onclick={() => toggleBookingDetails(b.id)}
+                onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleBookingDetails(b.id); } }}
+              >
+                <!-- Card Header -->
+                <div class="card-header">
+                  <div class="header-left">
+                    <span class="mode-icon">{getModeIcon(b.type)}</span>
+                    <div>
+                      <h3 class="carrier-title">{b.carrier} · {b.vehicleNumber}</h3>
+                    </div>
+                  </div>
+
+                  <div class="header-right">
+                    <span class="status-badge status-{b.status}">
+                      {b.status}
+                    </span>
+                    <button
+                      type="button"
+                      class="pnr-badge"
+                      onclick={(e) => { e.stopPropagation(); handleCopyConfirmation(b.confirmationCode); }}
+                      title="Click to copy PNR"
+                    >
+                      <span>PNR: {b.confirmationCode}</span>
+                      <span class="copy-hint">📋</span>
+                    </button>
+                    <span class="expand-indicator">{isExpanded ? '▴' : '▾'}</span>
                   </div>
                 </div>
 
-                <div class="header-right">
-                  <span class="status-badge status-{b.status}">
-                    {b.status}
-                  </span>
-                  <button type="button" class="pnr-badge" onclick={() => handleCopyConfirmation(b.confirmationCode)} title="Click to copy PNR">
-                    <span>PNR: {b.confirmationCode}</span>
-                    <span class="copy-hint">📋</span>
-                  </button>
+                <!-- Journey Details Row -->
+                <div class="journey-row">
+                  <div class="station-block">
+                    <span class="station-code">{b.origin}</span>
+                    <span class="station-name">{b.originName}</span>
+                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-in: ' : 'Dep: '}{b.departureTime}</span>
+                  </div>
+
+                  <div class="journey-arrow">
+                    <span class="arrow-line">➔</span>
+                  </div>
+
+                  <div class="station-block dest-align">
+                    <span class="station-code">{b.destination}</span>
+                    <span class="station-name">{b.destinationName}</span>
+                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-out: ' : 'Arr: '}{b.arrivalTime}</span>
+                  </div>
                 </div>
               </div>
 
-              <!-- Journey Details Row -->
-              <div class="journey-row">
-                <div class="station-block">
-                  <span class="station-code">{b.origin}</span>
-                  <span class="station-name">{b.originName}</span>
-                  <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-in: ' : 'Dep: '}{b.departureTime}</span>
-                </div>
+              {#if isExpanded}
+                <div class="card-details">
+                  <!-- Passenger & Meta Info -->
+                  <div class="meta-row">
+                    <div class="meta-item">
+                      <span class="meta-label">Passenger / Guest</span>
+                      <span class="meta-val">{b.passengerName}</span>
+                    </div>
+                    <div class="meta-item">
+                      <span class="meta-label">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Room / Unit' : 'Seat Assignment'}</span>
+                      <span class="meta-val">{b.seat || 'Unassigned'}</span>
+                    </div>
+                    <div class="meta-item">
+                      <span class="meta-label">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Lodging Type' : 'Cabin / Class'}</span>
+                      <span class="meta-val">{b.cabinClass || 'Standard'}</span>
+                    </div>
+                    <div class="meta-item">
+                      <span class="meta-label">Price Paid</span>
+                      <span class="meta-val price-val">${b.price.toFixed(2)}</span>
+                    </div>
+                  </div>
 
-                <div class="journey-arrow">
-                  <span class="arrow-line">➔</span>
-                  <span class="cabin-text">{b.cabinClass}</span>
-                </div>
+                  <!-- Notes Snippet -->
+                  {#if b.notes}
+                    <div class="notes-snippet">
+                      📝 {b.notes}
+                    </div>
+                  {/if}
 
-                <div class="station-block dest-align">
-                  <span class="station-code">{b.destination}</span>
-                  <span class="station-name">{b.destinationName}</span>
-                  <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-out: ' : 'Arr: '}{b.arrivalTime}</span>
-                </div>
-              </div>
+                  <!-- Actions Toolbar -->
+                  <div class="card-actions">
+                    <div class="status-toggle-group">
+                      <span class="action-label">Status:</span>
+                      <select
+                        value={b.status}
+                        class="status-select"
+                        onchange={(e) => handleToggleStatus(b, e.currentTarget.value as Booking['status'])}
+                      >
+                        <option value="confirmed">Confirmed</option>
+                        <option value="upcoming">Upcoming</option>
+                        <option value="completed">Completed</option>
+                        <option value="cancelled">Cancelled</option>
+                      </select>
+                    </div>
 
-              <!-- Passenger & Meta Info -->
-              <div class="meta-row">
-                <div class="meta-item">
-                  <span class="meta-label">Passenger / Guest</span>
-                  <span class="meta-val">{b.passengerName}</span>
-                </div>
-                <div class="meta-item">
-                  <span class="meta-label">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Room / Unit' : 'Seat Assignment'}</span>
-                  <span class="meta-val">{b.seat || 'Unassigned'}</span>
-                </div>
-                <div class="meta-item">
-                  <span class="meta-label">Price Paid</span>
-                  <span class="meta-val price-val">${b.price.toFixed(2)}</span>
-                </div>
-              </div>
-
-              <!-- Notes Snippet -->
-              {#if b.notes}
-                <div class="notes-snippet">
-                  📝 {b.notes}
+                    <div class="buttons-right">
+                      <button class="btn-subtle" onclick={() => openEditModal(b)}>
+                        Edit
+                      </button>
+                      <button class="btn-danger" onclick={() => handleDeleteBooking(b.id, b.confirmationCode)}>
+                        Delete
+                      </button>
+                    </div>
+                  </div>
                 </div>
               {/if}
-
-              <!-- Actions Toolbar -->
-              <div class="card-actions">
-                <div class="status-toggle-group">
-                  <span class="action-label">Status (Stub):</span>
-                  <select
-                    value={b.status}
-                    class="status-select"
-                    onchange={(e) => handleToggleStatus(b, e.currentTarget.value as Booking['status'])}
-                  >
-                    <option value="confirmed">Confirmed</option>
-                    <option value="upcoming">Upcoming</option>
-                    <option value="completed">Completed</option>
-                    <option value="cancelled">Cancelled</option>
-                  </select>
-                </div>
-
-                <div class="buttons-right">
-                  <button class="btn-subtle" onclick={() => openEditModal(b)}>
-                    Edit (Stub)
-                  </button>
-                  <button class="btn-danger" onclick={() => handleDeleteBooking(b.id, b.confirmationCode)}>
-                    Delete (Stub)
-                  </button>
-                </div>
-              </div>
             </div>
           {/each}
         </div>
@@ -684,7 +720,7 @@
     >
       <div class="modal-card" role="dialog" aria-modal="true" tabindex="-1">
         <div class="modal-header">
-          <h2>{modalMode === 'create' ? '+ Add Travel Reservation' : 'Edit Reservation'} (Function Stub)</h2>
+          <h2>{modalMode === 'create' ? '+ Add Travel Reservation' : 'Edit Reservation'}</h2>
           <button class="close-btn" onclick={() => showModal = false}>✕</button>
         </div>
 
@@ -707,132 +743,274 @@
             </label>
           </div>
 
-          <div class="form-row">
-            <label class="form-group">
-              <span class="label-text">{formType === 'hotel' ? 'Hotel Brand / Property' : formType === 'airbnb' || formType === 'homestay' ? 'Host / Platform' : 'Carrier'}</span>
-              <input
-                type="text"
-                bind:value={formCarrier}
-                placeholder={formType === 'hotel' ? 'e.g. Marriott, Hyatt, Hilton' : formType === 'airbnb' || formType === 'homestay' ? 'e.g. Airbnb, Superhost' : 'e.g. Delta, Amtrak, FlixBus'}
-                class="modal-input"
-                required
-              />
-            </label>
+          {#if formType === 'flight' || formType === 'plane'}
+            <div class="flight-lookup-box">
+              <div class="flight-lookup-header">
+                <span class="label-text">Airline / Flight Code</span>
+                <span class="lookup-hint">Enter e.g. <code>DL 112</code>, <code>UA 450</code>, or <code>DL</code> to auto-fill route &amp; times</span>
+              </div>
+              <div class="flight-lookup-row">
+                <input
+                  type="text"
+                  bind:value={formVehicleNumber}
+                  placeholder="e.g. DL 112, UA 450, BA 117, or DL"
+                  class="modal-input"
+                  onblur={() => { if (formVehicleNumber.trim() && !formOrigin.trim()) lookupFlightByCode(); }}
+                  onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); lookupFlightByCode(); } }}
+                />
+                <button
+                  type="button"
+                  class="lookup-btn"
+                  disabled={flightLookupLoading || !formVehicleNumber.trim()}
+                  onclick={() => lookupFlightByCode()}
+                >
+                  {flightLookupLoading ? 'Looking up…' : 'Auto-fill Flight'}
+                </button>
+              </div>
+              {#if flightLookupStatus}
+                <div class="lookup-status">✓ {flightLookupStatus}</div>
+              {:else if flightLookupError}
+                <div class="lookup-error">{flightLookupError}</div>
+              {/if}
+            </div>
+
+            <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">Carrier</span>
+                <input
+                  type="text"
+                  bind:value={formCarrier}
+                  placeholder="e.g. Delta, Amtrak, FlixBus"
+                  class="modal-input"
+                  required
+                />
+              </label>
+
+              <label class="form-group">
+                <span class="label-text">Origin Code</span>
+                <input
+                  type="text"
+                  bind:value={formOrigin}
+                  placeholder="e.g. JFK, NYP, BOS"
+                  class="modal-input"
+                  required
+                />
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">Destination Code</span>
+                <input
+                  type="text"
+                  bind:value={formDestination}
+                  placeholder="e.g. LHR, WAS, MIA"
+                  class="modal-input"
+                  required
+                />
+              </label>
+
+              <label class="form-group">
+                <span class="label-text">Departure Date &amp; Time</span>
+                <input type="text" bind:value={formDepartureTime} placeholder="YYYY-MM-DD HH:MM" class="modal-input" />
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">Arrival Date &amp; Time</span>
+                <input type="text" bind:value={formArrivalTime} placeholder="YYYY-MM-DD HH:MM" class="modal-input" />
+              </label>
+
+              <label class="form-group">
+                <span class="label-text">Passenger Name</span>
+                <input type="text" bind:value={formPassengerName} class="modal-input" required />
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">Price ($)</span>
+                <input type="number" step="0.01" bind:value={formPrice} class="modal-input" />
+              </label>
+
+              <label class="form-group">
+                <span class="label-text">Cabin / Class</span>
+                <input
+                  type="text"
+                  bind:value={formCabinClass}
+                  placeholder="e.g. Economy, Business, Standard"
+                  class="modal-input"
+                />
+              </label>
+            </div>
+
+            <details class="more-details">
+              <summary>More Flight Details (Airport Names, Seat &amp; Notes — auto-filled)</summary>
+              <div class="more-details-body">
+                <div class="form-row">
+                  <label class="form-group">
+                    <span class="label-text">Origin Name</span>
+                    <input
+                      type="text"
+                      bind:value={formOriginName}
+                      placeholder="e.g. JFK Airport, Penn Station"
+                      class="modal-input"
+                    />
+                  </label>
+                  <label class="form-group">
+                    <span class="label-text">Destination Name</span>
+                    <input
+                      type="text"
+                      bind:value={formDestinationName}
+                      placeholder="e.g. London Heathrow, Union Station"
+                      class="modal-input"
+                    />
+                  </label>
+                </div>
+                <label class="form-group">
+                  <span class="label-text">Seat Assignment</span>
+                  <input
+                    type="text"
+                    bind:value={formSeat}
+                    placeholder="e.g. 14A, Car 3 Seat 12"
+                    class="modal-input"
+                  />
+                </label>
+                <label class="form-group">
+                  <span class="label-text">Notes / Preferences</span>
+                  <textarea bind:value={formNotes} placeholder="Special meals, baggage details, transit instructions..." class="modal-textarea"></textarea>
+                </label>
+              </div>
+            </details>
+          {:else}
+            <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">{formType === 'hotel' ? 'Hotel Brand / Property' : formType === 'airbnb' || formType === 'homestay' ? 'Host / Platform' : 'Carrier'}</span>
+                <input
+                  type="text"
+                  bind:value={formCarrier}
+                  placeholder={formType === 'hotel' ? 'e.g. Marriott, Hyatt, Hilton' : formType === 'airbnb' || formType === 'homestay' ? 'e.g. Airbnb, Superhost' : 'e.g. Delta, Amtrak, FlixBus'}
+                  class="modal-input"
+                  required
+                />
+              </label>
+
+              <label class="form-group">
+                <span class="label-text">{formType === 'hotel' ? 'Room # / Reference' : formType === 'airbnb' || formType === 'homestay' ? 'Listing ID / Reference' : 'Train / Route #'}</span>
+                <input
+                  type="text"
+                  bind:value={formVehicleNumber}
+                  placeholder={formType === 'hotel' ? 'e.g. Room 3102' : formType === 'airbnb' || formType === 'homestay' ? 'e.g. Listing #8472910' : 'e.g. Acela 2150'}
+                  class="modal-input"
+                />
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'City Code' : 'Origin Code'}</span>
+                <input
+                  type="text"
+                  bind:value={formOrigin}
+                  placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. TYO, NYC, PAR' : 'e.g. JFK, NYP, BOS'}
+                  class="modal-input"
+                  required
+                />
+              </label>
+
+              <label class="form-group">
+                <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'City / Area Name' : 'Origin Name'}</span>
+                <input
+                  type="text"
+                  bind:value={formOriginName}
+                  placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. Shinjuku, Tokyo' : 'e.g. JFK Airport, Penn Station'}
+                  class="modal-input"
+                />
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Property / Neighborhood Code' : 'Destination Code'}</span>
+                <input
+                  type="text"
+                  bind:value={formDestination}
+                  placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. PROP, LOFT' : 'e.g. LHR, WAS, MIA'}
+                  class="modal-input"
+                  required
+                />
+              </label>
+
+              <label class="form-group">
+                <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Property Address / Location' : 'Destination Name'}</span>
+                <input
+                  type="text"
+                  bind:value={formDestinationName}
+                  placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. Park Hyatt, 3-7-1 Nishishinjuku' : 'e.g. London Heathrow, Union Station'}
+                  class="modal-input"
+                />
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Check-in Date & Time' : 'Departure Date & Time'}</span>
+                <input type="text" bind:value={formDepartureTime} placeholder="YYYY-MM-DD HH:MM" class="modal-input" />
+              </label>
+
+              <label class="form-group">
+                <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Check-out Date & Time' : 'Arrival Date & Time'}</span>
+                <input type="text" bind:value={formArrivalTime} placeholder="YYYY-MM-DD HH:MM" class="modal-input" />
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Room / Unit' : 'Seat Assignment'}</span>
+                <input
+                  type="text"
+                  bind:value={formSeat}
+                  placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. Suite 3102, Entire Flat' : 'e.g. 14A, Car 3 Seat 12'}
+                  class="modal-input"
+                />
+              </label>
+
+              <label class="form-group">
+                <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Room / Lodging Type' : 'Cabin / Class'}</span>
+                <input
+                  type="text"
+                  bind:value={formCabinClass}
+                  placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. Deluxe Suite, 2 Bedroom Flat' : 'e.g. Economy, Business, Standard'}
+                  class="modal-input"
+                />
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">Passenger Name</span>
+                <input type="text" bind:value={formPassengerName} class="modal-input" required />
+              </label>
+
+              <label class="form-group">
+                <span class="label-text">Price ($)</span>
+                <input type="number" step="0.01" bind:value={formPrice} class="modal-input" />
+              </label>
+            </div>
 
             <label class="form-group">
-              <span class="label-text">{formType === 'hotel' ? 'Room # / Reference' : formType === 'airbnb' || formType === 'homestay' ? 'Listing ID / Reference' : 'Flight / Train / Route #'}</span>
-              <input
-                type="text"
-                bind:value={formVehicleNumber}
-                placeholder={formType === 'hotel' ? 'e.g. Room 3102' : formType === 'airbnb' || formType === 'homestay' ? 'e.g. Listing #8472910' : 'e.g. DL 112, Acela 2150'}
-                class="modal-input"
-              />
+              <span class="label-text">Notes / Preferences</span>
+              <textarea bind:value={formNotes} placeholder="Special meals, baggage details, transit instructions..." class="modal-textarea"></textarea>
             </label>
-          </div>
-
-          <div class="form-row">
-            <label class="form-group">
-              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'City Code' : 'Origin Code'}</span>
-              <input
-                type="text"
-                bind:value={formOrigin}
-                placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. TYO, NYC, PAR' : 'e.g. JFK, NYP, BOS'}
-                class="modal-input"
-                required
-              />
-            </label>
-
-            <label class="form-group">
-              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'City / Area Name' : 'Origin Name'}</span>
-              <input
-                type="text"
-                bind:value={formOriginName}
-                placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. Shinjuku, Tokyo' : 'e.g. JFK Airport, Penn Station'}
-                class="modal-input"
-              />
-            </label>
-          </div>
-
-          <div class="form-row">
-            <label class="form-group">
-              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Property / Neighborhood Code' : 'Destination Code'}</span>
-              <input
-                type="text"
-                bind:value={formDestination}
-                placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. PROP, LOFT' : 'e.g. LHR, WAS, MIA'}
-                class="modal-input"
-                required
-              />
-            </label>
-
-            <label class="form-group">
-              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Property Address / Location' : 'Destination Name'}</span>
-              <input
-                type="text"
-                bind:value={formDestinationName}
-                placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. Park Hyatt, 3-7-1 Nishishinjuku' : 'e.g. London Heathrow, Union Station'}
-                class="modal-input"
-              />
-            </label>
-          </div>
-
-          <div class="form-row">
-            <label class="form-group">
-              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Check-in Date & Time' : 'Departure Date & Time'}</span>
-              <input type="text" bind:value={formDepartureTime} placeholder="YYYY-MM-DD HH:MM" class="modal-input" />
-            </label>
-
-            <label class="form-group">
-              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Check-out Date & Time' : 'Arrival Date & Time'}</span>
-              <input type="text" bind:value={formArrivalTime} placeholder="YYYY-MM-DD HH:MM" class="modal-input" />
-            </label>
-          </div>
-
-          <div class="form-row">
-            <label class="form-group">
-              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Room / Unit' : 'Seat Assignment'}</span>
-              <input
-                type="text"
-                bind:value={formSeat}
-                placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. Suite 3102, Entire Flat' : 'e.g. 14A, Car 3 Seat 12'}
-                class="modal-input"
-              />
-            </label>
-
-            <label class="form-group">
-              <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Room / Lodging Type' : 'Cabin / Class'}</span>
-              <input
-                type="text"
-                bind:value={formCabinClass}
-                placeholder={formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'e.g. Deluxe Suite, 2 Bedroom Flat' : 'e.g. Economy, Business, Standard'}
-                class="modal-input"
-              />
-            </label>
-          </div>
-
-          <div class="form-row">
-            <label class="form-group">
-              <span class="label-text">Passenger Name</span>
-              <input type="text" bind:value={formPassengerName} class="modal-input" required />
-            </label>
-
-            <label class="form-group">
-              <span class="label-text">Price ($)</span>
-              <input type="number" step="0.01" bind:value={formPrice} class="modal-input" />
-            </label>
-          </div>
-
-          <label class="form-group">
-            <span class="label-text">Notes / Preferences</span>
-            <textarea bind:value={formNotes} placeholder="Special meals, baggage details, transit instructions..." class="modal-textarea"></textarea>
-          </label>
+          {/if}
 
           <div class="modal-actions">
             <button type="button" class="btn-cancel" onclick={() => showModal = false}>
               Cancel
             </button>
             <button type="submit" class="action-btn-primary">
-              {modalMode === 'create' ? 'Create Reservation (Stub)' : 'Save Changes (Stub)'}
+              {modalMode === 'create' ? 'Create Reservation' : 'Save Changes'}
             </button>
           </div>
         </form>
@@ -912,9 +1090,16 @@
     transition: all 0.15s ease;
   }
 
-  .action-btn-secondary:hover {
+  .action-btn-secondary:hover:not(:disabled) {
     border-color: var(--brand-primary);
     color: var(--brand-primary);
+  }
+
+  .action-btn-secondary.future-feature-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+    color: var(--text-muted);
+    border-color: var(--border);
   }
 
   /* Metrics */
@@ -1609,5 +1794,114 @@
 
   .auth-gate-links a:hover {
     text-decoration: underline;
+  }
+
+  .flight-lookup-box {
+    background-color: var(--surface-alt);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.75rem 0.9rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .flight-lookup-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .lookup-hint {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+  }
+
+  .flight-lookup-row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+  }
+
+  .flight-lookup-row .modal-input {
+    flex: 1;
+  }
+
+  .lookup-btn {
+    background-color: var(--brand-primary);
+    color: #fff;
+    border: none;
+    border-radius: var(--radius-sm);
+    padding: 0.55rem 0.9rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .lookup-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .lookup-status {
+    font-size: 0.8rem;
+    color: #16a34a;
+    font-weight: 500;
+  }
+
+  .lookup-error {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+  }
+
+  .more-details {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.55rem 0.85rem;
+    background-color: var(--surface-alt);
+  }
+
+  .more-details summary {
+    cursor: pointer;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+
+  .more-details-body {
+    margin-top: 0.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .card-summary {
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .card-summary:focus-visible {
+    outline: 2px solid var(--brand-primary);
+    outline-offset: 4px;
+    border-radius: var(--radius-sm);
+  }
+
+  .expand-indicator {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    padding-left: 0.25rem;
+  }
+
+  .card-details {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding-top: 0.75rem;
+    border-top: 1px dashed var(--border);
   }
 </style>

@@ -168,8 +168,8 @@
   <footer class="app-footer">
     <div class="footer-container">
       <div class="footer-brand">
-        <p><strong>Travel App</strong> — Multi-modal travel management with LLM flight search stubs.</p>
-        <p class="copyright">© 2026 Travel App. Function Stubs & TODOs architecture.</p>
+        <p><strong>Travel App</strong> — Multi-modal travel management &amp; AI flight discovery.</p>
+        <p class="copyright">© 2026 Travel App.</p>
       </div>
       <div class="footer-links">
         <a href="/">Flight Finder</a>

@@ -229,4 +229,50 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     );
     await expect(page.locator('.option-card', { hasText: 'Amtrak' }).first()).toBeVisible();
   });
+
+  test('Flight autofill infers route/times from airline code and booking cards expand on click', async ({
+    page,
+    request,
+  }) => {
+    // 1. Verify OpenTravelData city -> airports endpoint replaces planned NoSQL City Map
+    const chiRes = await request.get('/api/airports/city/CHI');
+    expect(chiRes.ok()).toBeTruthy();
+    const chiData = await chiRes.json();
+    expect(chiData.airports.map((a: { code: string }) => a.code)).toEqual(['ORD', 'MDW']);
+
+    const nycRes = await request.get('/api/airports/city/NYC');
+    expect(nycRes.ok()).toBeTruthy();
+    const nycData = await nycRes.json();
+    expect(nycData.airports.map((a: { code: string }) => a.code)).toEqual(['JFK', 'LGA', 'EWR']);
+
+    // 2. Sign in as seeded user and open /bookings
+    await page.goto('/bookings');
+    await page.locator('.auth-gate-actions button', { hasText: 'Continue with Google' }).click();
+    await page.waitForURL('**/api/auth/mock/google/authorize**');
+    await page.locator('button.preset', { hasText: 'Alex Rivers (Seeded)' }).click();
+    await page.locator('button.btn-approve').click();
+    await page.waitForURL('**/bookings');
+    await expect(page.locator('.booking-card').first()).toBeVisible();
+
+    // 3. Verify progressive disclosure: details hidden initially, revealed on click
+    const firstCard = page.locator('.booking-card').first();
+    await expect(firstCard.locator('.card-details')).toHaveCount(0);
+    await firstCard.locator('.card-summary').click();
+    await expect(firstCard.locator('.card-details')).toBeVisible();
+    await expect(firstCard.locator('.card-details .btn-subtle')).toHaveText('Edit');
+
+    // 4. Open "+ Add Reservation" modal and test Flight Autofill with "DL 112"
+    await page.locator('header.bookings-header .action-btn-primary', { hasText: '+ Add Reservation' }).click();
+    await expect(page.locator('.modal-card')).toBeVisible();
+
+    await page.locator('.flight-lookup-row input').fill('DL 112');
+    await page.locator('.flight-lookup-row .lookup-btn').click();
+
+    await expect(page.locator('.lookup-status')).toContainText('JFK (New York) → LHR (London)');
+    await expect(page.locator('.modal-form input[placeholder*="Delta"]')).toHaveValue('Delta Air Lines');
+    await expect(page.locator('.modal-form input[placeholder*="JFK, NYP"]')).toHaveValue('JFK');
+    await expect(page.locator('.modal-form input[placeholder*="LHR, WAS"]')).toHaveValue('LHR');
+    await expect(page.locator('.modal-form input[placeholder="YYYY-MM-DD HH:MM"]').first()).not.toHaveValue('');
+    await expect(page.locator('.modal-form input[placeholder="YYYY-MM-DD HH:MM"]').nth(1)).not.toHaveValue('');
+  });
 });
