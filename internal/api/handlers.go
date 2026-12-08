@@ -16,7 +16,8 @@ import (
 // BookingWithBenefits wraps a Booking with computed airline loyalty/fare benefits for flights.
 type BookingWithBenefits struct {
 	db.Booking
-	Benefits *traveldata.FlightBenefits `json:"benefits,omitempty"`
+	Benefits        *traveldata.FlightBenefits  `json:"benefits,omitempty"`
+	SegmentBenefits []traveldata.FlightBenefits `json:"segmentBenefits,omitempty"`
 }
 
 func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.LoyaltyStatus) BookingWithBenefits {
@@ -30,6 +31,25 @@ func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.Loy
 	}
 	benefits := traveldata.ResolveFlightBenefits(b.Carrier, b.VehicleNumber, b.CabinClass, b.BookingClass, b.LoyaltyOverride, statuses)
 	out.Benefits = &benefits
+	if len(b.Segments) > 0 {
+		segBenefits := make([]traveldata.FlightBenefits, 0, len(b.Segments))
+		for _, seg := range b.Segments {
+			carrier := seg.Carrier
+			if carrier == "" {
+				carrier = b.Carrier
+			}
+			cabin := seg.CabinClass
+			if cabin == "" {
+				cabin = b.CabinClass
+			}
+			bc := seg.BookingClass
+			if bc == "" {
+				bc = b.BookingClass
+			}
+			segBenefits = append(segBenefits, traveldata.ResolveFlightBenefits(carrier, seg.VehicleNumber, cabin, bc, b.LoyaltyOverride, statuses))
+		}
+		out.SegmentBenefits = segBenefits
+	}
 	return out
 }
 
@@ -157,7 +177,9 @@ func (a *API) CreateBooking(c *gin.Context) {
 		return
 	}
 
-	if newBooking.PassengerName == "" || newBooking.Origin == "" || newBooking.Destination == "" {
+	hasRoute := (newBooking.Origin != "" && newBooking.Destination != "") ||
+		(len(newBooking.Segments) > 0 && newBooking.Segments[0].Origin != "" && newBooking.Segments[0].Destination != "")
+	if newBooking.PassengerName == "" || !hasRoute {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Passenger name, origin, and destination are required"})
 		return
 	}

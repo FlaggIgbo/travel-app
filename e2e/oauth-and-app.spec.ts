@@ -306,5 +306,21 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(page.locator('.modal-form .benefits-badge')).toContainText('BA Bronze · oneworld Ruby');
     await expect(page.locator('.modal-form .benefits-pills')).toContainText('1 free checked bag');
     await expect(page.locator('.modal-form .benefits-pills')).toContainText('24h before departure');
+
+    // Switch to Round-trip, fill Leg 1 & Leg 2, and create a single multi-leg booking
+    await page.locator('.trip-type-btn', { hasText: 'Round-trip' }).click();
+    await expect(page.locator('.extra-leg-card')).toBeVisible();
+    await page.locator('.modal-form input[placeholder*="JFK, NYP"]').fill('LGA');
+    await page.locator('.modal-form input[placeholder*="LHR, WAS"]').fill('ORD');
+    await page.locator('.extra-leg-card input[placeholder*="AA 2389"]').fill('AA 2389');
+    await page.locator('.extra-leg-card input[placeholder*="ORD"]').fill('ORD');
+    await page.locator('.extra-leg-card input[placeholder*="LGA"]').fill('LGA');
+    await page.locator('.modal-form button[type="submit"]').click();
+
+    const rtCard = page.locator('.booking-card', { hasText: 'Round-trip' }).first();
+    await expect(rtCard).toBeVisible();
+    await rtCard.locator('.card-summary').click();
+    await expect(rtCard.locator('.itinerary-legs')).toContainText('Itinerary Legs (2)');
+    await expect(rtCard.locator('.itinerary-legs')).toContainText('AA 2389');
   });
 });

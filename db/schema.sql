@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS bookings (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL DEFAULT '' REFERENCES users(id) ON DELETE CASCADE,
     type TEXT NOT NULL, -- 'flight', 'plane', 'train', 'bus', 'hotel', 'airbnb', 'homestay'
+    trip_type TEXT DEFAULT 'oneway', -- 'oneway', 'roundtrip', 'multicity'
     confirmation_code TEXT NOT NULL,
     carrier TEXT NOT NULL,
     vehicle_number TEXT, -- flight #, train #, bus route, room #, listing ID
@@ -45,6 +46,25 @@ CREATE TABLE IF NOT EXISTS bookings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bookings_user_id ON bookings(user_id);
+
+CREATE TABLE IF NOT EXISTS booking_segments (
+    id TEXT PRIMARY KEY,
+    booking_id TEXT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+    segment_index INTEGER NOT NULL DEFAULT 0,
+    carrier TEXT NOT NULL DEFAULT '',
+    vehicle_number TEXT DEFAULT '',
+    origin TEXT NOT NULL,
+    origin_name TEXT DEFAULT '',
+    destination TEXT NOT NULL,
+    destination_name TEXT DEFAULT '',
+    departure_time TEXT NOT NULL,
+    arrival_time TEXT NOT NULL,
+    seat TEXT DEFAULT '',
+    cabin_class TEXT DEFAULT '',
+    booking_class TEXT DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_booking_segments_booking_id ON booking_segments(booking_id);
 
 CREATE TABLE IF NOT EXISTS user_loyalty_statuses (
     id TEXT PRIMARY KEY,
