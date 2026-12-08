@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	_ "github.com/tursodatabase/libsql-client-go/libsql"
 	_ "modernc.org/sqlite"
 )
 
@@ -125,27 +126,55 @@ type DB struct {
 	*sql.DB
 }
 
-// New opens and initializes the SQLite database.
+// New opens and initializes the Turso (libSQL) or local SQLite database.
 func New(dataDir string) (*DB, error) {
 	dbDir := filepath.Join(dataDir, "db")
 	if err := os.MkdirAll(dbDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create db directory: %w", err)
 	}
 
-	dbPath := filepath.Join(dbDir, "data.sqlite3")
-	database, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
-	if err != nil {
-		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
+	tursoURL := strings.TrimSpace(os.Getenv("TURSO_DATABASE_URL"))
+	if tursoURL == "" {
+		tursoURL = strings.TrimSpace(os.Getenv("LIBSQL_URL"))
+	}
+
+	var database *sql.DB
+	var err error
+	isRemote := false
+
+	if tursoURL != "" {
+		isRemote = true
+		dsn := tursoURL
+		authToken := strings.TrimSpace(os.Getenv("TURSO_AUTH_TOKEN"))
+		if authToken != "" && !strings.Contains(dsn, "authToken=") {
+			sep := "?"
+			if strings.Contains(dsn, "?") {
+				sep = "&"
+			}
+			dsn = dsn + sep + "authToken=" + authToken
+		}
+		database, err = sql.Open("libsql", dsn)
+		if err != nil {
+			return nil, fmt.Errorf("failed to open turso/libsql database: %w", err)
+		}
+	} else {
+		dbPath := filepath.Join(dbDir, "data.sqlite3")
+		database, err = sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+		if err != nil {
+			return nil, fmt.Errorf("failed to open sqlite database: %w", err)
+		}
 	}
 
 	if err := database.Ping(); err != nil {
 		database.Close()
-		return nil, fmt.Errorf("failed to ping sqlite database: %w", err)
+		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
 
-	if _, err := database.Exec("PRAGMA foreign_keys = ON;"); err != nil {
-		database.Close()
-		return nil, fmt.Errorf("failed to enable foreign keys: %w", err)
+	if !isRemote {
+		if _, err := database.Exec("PRAGMA foreign_keys = ON;"); err != nil {
+			database.Close()
+			return nil, fmt.Errorf("failed to enable foreign keys: %w", err)
+		}
 	}
 
 	wrapped := &DB{database}
@@ -263,16 +292,33 @@ func (d *DB) migrateExistingTables() error {
 	return nil
 }
 
+func (d *DB) execScript(script string) error {
+	if _, err := d.Exec(script); err == nil {
+		return nil
+	}
+	// Fallback: execute statement-by-statement for drivers that disallow multi-statement Exec
+	for _, stmt := range strings.Split(script, ";") {
+		trimmed := strings.TrimSpace(stmt)
+		if trimmed == "" {
+			continue
+		}
+		if _, err := d.Exec(trimmed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (d *DB) initSchemaAndSeed(dbDir string) error {
 	schemaPath := filepath.Join(dbDir, "schema.sql")
 	if schemaBytes, err := os.ReadFile(schemaPath); err == nil {
-		if _, err := d.Exec(string(schemaBytes)); err != nil {
+		if err := d.execScript(string(schemaBytes)); err != nil {
 			// If an existing pre-migration DB failed on index creation before ALTER TABLE,
 			// attempt column migrations first and then re-apply schema.
 			if migErr := d.migrateExistingTables(); migErr != nil {
 				return fmt.Errorf("schema execution failed: %w (migration error: %v)", err, migErr)
 			}
-			if _, retryErr := d.Exec(string(schemaBytes)); retryErr != nil {
+			if retryErr := d.execScript(string(schemaBytes)); retryErr != nil {
 				return fmt.Errorf("schema execution failed after migration: %w", retryErr)
 			}
 		}
@@ -303,7 +349,7 @@ func (d *DB) initSchemaAndSeed(dbDir string) error {
 			if demoUser != nil && demoUser.ID != DemoUserID {
 				seedSQL = strings.ReplaceAll(seedSQL, DemoUserID, demoUser.ID)
 			}
-			if _, err := d.Exec(seedSQL); err != nil {
+			if err := d.execScript(seedSQL); err != nil {
 				return fmt.Errorf("seed execution failed: %w", err)
 			}
 		}
