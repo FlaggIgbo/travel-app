@@ -19,11 +19,13 @@ type SegmentTimezone struct {
 	DestinationTimezone string `json:"destinationTimezone,omitempty"`
 }
 
-// BookingWithBenefits wraps a Booking with computed airline loyalty/fare benefits and timezone labels for flights.
+// BookingWithBenefits wraps a Booking with computed airline loyalty/fare benefits, carrier meta, and seat map.
 type BookingWithBenefits struct {
 	db.Booking
 	OriginTimezone      string                      `json:"originTimezone,omitempty"`
 	DestinationTimezone string                      `json:"destinationTimezone,omitempty"`
+	CarrierMeta         *traveldata.CarrierMeta     `json:"carrierMeta,omitempty"`
+	SeatMap             *traveldata.SeatMapSpec     `json:"seatMap,omitempty"`
 	Benefits            *traveldata.FlightBenefits  `json:"benefits,omitempty"`
 	SegmentBenefits     []traveldata.FlightBenefits `json:"segmentBenefits,omitempty"`
 	SegmentTimezones    []SegmentTimezone           `json:"segmentTimezones,omitempty"`
@@ -31,11 +33,16 @@ type BookingWithBenefits struct {
 
 func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.LoyaltyStatus) BookingWithBenefits {
 	out := BookingWithBenefits{Booking: b}
+	meta := traveldata.ResolveCarrierMeta(string(b.Type), b.Carrier, b.VehicleNumber, b.AircraftType)
+	if meta.LogoURL != "" || meta.ManageBookingURL != "" || meta.AeroLOPAURL != "" {
+		out.CarrierMeta = &meta
+	}
 	if b.Type != db.BookingTypeFlight && b.Type != db.BookingTypePlane {
 		return out
 	}
 	out.OriginTimezone = traveldata.AirportTimezoneLabel("", b.Origin)
 	out.DestinationTimezone = traveldata.AirportTimezoneLabel("", b.Destination)
+	out.SeatMap = traveldata.ResolveSeatMap(b.Carrier, b.VehicleNumber, b.AircraftType, b.AircraftName)
 	statuses := cachedStatuses
 	if statuses == nil {
 		statuses, _ = a.DB.ListLoyaltyStatuses(userID)

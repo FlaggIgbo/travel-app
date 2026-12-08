@@ -40,6 +40,8 @@ type FlightLookupResult struct {
 	ArrivalTime         string `json:"arrivalTime"`
 	OriginTimezone      string `json:"originTimezone,omitempty"`
 	DestinationTimezone string `json:"destinationTimezone,omitempty"`
+	AircraftType        string `json:"aircraftType,omitempty"`
+	AircraftName        string `json:"aircraftName,omitempty"`
 	DurationMinutes     int    `json:"durationMinutes"`
 	Source          string `json:"source"`
 }
