@@ -10,9 +10,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// LookupFlight handles GET /api/flights/lookup?code=DL112
-// Infers carrier, departure/arrival airports & cities, and departure/arrival times
-// from an airline code or flight number using OpenFlights / OpenTravelData / flightsfrom data.
+// LookupFlight handles GET /api/flights/lookup?code=DL112&date=2026-12-14
+// Resolves carrier, departure/arrival airports & cities, and departure/arrival times
+// in order: 1. FlightAware for requested date, 2. FlightAware for tomorrow, 3. local stub.
 func (a *API) LookupFlight(c *gin.Context) {
 	code := strings.TrimSpace(c.Query("code"))
 	if code == "" {
@@ -20,7 +20,8 @@ func (a *API) LookupFlight(c *gin.Context) {
 		return
 	}
 
-	result, ok := traveldata.LookupFlight(code, time.Now())
+	date := strings.TrimSpace(c.Query("date"))
+	result, ok := traveldata.LookupFlightWithDate(c.Request.Context(), code, date, time.Now())
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"error": "No matching airline or flight found for code: " + code})
 		return

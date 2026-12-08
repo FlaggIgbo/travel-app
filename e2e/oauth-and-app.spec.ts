@@ -268,11 +268,43 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await page.locator('.flight-lookup-row input').fill('DL 112');
     await page.locator('.flight-lookup-row .lookup-btn').click();
 
-    await expect(page.locator('.lookup-status')).toContainText('JFK (New York) → LHR (London)');
+    await expect(page.locator('.lookup-status')).toContainText('→');
     await expect(page.locator('.modal-form input[placeholder*="Delta"]')).toHaveValue('Delta Air Lines');
-    await expect(page.locator('.modal-form input[placeholder*="JFK, NYP"]')).toHaveValue('JFK');
-    await expect(page.locator('.modal-form input[placeholder*="LHR, WAS"]')).toHaveValue('LHR');
-    await expect(page.locator('.modal-form input[placeholder="YYYY-MM-DD HH:MM"]').first()).not.toHaveValue('');
-    await expect(page.locator('.modal-form input[placeholder="YYYY-MM-DD HH:MM"]').nth(1)).not.toHaveValue('');
+    await expect(page.locator('.modal-form input[placeholder*="JFK, NYP"]')).toHaveValue(/^[A-Z]{3}$/);
+    await expect(page.locator('.modal-form input[placeholder*="LHR, WAS"]')).toHaveValue(/^[A-Z]{3}$/);
+    await expect(page.locator('.modal-form input[type="datetime-local"]').first()).not.toHaveValue('');
+    await expect(page.locator('.modal-form input[type="datetime-local"]').nth(1)).not.toHaveValue('');
+  });
+
+  test('profile airline status (BA Bronze) auto-matches AA flight benefits via oneworld Ruby', async ({ page }) => {
+    await page.goto('/bookings');
+    await page.locator('.auth-gate-actions button', { hasText: 'Continue with Google' }).click();
+    await page.waitForURL('**/api/auth/mock/google/authorize**');
+    await page.locator('button.preset', { hasText: 'Alex Rivers (Seeded)' }).click();
+    await page.locator('button.btn-approve').click();
+    await page.waitForURL('**/bookings');
+    await expect(page.locator('header.bookings-header')).toBeVisible();
+
+    // Open Airline Status modal and save British Airways Bronze
+    await page.locator('header.bookings-header button', { hasText: 'Airline Status' }).click();
+    await expect(page.locator('.modal-card h2', { hasText: 'Profile Airline Loyalty Status' })).toBeVisible();
+    await page.locator('.loyalty-add-form select').first().selectOption('BA');
+    await page.locator('.loyalty-add-form select').nth(1).selectOption('Bronze');
+    await page.locator('.loyalty-add-form button[type="submit"]').click();
+
+    await expect(page.locator('.loyalty-list')).toContainText('British Airways · Bronze');
+    await expect(page.locator('.loyalty-list')).toContainText('oneworld Ruby');
+    await page.locator('.loyalty-add-form button', { hasText: 'Done' }).click();
+
+    // Open Add Reservation, enter AA 2388 + booking class O, verify live oneworld Ruby benefits
+    await page.locator('header.bookings-header .action-btn-primary', { hasText: '+ Add Reservation' }).click();
+    await page.locator('.flight-lookup-row input').fill('AA 2388');
+    await page.locator('.modal-form input[placeholder*="Delta"]').fill('American Airlines');
+    await page.locator('.modal-form input[placeholder*="Main Cabin"]').fill('O');
+
+    await expect(page.locator('.modal-form .benefits-box')).toBeVisible();
+    await expect(page.locator('.modal-form .benefits-badge')).toContainText('BA Bronze · oneworld Ruby');
+    await expect(page.locator('.modal-form .benefits-pills')).toContainText('1 free checked bag');
+    await expect(page.locator('.modal-form .benefits-pills')).toContainText('24h before departure');
   });
 });

@@ -10,7 +10,28 @@ import (
 	"travel-app/internal/db"
 	"travel-app/internal/llm"
 	"travel-app/internal/session"
+	"travel-app/internal/traveldata"
 )
+
+// BookingWithBenefits wraps a Booking with computed airline loyalty/fare benefits for flights.
+type BookingWithBenefits struct {
+	db.Booking
+	Benefits *traveldata.FlightBenefits `json:"benefits,omitempty"`
+}
+
+func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.LoyaltyStatus) BookingWithBenefits {
+	out := BookingWithBenefits{Booking: b}
+	if b.Type != db.BookingTypeFlight && b.Type != db.BookingTypePlane {
+		return out
+	}
+	statuses := cachedStatuses
+	if statuses == nil {
+		statuses, _ = a.DB.ListLoyaltyStatuses(userID)
+	}
+	benefits := traveldata.ResolveFlightBenefits(b.Carrier, b.VehicleNumber, b.CabinClass, b.BookingClass, b.LoyaltyOverride, statuses)
+	out.Benefits = &benefits
+	return out
+}
 
 // API holds database and service dependencies for travel routes.
 type API struct {
@@ -79,9 +100,15 @@ func (a *API) ListBookings(c *gin.Context) {
 		return
 	}
 
+	statuses, _ := a.DB.ListLoyaltyStatuses(user.ID)
+	enriched := make([]BookingWithBenefits, 0, len(bookings))
+	for _, b := range bookings {
+		enriched = append(enriched, a.enrichBooking(user.ID, b, statuses))
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"bookings": bookings,
-		"count":    len(bookings),
+		"bookings": enriched,
+		"count":    len(enriched),
 	})
 }
 
@@ -106,7 +133,7 @@ func (a *API) GetBooking(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, booking)
+	c.JSON(http.StatusOK, a.enrichBooking(user.ID, *booking, nil))
 }
 
 // CreateBooking handles POST /api/bookings
@@ -141,7 +168,7 @@ func (a *API) CreateBooking(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusCreated, created)
+	c.JSON(http.StatusCreated, a.enrichBooking(user.ID, *created, nil))
 }
 
 // UpdateBooking handles PUT /api/bookings/:id
@@ -176,7 +203,7 @@ func (a *API) UpdateBooking(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, updated)
+	c.JSON(http.StatusOK, a.enrichBooking(user.ID, *updated, nil))
 }
 
 // DeleteBooking handles DELETE /api/bookings/:id

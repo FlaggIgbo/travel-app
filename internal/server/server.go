@@ -85,10 +85,18 @@ func Run() {
 	router.POST("/api/auth/demo", apiHandler.DemoLogin)
 	router.POST("/api/auth/logout", apiHandler.Logout)
 	router.GET("/api/auth/me", apiHandler.Me)
+	router.GET("/api/loyalty/programs", apiHandler.ListLoyaltyPrograms)
+
+	// Protected Profile Loyalty API
+	profileGroup := router.Group("/api/profile", apiHandler.RequireAuth())
+	profileGroup.GET("/loyalty", apiHandler.ListUserLoyalty)
+	profileGroup.POST("/loyalty", apiHandler.UpsertUserLoyalty)
+	profileGroup.DELETE("/loyalty/:id", apiHandler.DeleteUserLoyalty)
 
 	// Protected Bookings API (scoped to the authenticated user)
 	bookingsGroup := router.Group("/api/bookings", apiHandler.RequireAuth())
 	bookingsGroup.GET("", apiHandler.ListBookings)
+	bookingsGroup.GET("/benefits", apiHandler.PreviewBookingBenefits)
 	bookingsGroup.GET("/:id", apiHandler.GetBooking)
 	bookingsGroup.POST("", apiHandler.CreateBooking)
 	bookingsGroup.PUT("/:id", apiHandler.UpdateBooking)

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { Booking, BookingType } from '$lib/types';
+  import type { Booking, BookingType, FlightBenefits, LoyaltyProgram, LoyaltyStatus } from '$lib/types';
   import {
     authState,
     initAuth,
@@ -48,7 +48,19 @@
   let formArrivalTime = $state('');
   let formSeat = $state('');
   let formCabinClass = $state('Economy');
+  let formBookingClass = $state('');
+  let formLoyaltyOverride = $state('');
+  let previewBenefits = $state<FlightBenefits | null>(null);
   let formPassengerName = $state('Alex Rivers');
+
+  // Loyalty Profile State
+  let loyaltyPrograms = $state<LoyaltyProgram[]>([]);
+  let userLoyalty = $state<LoyaltyStatus[]>([]);
+  let showLoyaltyModal = $state(false);
+  let loyaltyAirline = $state('BA');
+  let loyaltyTier = $state('Bronze');
+  let loyaltyMemberNum = $state('');
+  let loyaltySaving = $state(false);
   let formPrice = $state(150);
   let formStatus = $state<'confirmed' | 'upcoming' | 'completed' | 'cancelled'>('upcoming');
   let formNotes = $state('');
@@ -56,13 +68,33 @@
   let flightLookupStatus = $state<string | null>(null);
   let flightLookupError = $state<string | null>(null);
 
+  /** Convert stored "YYYY-MM-DD HH:MM" (or ISO) string to HTML datetime-local "YYYY-MM-DDTHH:MM". */
+  function toDateTimeLocal(value: string): string {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    const normalized = trimmed.includes('T') ? trimmed : trimmed.replace(' ', 'T');
+    return normalized.slice(0, 16);
+  }
+
+  /** Convert HTML datetime-local "YYYY-MM-DDTHH:MM" back to "YYYY-MM-DD HH:MM" for storage/display. */
+  function fromDateTimeLocal(value: string): string {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    return trimmed.replace('T', ' ').slice(0, 16);
+  }
+
   async function lookupFlightByCode(rawCode?: string) {
     const code = (rawCode ?? formVehicleNumber).trim();
     if (!code || (formType !== 'flight' && formType !== 'plane')) return;
     flightLookupLoading = true;
     flightLookupError = null;
     try {
-      const res = await fetch(`/api/flights/lookup?code=${encodeURIComponent(code)}`);
+      const params = new URLSearchParams({ code });
+      const lookupDate = formDepartureTime.trim().slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(lookupDate)) {
+        params.set('date', lookupDate);
+      }
+      const res = await fetch(`/api/flights/lookup?${params.toString()}`);
       if (!res.ok) {
         flightLookupStatus = null;
         if (res.status === 404) {
@@ -77,9 +109,10 @@
       formOriginName = data.originName || formOriginName;
       formDestination = data.destination || formDestination;
       formDestinationName = data.destinationName || formDestinationName;
-      formDepartureTime = data.departureTime || formDepartureTime;
-      formArrivalTime = data.arrivalTime || formArrivalTime;
-      flightLookupStatus = `Inferred ${data.origin} (${data.originCity}) → ${data.destination} (${data.destinationCity}) · ${data.departureTime} – ${data.arrivalTime}`;
+      formDepartureTime = toDateTimeLocal(data.departureTime || '') || formDepartureTime;
+      formArrivalTime = toDateTimeLocal(data.arrivalTime || '') || formArrivalTime;
+      const sourceNote = data.source ? ` · ${data.source}` : '';
+      flightLookupStatus = `${data.origin} (${data.originCity}) → ${data.destination} (${data.destinationCity}) · ${data.departureTime} – ${data.arrivalTime}${sourceNote}`;
     } catch {
       flightLookupError = 'Unable to look up flight right now.';
     } finally {
@@ -170,10 +203,12 @@
         originName: formOriginName || formOrigin || (isLodging ? 'Destination City' : 'Departure Station'),
         destination: formDestination.toUpperCase() || (isLodging ? 'PROP' : 'BOS'),
         destinationName: formDestinationName || formDestination || (isLodging ? 'Property Location' : 'Arrival Station'),
-        departureTime: formDepartureTime || new Date().toISOString().slice(0, 16).replace('T', ' '),
-        arrivalTime: formArrivalTime || new Date(Date.now() + 4 * 3600000).toISOString().slice(0, 16).replace('T', ' '),
+        departureTime: fromDateTimeLocal(formDepartureTime) || new Date().toISOString().slice(0, 16).replace('T', ' '),
+        arrivalTime: fromDateTimeLocal(formArrivalTime) || new Date(Date.now() + 4 * 3600000).toISOString().slice(0, 16).replace('T', ' '),
         seat: formSeat || (isLodging ? 'Room / Unit' : '12A'),
         cabinClass: formCabinClass || (isLodging ? 'Standard Room' : 'Economy'),
+        bookingClass: formBookingClass.trim(),
+        loyaltyOverride: formLoyaltyOverride,
         passengerName: formPassengerName,
         price: Number(formPrice) || 120,
         currency: 'USD',
@@ -326,6 +361,9 @@
     formArrivalTime = '';
     formSeat = '';
     formCabinClass = 'Economy';
+    formBookingClass = '';
+    formLoyaltyOverride = '';
+    previewBenefits = null;
     formPassengerName = authState.user?.name || 'Alex Rivers';
     formPrice = 120;
     formStatus = 'upcoming';
@@ -346,10 +384,13 @@
     formOriginName = booking.originName;
     formDestination = booking.destination;
     formDestinationName = booking.destinationName;
-    formDepartureTime = booking.departureTime;
-    formArrivalTime = booking.arrivalTime;
+    formDepartureTime = toDateTimeLocal(booking.departureTime);
+    formArrivalTime = toDateTimeLocal(booking.arrivalTime);
     formSeat = booking.seat;
     formCabinClass = booking.cabinClass;
+    formBookingClass = booking.bookingClass || '';
+    formLoyaltyOverride = booking.loyaltyOverride || '';
+    previewBenefits = booking.benefits || null;
     formPassengerName = booking.passengerName;
     formPrice = booking.price;
     formStatus = booking.status;
@@ -392,6 +433,84 @@
   const hotelCount = $derived(bookings.filter((b) => b.type === 'hotel').length);
   const homestayCount = $derived(bookings.filter((b) => b.type === 'airbnb' || b.type === 'homestay').length);
 
+  async function loadLoyaltyData() {
+    try {
+      const [progRes, userRes] = await Promise.all([
+        fetch('/api/loyalty/programs'),
+        fetch('/api/profile/loyalty', { credentials: 'same-origin' }),
+      ]);
+      if (progRes.ok) {
+        const progData = await progRes.json();
+        loyaltyPrograms = progData.programs || [];
+      }
+      if (userRes.ok) {
+        const userData = await userRes.json();
+        userLoyalty = userData.statuses || [];
+      }
+    } catch {
+      // Non-fatal: loyalty UI stays empty
+    }
+  }
+
+  async function saveLoyaltyStatus(e: Event) {
+    e.preventDefault();
+    if (!loyaltyAirline || !loyaltyTier) return;
+    loyaltySaving = true;
+    try {
+      const res = await fetch('/api/profile/loyalty', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          airlineCode: loyaltyAirline,
+          tier: loyaltyTier,
+          memberNumber: loyaltyMemberNum.trim(),
+        }),
+      });
+      if (!res.ok) throw new Error('Failed to save loyalty status');
+      await loadLoyaltyData();
+      await loadBookings();
+      loyaltyMemberNum = '';
+      showToast(`Saved ${loyaltyAirline} ${loyaltyTier} to your profile!`);
+    } catch {
+      showToast('Could not save loyalty status.');
+    } finally {
+      loyaltySaving = false;
+    }
+  }
+
+  async function deleteLoyaltyStatus(id: string) {
+    try {
+      const res = await fetch(`/api/profile/loyalty/${id}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      if (!res.ok) throw new Error('Delete failed');
+      userLoyalty = userLoyalty.filter((s) => s.id !== id);
+      await loadBookings();
+      showToast('Removed airline status from profile.');
+    } catch {
+      showToast('Could not remove airline status.');
+    }
+  }
+
+  function formatAllianceTier(allianceTier?: string): string {
+    switch (allianceTier) {
+      case 'oneworld_ruby': return 'oneworld Ruby';
+      case 'oneworld_sapphire': return 'oneworld Sapphire';
+      case 'oneworld_emerald': return 'oneworld Emerald';
+      case 'star_silver': return 'Star Alliance Silver';
+      case 'star_gold': return 'Star Alliance Gold';
+      case 'skyteam_elite': return 'SkyTeam Elite';
+      case 'skyteam_elite_plus': return 'SkyTeam Elite Plus';
+      default: return allianceTier || '';
+    }
+  }
+
+  const selectedProgramTiers = $derived(
+    loyaltyPrograms.find((p) => p.airlineCode === loyaltyAirline)?.tiers || []
+  );
+
   let lastLoadedUserId = $state<string | null>(null);
 
   onMount(() => {
@@ -405,12 +524,46 @@
       if (lastLoadedUserId !== authState.user.id) {
         lastLoadedUserId = authState.user.id;
         loadBookings();
+        loadLoyaltyData();
       }
     } else {
       lastLoadedUserId = null;
       bookings = [];
+      userLoyalty = [];
       loading = false;
     }
+  });
+
+  // Live benefits preview in the Add/Edit Flight modal
+  $effect(() => {
+    if (!showModal || !authState.user || (formType !== 'flight' && formType !== 'plane')) {
+      previewBenefits = null;
+      return;
+    }
+    const carrier = formCarrier.trim();
+    const vehicleNumber = formVehicleNumber.trim();
+    if (!carrier && !vehicleNumber) {
+      previewBenefits = null;
+      return;
+    }
+    const params = new URLSearchParams({
+      carrier,
+      vehicleNumber,
+      cabinClass: formCabinClass,
+      bookingClass: formBookingClass,
+      loyaltyOverride: formLoyaltyOverride,
+    });
+    const controller = new AbortController();
+    fetch(`/api/bookings/benefits?${params.toString()}`, {
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.benefits) previewBenefits = data.benefits;
+      })
+      .catch(() => {});
+    return () => controller.abort();
   });
 </script>
 
@@ -467,6 +620,9 @@
       </div>
 
       <div class="header-actions">
+        <button class="action-btn-secondary" onclick={() => showLoyaltyModal = true}>
+          ✈️ Airline Status{userLoyalty.length > 0 ? ` (${userLoyalty.length})` : ''}
+        </button>
         <button class="action-btn-secondary future-feature-btn" disabled title="Future feature">
           📧 Auto-Sync Email · Future feature
         </button>
@@ -661,13 +817,36 @@
                     </div>
                     <div class="meta-item">
                       <span class="meta-label">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Lodging Type' : 'Cabin / Class'}</span>
-                      <span class="meta-val">{b.cabinClass || 'Standard'}</span>
+                      <span class="meta-val">{b.cabinClass || 'Standard'}{b.bookingClass ? ` (${b.bookingClass})` : ''}</span>
                     </div>
                     <div class="meta-item">
                       <span class="meta-label">Price Paid</span>
                       <span class="meta-val price-val">${b.price.toFixed(2)}</span>
                     </div>
                   </div>
+
+                  {#if b.benefits}
+                    <div class="benefits-box">
+                      <div class="benefits-header">
+                        <span class="benefits-title">Included Benefits</span>
+                        {#if b.benefits.matchedAirlineCode}
+                          <span class="benefits-badge">
+                            {b.benefits.matchedAirlineCode} {b.benefits.matchedTier}
+                            {#if b.benefits.allianceTier}
+                              · {formatAllianceTier(b.benefits.allianceTier)}
+                            {/if}
+                          </span>
+                        {:else}
+                          <span class="benefits-badge muted">Fare rules only</span>
+                        {/if}
+                      </div>
+                      <div class="benefits-pills">
+                        {#each b.benefits.highlights as item}
+                          <span class="benefit-pill">✓ {item}</span>
+                        {/each}
+                      </div>
+                    </div>
+                  {/if}
 
                   <!-- Notes Snippet -->
                   {#if b.notes}
@@ -747,7 +926,7 @@
             <div class="flight-lookup-box">
               <div class="flight-lookup-header">
                 <span class="label-text">Airline / Flight Code</span>
-                <span class="lookup-hint">Enter e.g. <code>DL 112</code>, <code>UA 450</code>, or <code>DL</code> to auto-fill route &amp; times</span>
+                <span class="lookup-hint">Enter e.g. <code>AA 2388</code> or <code>DL 112</code> (set Departure Date first to match a specific date)</span>
               </div>
               <div class="flight-lookup-row">
                 <input
@@ -812,14 +991,14 @@
 
               <label class="form-group">
                 <span class="label-text">Departure Date &amp; Time</span>
-                <input type="text" bind:value={formDepartureTime} placeholder="YYYY-MM-DD HH:MM" class="modal-input" />
+                <input type="datetime-local" name="departureTime" bind:value={formDepartureTime} class="modal-input" />
               </label>
             </div>
 
             <div class="form-row">
               <label class="form-group">
                 <span class="label-text">Arrival Date &amp; Time</span>
-                <input type="text" bind:value={formArrivalTime} placeholder="YYYY-MM-DD HH:MM" class="modal-input" />
+                <input type="datetime-local" name="arrivalTime" bind:value={formArrivalTime} class="modal-input" />
               </label>
 
               <label class="form-group">
@@ -844,6 +1023,58 @@
                 />
               </label>
             </div>
+
+            <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">Booking / Fare Class (Optional)</span>
+                <input
+                  type="text"
+                  bind:value={formBookingClass}
+                  placeholder="e.g. O, Y, Main Cabin, Basic Economy"
+                  class="modal-input"
+                />
+              </label>
+
+              <label class="form-group">
+                <span class="label-text">Airline Status Applied</span>
+                <select bind:value={formLoyaltyOverride} class="modal-select">
+                  <option value="">Auto-match from profile</option>
+                  <option value="none">None (fare benefits only)</option>
+                  {#each loyaltyPrograms as prog}
+                    <optgroup label="{prog.airlineName} ({prog.airlineCode})">
+                      {#each prog.tiers as t}
+                        <option value="{prog.airlineCode}:{t.tier}">
+                          {prog.airlineCode} {t.tier}{t.allianceTier ? ` (${formatAllianceTier(t.allianceTier)})` : ''}
+                        </option>
+                      {/each}
+                    </optgroup>
+                  {/each}
+                </select>
+              </label>
+            </div>
+
+            {#if previewBenefits}
+              <div class="benefits-box">
+                <div class="benefits-header">
+                  <span class="benefits-title">Estimated Perks</span>
+                  {#if previewBenefits.matchedAirlineCode}
+                    <span class="benefits-badge">
+                      {previewBenefits.matchedAirlineCode} {previewBenefits.matchedTier}
+                      {#if previewBenefits.allianceTier}
+                        · {formatAllianceTier(previewBenefits.allianceTier)}
+                      {/if}
+                    </span>
+                  {:else}
+                    <span class="benefits-badge muted">Fare rules only</span>
+                  {/if}
+                </div>
+                <div class="benefits-pills">
+                  {#each previewBenefits.highlights as item}
+                    <span class="benefit-pill">✓ {item}</span>
+                  {/each}
+                </div>
+              </div>
+            {/if}
 
             <details class="more-details">
               <summary>More Flight Details (Airport Names, Seat &amp; Notes — auto-filled)</summary>
@@ -956,12 +1187,12 @@
             <div class="form-row">
               <label class="form-group">
                 <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Check-in Date & Time' : 'Departure Date & Time'}</span>
-                <input type="text" bind:value={formDepartureTime} placeholder="YYYY-MM-DD HH:MM" class="modal-input" />
+                <input type="datetime-local" name="departureTime" bind:value={formDepartureTime} class="modal-input" />
               </label>
 
               <label class="form-group">
                 <span class="label-text">{formType === 'hotel' || formType === 'airbnb' || formType === 'homestay' ? 'Check-out Date & Time' : 'Arrival Date & Time'}</span>
-                <input type="text" bind:value={formArrivalTime} placeholder="YYYY-MM-DD HH:MM" class="modal-input" />
+                <input type="datetime-local" name="arrivalTime" bind:value={formArrivalTime} class="modal-input" />
               </label>
             </div>
 
@@ -1014,6 +1245,89 @@
             </button>
           </div>
         </form>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Airline Loyalty Status Modal -->
+  {#if showLoyaltyModal}
+    <div class="modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) showLoyaltyModal = false; }}>
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2>Profile Airline Loyalty Status</h2>
+          <button class="modal-close" onclick={() => showLoyaltyModal = false}>✕</button>
+        </div>
+
+        <div class="modal-form">
+          <p class="loyalty-desc">
+            Attach your frequent-flyer tiers here. Flights on partner airlines in the same alliance (oneworld, Star Alliance, SkyTeam) automatically inherit reciprocal baggage &amp; seat benefits.
+          </p>
+
+          {#if userLoyalty.length > 0}
+            <div class="loyalty-list">
+              {#each userLoyalty as st (st.id)}
+                <div class="loyalty-item">
+                  <div class="loyalty-item-info">
+                    <strong>{st.airlineName || st.airlineCode} · {st.tier}</strong>
+                    <span class="loyalty-meta">
+                      {st.programName}
+                      {#if st.allianceTier} · {formatAllianceTier(st.allianceTier)}{/if}
+                      {#if st.memberNumber} · #{st.memberNumber}{/if}
+                    </span>
+                  </div>
+                  <button type="button" class="btn-subtle btn-danger" onclick={() => deleteLoyaltyStatus(st.id)}>
+                    Remove
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {:else}
+            <div class="loyalty-empty">No airline statuses saved yet. Add one below (e.g. British Airways · Bronze).</div>
+          {/if}
+
+          <form class="loyalty-add-form" onsubmit={saveLoyaltyStatus}>
+            <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">Airline</span>
+                <select
+                  bind:value={loyaltyAirline}
+                  class="modal-select"
+                  onchange={() => {
+                    const tiers = loyaltyPrograms.find((p) => p.airlineCode === loyaltyAirline)?.tiers || [];
+                    loyaltyTier = tiers[0]?.tier || '';
+                  }}
+                >
+                  {#each loyaltyPrograms as prog}
+                    <option value={prog.airlineCode}>{prog.airlineName} ({prog.airlineCode})</option>
+                  {/each}
+                </select>
+              </label>
+
+              <label class="form-group">
+                <span class="label-text">Status Tier</span>
+                <select bind:value={loyaltyTier} class="modal-select">
+                  {#each selectedProgramTiers as t}
+                    <option value={t.tier}>
+                      {t.tier}{t.allianceTier ? ` (${formatAllianceTier(t.allianceTier)})` : ''}
+                    </option>
+                  {/each}
+                </select>
+              </label>
+            </div>
+
+            <label class="form-group">
+              <span class="label-text">Membership Number (Optional)</span>
+              <input type="text" bind:value={loyaltyMemberNum} placeholder="e.g. 12345678" class="modal-input" />
+            </label>
+
+            <div class="modal-actions">
+              <button type="button" class="btn-cancel" onclick={() => showLoyaltyModal = false}>Done</button>
+              <button type="submit" class="action-btn-primary" disabled={loyaltySaving || !loyaltyTier}>
+                {loyaltySaving ? 'Saving…' : 'Save Status'}
+              </button>
+            </div>
+          </form>
+        </div>
       </div>
     </div>
   {/if}
@@ -1903,5 +2217,111 @@
     gap: 0.75rem;
     padding-top: 0.75rem;
     border-top: 1px dashed var(--border);
+  }
+
+  .benefits-box {
+    background-color: var(--surface-alt);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.7rem 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .benefits-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .benefits-title {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .benefits-badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+    background-color: var(--brand-primary-soft);
+    color: var(--brand-primary);
+  }
+
+  .benefits-badge.muted {
+    background-color: var(--surface);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+  }
+
+  .benefits-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+
+  .benefit-pill {
+    font-size: 0.78rem;
+    padding: 0.2rem 0.55rem;
+    border-radius: var(--radius-sm);
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+
+  .loyalty-desc {
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+
+  .loyalty-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .loyalty-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.6rem 0.8rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background-color: var(--surface-alt);
+  }
+
+  .loyalty-item-info {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    font-size: 0.85rem;
+  }
+
+  .loyalty-meta {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+  }
+
+  .loyalty-empty {
+    font-size: 0.84rem;
+    color: var(--text-muted);
+    padding: 0.65rem 0.8rem;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-sm);
+  }
+
+  .loyalty-add-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border);
   }
 </style>
