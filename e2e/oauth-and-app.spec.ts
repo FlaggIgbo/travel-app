@@ -300,6 +300,8 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await page.locator('header.bookings-header .action-btn-primary', { hasText: '+ Add Reservation' }).click();
     await page.locator('.flight-lookup-row input[type="text"]').first().fill('AA 2388');
     await page.locator('.flight-lookup-row input[type="date"]').first().fill('2026-12-14');
+    await page.locator('.flight-lookup-row .lookup-btn').first().click();
+    await expect(page.locator('.lookup-status')).toBeVisible();
     await page.locator('.modal-form input[placeholder*="Delta"]').fill('American Airlines');
     await page.locator('.modal-form input[placeholder*="Main Cabin"]').fill('O');
 

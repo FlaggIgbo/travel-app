@@ -164,7 +164,7 @@ func setupTestRouter(t *testing.T, enableDemo bool, profiles *mockOAuthProfiles)
 
 	handler := &API{
 		DB:       database,
-		Sessions: session.NewMemoryStore(),
+		Sessions: session.NewSignedCookieStore("test-session-secret"),
 		OAuth:    oauthCfg,
 	}
 	router := gin.New()
@@ -585,7 +585,7 @@ func TestMockOAuthEndToEndFlow(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	handler := &API{
 		DB:       database,
-		Sessions: session.NewMemoryStore(),
+		Sessions: session.NewSignedCookieStore("test-session-secret"),
 		OAuth:    cfg,
 	}
 	router := gin.New()
@@ -701,7 +701,7 @@ func TestMockOAuth4xxCredentialsErrorsBlockLogin(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	handler := &API{
 		DB:       database,
-		Sessions: session.NewMemoryStore(),
+		Sessions: session.NewSignedCookieStore("test-session-secret"),
 		OAuth:    cfg,
 	}
 	router := gin.New()

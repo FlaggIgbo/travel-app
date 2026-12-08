@@ -42,16 +42,23 @@ func Run() {
 	}
 	defer database.Close()
 
-	// Initialize session store (Memcached by default; SESSION_STORE=memory for offline dev/screenshots)
+	// Initialize session store:
+	//   - Default (SESSION_STORE=cookie): stateless HMAC-SHA256 signed cookies
+	//   - SESSION_STORE=memcached (or MEMCACHED_ADDR set): Memcached store
 	var sessionStore session.Store
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("SESSION_STORE")), "memory") {
-		sessionStore = session.NewMemoryStore()
-	} else {
-		memcachedAddr := os.Getenv("MEMCACHED_ADDR")
+	storeMode := strings.ToLower(strings.TrimSpace(os.Getenv("SESSION_STORE")))
+	memcachedAddr := strings.TrimSpace(os.Getenv("MEMCACHED_ADDR"))
+	if storeMode == "memcached" || (storeMode == "" && memcachedAddr != "") {
 		if memcachedAddr == "" {
 			memcachedAddr = "127.0.0.1:11211"
 		}
 		sessionStore = session.NewMemcachedStore(memcachedAddr)
+	} else {
+		sessionSecret := strings.TrimSpace(os.Getenv("SESSION_SECRET"))
+		if sessionSecret == "" {
+			log.Println("Warning: SESSION_SECRET is not set; using ephemeral key (sessions will reset on restart)")
+		}
+		sessionStore = session.NewSignedCookieStore(sessionSecret)
 	}
 
 	// Load Google & GitHub OAuth configuration (+ optional ENABLE_DEMO_LOGIN bypass)
