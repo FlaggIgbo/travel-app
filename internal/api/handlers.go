@@ -1,6 +1,8 @@
 package api
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -14,6 +16,7 @@ import (
 type API struct {
 	DB       *db.DB
 	Sessions session.Store
+	OAuth    *OAuthConfig
 }
 
 // ----------------------------------------------------------------------
@@ -48,24 +51,29 @@ func (a *API) LLMFlightSearch(c *gin.Context) {
 }
 
 // ----------------------------------------------------------------------
-// Bookings Management Handlers (Function Stubs & TODOs)
+// Bookings Management Handlers (User-Scoped via RequireAuth)
 // ----------------------------------------------------------------------
 
 // ListBookings handles GET /api/bookings
 //
-// Function Stub:
-// Retrieves all travel bookings (flights, trains, buses, hotels, homestays/airbnbs) with optional filtering.
+// Retrieves the authenticated user's travel bookings with optional filtering.
 //
 // TODO(api-bookings-list):
 //  1. Support pagination (offset, limit) for large reservation histories.
 //  2. Support sorting by departure_date, price, or carrier.
 //  3. Integrate live departure status updates (e.g. flight delays, platform changes).
 func (a *API) ListBookings(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authentication required"})
+		return
+	}
+
 	typeFilter := c.Query("type")
 	statusFilter := c.Query("status")
 	search := c.Query("search")
 
-	bookings, err := a.DB.ListBookings(typeFilter, statusFilter, search)
+	bookings, err := a.DB.ListBookings(user.ID, typeFilter, statusFilter, search)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch bookings: " + err.Error()})
 		return
@@ -79,15 +87,16 @@ func (a *API) ListBookings(c *gin.Context) {
 
 // GetBooking handles GET /api/bookings/:id
 //
-// Function Stub:
-// Retrieves a single reservation by unique ID.
-//
-// TODO(api-booking-get):
-//  1. Enforce user tenancy / authorization checks.
-//  2. Fetch seat map or boarding pass barcode if available.
+// Retrieves a single reservation owned by the authenticated user.
 func (a *API) GetBooking(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authentication required"})
+		return
+	}
+
 	id := c.Param("id")
-	booking, err := a.DB.GetBooking(id)
+	booking, err := a.DB.GetBooking(user.ID, id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Database error: " + err.Error()})
 		return
@@ -102,15 +111,14 @@ func (a *API) GetBooking(c *gin.Context) {
 
 // CreateBooking handles POST /api/bookings
 //
-// Function Stub:
-// Creates a new flight, bus, train, hotel, or airbnb/homestay reservation.
-//
-// TODO(api-booking-create):
-//  1. Validate IATA airport / station codes and carrier legitimacy.
-//  2. Auto-generate standard PNR / confirmation code if omitted.
-//  3. Trigger booking confirmation email/webhook.
-//  4. Synchronize with external calendar (Google Calendar / Apple Calendar .ics).
+// Creates a new flight, bus, train, hotel, or airbnb/homestay reservation for the authenticated user.
 func (a *API) CreateBooking(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authentication required"})
+		return
+	}
+
 	var newBooking db.Booking
 	if err := c.ShouldBindJSON(&newBooking); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid booking payload: " + err.Error()})
@@ -127,7 +135,7 @@ func (a *API) CreateBooking(c *gin.Context) {
 		return
 	}
 
-	created, err := a.DB.CreateBooking(newBooking)
+	created, err := a.DB.CreateBooking(user.ID, newBooking)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create booking: " + err.Error()})
 		return
@@ -138,13 +146,14 @@ func (a *API) CreateBooking(c *gin.Context) {
 
 // UpdateBooking handles PUT /api/bookings/:id
 //
-// Function Stub:
-// Updates an existing reservation (seat assignment, status, notes).
-//
-// TODO(api-booking-update):
-//  1. Calculate change fees or fare differences according to carrier policy.
-//  2. Dispatch change notification alert to passenger.
+// Updates an existing reservation owned by the authenticated user.
 func (a *API) UpdateBooking(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authentication required"})
+		return
+	}
+
 	id := c.Param("id")
 	var updateData db.Booking
 	if err := c.ShouldBindJSON(&updateData); err != nil {
@@ -157,8 +166,12 @@ func (a *API) UpdateBooking(c *gin.Context) {
 		return
 	}
 
-	updated, err := a.DB.UpdateBooking(id, updateData)
+	updated, err := a.DB.UpdateBooking(user.ID, id, updateData)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Booking not found"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update booking: " + err.Error()})
 		return
 	}
@@ -168,16 +181,20 @@ func (a *API) UpdateBooking(c *gin.Context) {
 
 // DeleteBooking handles DELETE /api/bookings/:id
 //
-// Function Stub:
-// Cancels and removes a booking.
-//
-// TODO(api-booking-delete):
-//  1. Implement soft delete with cancellation reason tracking.
-//  2. Check refund eligibility (24-hour rule, flexible ticket rules).
-//  3. Release seat inventory back to provider.
+// Cancels and removes a booking owned by the authenticated user.
 func (a *API) DeleteBooking(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authentication required"})
+		return
+	}
+
 	id := c.Param("id")
-	if err := a.DB.DeleteBooking(id); err != nil {
+	if err := a.DB.DeleteBooking(user.ID, id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Booking not found"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete booking: " + err.Error()})
 		return
 	}

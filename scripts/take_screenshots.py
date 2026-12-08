@@ -42,15 +42,14 @@ def capture_suite(driver: webdriver.Chrome, wait: WebDriverWait, suffix: str = "
     time.sleep(0.5)
     driver.save_screenshot(str(OUT_DIR / f"02-bookings{suffix}.png"))
 
-    # 2b. Sign In modal opened from Manage Bookings gate
-    driver.find_element(By.CSS_SELECTOR, ".auth-gate-actions .action-btn-primary").click()
+    # 2b. Sign In modal opened from navbar (requires ENABLE_DEMO_LOGIN=true for 2c)
+    driver.find_element(By.CSS_SELECTOR, "header.top-nav .signin-btn").click()
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".auth-modal")))
     time.sleep(0.3)
     driver.save_screenshot(str(OUT_DIR / f"02b-bookings-auth-modal{suffix}.png"))
 
-    # 2c. Sign in with demo account and capture authenticated Manage Bookings dashboard
-    driver.find_element(By.CSS_SELECTOR, ".demo-fill-btn").click()
-    driver.find_element(By.CSS_SELECTOR, ".auth-submit").click()
+    # 2c. Sign in with dev-only demo bypass (ENABLE_DEMO_LOGIN=true) and capture dashboard
+    driver.find_element(By.CSS_SELECTOR, ".demo-login-btn").click()
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".bookings-page")))
     time.sleep(0.8)
     driver.save_screenshot(str(OUT_DIR / f"02c-bookings-authenticated{suffix}.png"))

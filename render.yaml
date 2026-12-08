@@ -9,9 +9,28 @@ services:
 
     # Dockerfile handles: npm build, go build, seed, serve
     dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/auth/me
 
     envVars:
       - key: PORT
         value: 8080
       - key: ENV
         value: production
+      - key: APP_BASE_URL
+        value: https://trip.sarl
+      - key: SESSION_STORE
+        value: memory
+      - key: ENABLE_MOCK_OAUTH
+        value: "false"
+      - key: MEMCACHED_ADDR
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: ENABLE_DEMO_LOGIN
+        value: "false"

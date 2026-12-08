@@ -1,6 +1,8 @@
 # travel-app
 
-A modern travel application prototype featuring LLM-assisted flight discovery and multi-modal reservation management.
+A modern travel application featuring LLM-assisted flight discovery, Google & GitHub OAuth, and user-scoped multi-modal reservation management.
+
+**Live:** https://trip.sarl
 
 ## Overview
 

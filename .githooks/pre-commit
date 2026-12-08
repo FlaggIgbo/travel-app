@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Skip screenshot regeneration when explicitly requested (e.g. SKIP_SCREENSHOTS=1 git commit ...)
+if [ "${SKIP_SCREENSHOTS:-0}" = "1" ]; then
+  exit 0
+fi
+
+# Only regenerate screenshots if UI, server, auth, seed, or screenshot script files are staged.
+STAGED_FILES="$(git diff --cached --name-only)"
+if ! printf '%s\n' "$STAGED_FILES" | grep -Eq '^(src/|static/|internal/|db/seed_data\.sql|scripts/take_screenshots\.py)'; then
+  exit 0
+fi
+
+echo "[pre-commit] Updating screenshots..."
+./scripts/update_screenshots.sh
+git add screenshots/*.png

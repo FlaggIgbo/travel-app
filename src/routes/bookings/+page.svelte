@@ -1,7 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Booking, BookingType } from '$lib/types';
-  import { authState, initAuth, openAuthModal, clearSessionUser } from '$lib/auth.svelte';
+  import {
+    authState,
+    initAuth,
+    startOAuthLogin,
+    demoLogin,
+    clearSessionUser,
+  } from '$lib/auth.svelte';
 
   // State
   let bookings = $state<Booking[]>([]);
@@ -135,16 +141,28 @@
         const res = await fetch('/api/bookings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
           body: JSON.stringify(payload)
         });
+        if (res.status === 401) {
+          clearSessionUser();
+          showModal = false;
+          return;
+        }
         if (!res.ok) throw new Error('Create booking failed');
         showToast('Reservation successfully created!');
       } else if (modalMode === 'edit' && editingId) {
         const res = await fetch(`/api/bookings/${editingId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
           body: JSON.stringify(payload)
         });
+        if (res.status === 401) {
+          clearSessionUser();
+          showModal = false;
+          return;
+        }
         if (!res.ok) throw new Error('Update booking failed');
         showToast('Reservation updated!');
       }
@@ -170,7 +188,14 @@
       return;
     }
     try {
-      const res = await fetch(`/api/bookings/${id}`, { method: 'DELETE' });
+      const res = await fetch(`/api/bookings/${id}`, {
+        method: 'DELETE',
+        credentials: 'same-origin'
+      });
+      if (res.status === 401) {
+        clearSessionUser();
+        return;
+      }
       if (!res.ok) throw new Error('Delete failed');
       bookings = bookings.filter((b) => b.id !== id);
       showToast(`Reservation ${confirmationCode} cancelled.`);
@@ -193,8 +218,13 @@
       const res = await fetch(`/api/bookings/${booking.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify(updated)
       });
+      if (res.status === 401) {
+        clearSessionUser();
+        return;
+      }
       if (!res.ok) throw new Error('Failed to update status');
       booking.status = newStatus;
       showToast(`Booking status changed to ${newStatus}`);
@@ -252,7 +282,7 @@
     formArrivalTime = '';
     formSeat = '';
     formCabinClass = 'Economy';
-    formPassengerName = 'Alex Rivers';
+    formPassengerName = authState.user?.name || 'Alex Rivers';
     formPrice = 120;
     formStatus = 'upcoming';
     formNotes = '';
@@ -355,17 +385,24 @@
       <div class="auth-gate-actions">
         <button
           class="action-btn-primary"
-          onclick={() => openAuthModal('login', 'Sign in to view and manage your reservations.')}
+          onclick={() => startOAuthLogin('google', '/bookings')}
         >
-          Sign In
+          Continue with Google
         </button>
         <button
           class="action-btn-secondary"
-          onclick={() => openAuthModal('register', 'Create an account to save and manage your bookings.')}
+          onclick={() => startOAuthLogin('github', '/bookings')}
         >
-          Create Account
+          Continue with GitHub
         </button>
       </div>
+      {#if authState.demoLoginEnabled}
+        <div class="auth-gate-demo">
+          <button class="demo-gate-btn" onclick={() => demoLogin()}>
+            Dev Bypass: Continue as Demo User
+          </button>
+        </div>
+      {/if}
       <div class="auth-gate-links">
         <a href="/">← Back to Flight Search</a>
         <a href="/route-finder">Open Route Finder →</a>
@@ -1535,6 +1572,26 @@
     flex-wrap: wrap;
     justify-content: center;
     margin-top: 0.5rem;
+  }
+
+  .auth-gate-demo {
+    margin-top: 0.25rem;
+  }
+
+  .demo-gate-btn {
+    background: var(--surface-alt);
+    border: 1px dashed var(--border);
+    color: var(--text-muted);
+    padding: 0.45rem 0.9rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .demo-gate-btn:hover {
+    border-color: var(--brand-primary);
+    color: var(--brand-primary);
   }
 
   .auth-gate-links {

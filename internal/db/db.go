@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -64,25 +65,26 @@ func (b BookingType) Normalize() BookingType {
 // Booking represents a reservation across flight, train, bus, hotel, or airbnb/homestay.
 type Booking struct {
 	ID               string      `json:"id"`
+	UserID           string      `json:"userId"`
 	Type             BookingType `json:"type"` // "flight", "plane", "train", "bus", "hotel", "airbnb", "homestay"
 	ConfirmationCode string      `json:"confirmationCode"`
 	Carrier          string      `json:"carrier"`
 	VehicleNumber    string      `json:"vehicleNumber"` // Flight #, train #, bus route, room #, listing ID
-	Origin           string    `json:"origin"`
-	OriginName       string    `json:"originName"`
-	Destination      string    `json:"destination"`
-	DestinationName  string    `json:"destinationName"`
-	DepartureTime    string    `json:"departureTime"`
-	ArrivalTime      string    `json:"arrivalTime"`
-	Seat             string    `json:"seat"`
-	CabinClass       string    `json:"cabinClass"`
-	PassengerName    string    `json:"passengerName"`
-	Price            float64   `json:"price"`
-	Currency         string    `json:"currency"`
-	Status           string    `json:"status"` // "confirmed", "upcoming", "completed", "cancelled"
-	Notes            string    `json:"notes"`
-	CreatedAt        time.Time `json:"createdAt"`
-	UpdatedAt        time.Time `json:"updatedAt"`
+	Origin           string      `json:"origin"`
+	OriginName       string      `json:"originName"`
+	Destination      string      `json:"destination"`
+	DestinationName  string      `json:"destinationName"`
+	DepartureTime    string      `json:"departureTime"`
+	ArrivalTime      string      `json:"arrivalTime"`
+	Seat             string      `json:"seat"`
+	CabinClass       string      `json:"cabinClass"`
+	PassengerName    string      `json:"passengerName"`
+	Price            float64     `json:"price"`
+	Currency         string      `json:"currency"`
+	Status           string      `json:"status"` // "confirmed", "upcoming", "completed", "cancelled"
+	Notes            string      `json:"notes"`
+	CreatedAt        time.Time   `json:"createdAt"`
+	UpdatedAt        time.Time   `json:"updatedAt"`
 }
 
 // DB wraps our SQLite database connection.
@@ -104,7 +106,7 @@ func New(dataDir string) (*DB, error) {
 	}
 
 	dbPath := filepath.Join(dbDir, "data.sqlite3")
-	database, err := sql.Open("sqlite", dbPath)
+	database, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
 	}
@@ -112,6 +114,11 @@ func New(dataDir string) (*DB, error) {
 	if err := database.Ping(); err != nil {
 		database.Close()
 		return nil, fmt.Errorf("failed to ping sqlite database: %w", err)
+	}
+
+	if _, err := database.Exec("PRAGMA foreign_keys = ON;"); err != nil {
+		database.Close()
+		return nil, fmt.Errorf("failed to enable foreign keys: %w", err)
 	}
 
 	wrapped := &DB{database}
@@ -123,44 +130,120 @@ func New(dataDir string) (*DB, error) {
 	return wrapped, nil
 }
 
-func (d *DB) initSchemaAndSeed(dbDir string) error {
-	schemaPath := filepath.Join(dbDir, "schema.sql")
-	if schemaBytes, err := os.ReadFile(schemaPath); err == nil {
-		if _, err := d.Exec(string(schemaBytes)); err != nil {
-			return fmt.Errorf("schema execution failed: %w", err)
+func (d *DB) hasColumn(table, column string) (bool, error) {
+	rows, err := d.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(name, column) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+func (d *DB) migrateExistingTables() error {
+	hasAvatar, err := d.hasColumn("users", "avatar_url")
+	if err != nil {
+		return err
+	}
+	if !hasAvatar {
+		if _, err := d.Exec(`ALTER TABLE users ADD COLUMN avatar_url TEXT DEFAULT ''`); err != nil {
+			return fmt.Errorf("failed to add users.avatar_url: %w", err)
 		}
 	}
 
-	// Check if bookings table has rows; if not, seed it
-	var count int
-	err := d.QueryRow("SELECT COUNT(*) FROM bookings").Scan(&count)
-	if err != nil || count == 0 {
-		seedPath := filepath.Join(dbDir, "seed_data.sql")
-		if seedBytes, err := os.ReadFile(seedPath); err == nil {
-			if _, err := d.Exec(string(seedBytes)); err != nil {
-				return fmt.Errorf("seed execution failed: %w", err)
-			}
+	hasUserID, err := d.hasColumn("bookings", "user_id")
+	if err != nil {
+		return err
+	}
+	if !hasUserID {
+		if _, err := d.Exec(`ALTER TABLE bookings ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("failed to add bookings.user_id: %w", err)
 		}
 	}
 
-	if err := d.seedDemoUser(); err != nil {
-		return fmt.Errorf("demo user seed failed: %w", err)
+	if _, err := d.Exec(`CREATE INDEX IF NOT EXISTS idx_bookings_user_id ON bookings(user_id)`); err != nil {
+		return fmt.Errorf("failed to create idx_bookings_user_id: %w", err)
 	}
 
 	return nil
 }
 
-// ListBookings queries bookings with optional type, status, and text search filters.
-func (d *DB) ListBookings(typeFilter, statusFilter, search string) ([]Booking, error) {
-	// 1=1 lets us append "AND ..." filters safely below.
-	query := `SELECT id, type, confirmation_code, carrier, vehicle_number,
+func (d *DB) initSchemaAndSeed(dbDir string) error {
+	schemaPath := filepath.Join(dbDir, "schema.sql")
+	if schemaBytes, err := os.ReadFile(schemaPath); err == nil {
+		if _, err := d.Exec(string(schemaBytes)); err != nil {
+			// If an existing pre-migration DB failed on index creation before ALTER TABLE,
+			// attempt column migrations first and then re-apply schema.
+			if migErr := d.migrateExistingTables(); migErr != nil {
+				return fmt.Errorf("schema execution failed: %w (migration error: %v)", err, migErr)
+			}
+			if _, retryErr := d.Exec(string(schemaBytes)); retryErr != nil {
+				return fmt.Errorf("schema execution failed after migration: %w", retryErr)
+			}
+		}
+	}
+
+	if err := d.migrateExistingTables(); err != nil {
+		return fmt.Errorf("schema migration failed: %w", err)
+	}
+
+	// Ensure demo user exists before seeding demo bookings so the user_id FK is satisfied.
+	demoUser, err := d.EnsureDemoUser()
+	if err != nil {
+		return fmt.Errorf("demo user seed failed: %w", err)
+	}
+
+	// Assign any legacy unowned bookings (from before user_id scoping) to the demo user.
+	if demoUser != nil {
+		_, _ = d.Exec(`UPDATE bookings SET user_id = ? WHERE user_id = ''`, demoUser.ID)
+	}
+
+	// Check if bookings table has rows; if not, seed sample trips for the demo user.
+	var count int
+	err = d.QueryRow("SELECT COUNT(*) FROM bookings").Scan(&count)
+	if err != nil || count == 0 {
+		seedPath := filepath.Join(dbDir, "seed_data.sql")
+		if seedBytes, err := os.ReadFile(seedPath); err == nil {
+			seedSQL := string(seedBytes)
+			if demoUser != nil && demoUser.ID != DemoUserID {
+				seedSQL = strings.ReplaceAll(seedSQL, DemoUserID, demoUser.ID)
+			}
+			if _, err := d.Exec(seedSQL); err != nil {
+				return fmt.Errorf("seed execution failed: %w", err)
+			}
+		}
+	}
+
+	return nil
+}
+
+// ListBookings queries bookings owned by userID with optional type, status, and text search filters.
+func (d *DB) ListBookings(userID, typeFilter, statusFilter, search string) ([]Booking, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, errors.New("userID is required")
+	}
+
+	query := `SELECT id, user_id, type, confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
 		departure_time, arrival_time, seat, cabin_class,
 		passenger_name, price, currency, status, notes,
 		created_at, updated_at
-		FROM bookings WHERE 1=1`
+		FROM bookings WHERE user_id = ?`
 
-	var args []any
+	args := []any{userID}
 
 	if typeFilter != "" && typeFilter != "all" {
 		query += " AND type = ?"
@@ -202,7 +285,7 @@ func (d *DB) ListBookings(typeFilter, statusFilter, search string) ([]Booking, e
 		var b Booking
 		var createdAt, updatedAt sql.NullTime
 		err := rows.Scan(
-			&b.ID, &b.Type, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
+			&b.ID, &b.UserID, &b.Type, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
 			&b.Origin, &b.OriginName, &b.Destination, &b.DestinationName,
 			&b.DepartureTime, &b.ArrivalTime, &b.Seat, &b.CabinClass,
 			&b.PassengerName, &b.Price, &b.Currency, &b.Status, &b.Notes,
@@ -223,19 +306,23 @@ func (d *DB) ListBookings(typeFilter, statusFilter, search string) ([]Booking, e
 	return bookings, nil
 }
 
-// GetBooking retrieves a single booking by ID.
-func (d *DB) GetBooking(id string) (*Booking, error) {
-	query := `SELECT id, type, confirmation_code, carrier, vehicle_number,
+// GetBooking retrieves a single booking by ID scoped to userID.
+func (d *DB) GetBooking(userID, id string) (*Booking, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, errors.New("userID is required")
+	}
+
+	query := `SELECT id, user_id, type, confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
 		departure_time, arrival_time, seat, cabin_class,
 		passenger_name, price, currency, status, notes,
 		created_at, updated_at
-		FROM bookings WHERE id = ? LIMIT 1`
+		FROM bookings WHERE id = ? AND user_id = ? LIMIT 1`
 
 	var b Booking
 	var createdAt, updatedAt sql.NullTime
-	err := d.QueryRow(query, id).Scan(
-		&b.ID, &b.Type, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
+	err := d.QueryRow(query, id, userID).Scan(
+		&b.ID, &b.UserID, &b.Type, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
 		&b.Origin, &b.OriginName, &b.Destination, &b.DestinationName,
 		&b.DepartureTime, &b.ArrivalTime, &b.Seat, &b.CabinClass,
 		&b.PassengerName, &b.Price, &b.Currency, &b.Status, &b.Notes,
@@ -256,11 +343,16 @@ func (d *DB) GetBooking(id string) (*Booking, error) {
 	return &b, nil
 }
 
-// CreateBooking inserts a new reservation into the database.
-func (d *DB) CreateBooking(b Booking) (*Booking, error) {
+// CreateBooking inserts a new reservation owned by userID into the database.
+func (d *DB) CreateBooking(userID string, b Booking) (*Booking, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, errors.New("userID is required")
+	}
+
 	if b.ID == "" {
 		b.ID = fmt.Sprintf("bk-%d", time.Now().UnixNano()%1000000)
 	}
+	b.UserID = userID
 	if b.Currency == "" {
 		b.Currency = "USD"
 	}
@@ -274,15 +366,15 @@ func (d *DB) CreateBooking(b Booking) (*Booking, error) {
 	}
 
 	query := `INSERT INTO bookings (
-		id, type, confirmation_code, carrier, vehicle_number,
+		id, user_id, type, confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
 		departure_time, arrival_time, seat, cabin_class,
 		passenger_name, price, currency, status, notes,
 		created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
 
 	_, err := d.Exec(query,
-		b.ID, b.Type, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
+		b.ID, b.UserID, b.Type, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
 		b.Origin, b.OriginName, b.Destination, b.DestinationName,
 		b.DepartureTime, b.ArrivalTime, b.Seat, b.CabinClass,
 		b.PassengerName, b.Price, b.Currency, b.Status, b.Notes,
@@ -291,11 +383,15 @@ func (d *DB) CreateBooking(b Booking) (*Booking, error) {
 		return nil, err
 	}
 
-	return d.GetBooking(b.ID)
+	return d.GetBooking(userID, b.ID)
 }
 
-// UpdateBooking modifies an existing reservation.
-func (d *DB) UpdateBooking(id string, b Booking) (*Booking, error) {
+// UpdateBooking modifies an existing reservation owned by userID.
+func (d *DB) UpdateBooking(userID, id string, b Booking) (*Booking, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, errors.New("userID is required")
+	}
+
 	if b.Type != "" {
 		b.Type = b.Type.Normalize()
 	}
@@ -305,14 +401,14 @@ func (d *DB) UpdateBooking(id string, b Booking) (*Booking, error) {
 		departure_time = ?, arrival_time = ?, seat = ?, cabin_class = ?,
 		passenger_name = ?, price = ?, currency = ?, status = ?, notes = ?,
 		updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?`
+		WHERE id = ? AND user_id = ?`
 
 	res, err := d.Exec(query,
 		b.Type, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
 		b.Origin, b.OriginName, b.Destination, b.DestinationName,
 		b.DepartureTime, b.ArrivalTime, b.Seat, b.CabinClass,
 		b.PassengerName, b.Price, b.Currency, b.Status, b.Notes,
-		id,
+		id, userID,
 	)
 	if err != nil {
 		return nil, err
@@ -323,12 +419,16 @@ func (d *DB) UpdateBooking(id string, b Booking) (*Booking, error) {
 		return nil, sql.ErrNoRows
 	}
 
-	return d.GetBooking(id)
+	return d.GetBooking(userID, id)
 }
 
-// DeleteBooking deletes a reservation by ID.
-func (d *DB) DeleteBooking(id string) error {
-	res, err := d.Exec("DELETE FROM bookings WHERE id = ?", id)
+// DeleteBooking deletes a reservation by ID owned by userID.
+func (d *DB) DeleteBooking(userID, id string) error {
+	if strings.TrimSpace(userID) == "" {
+		return errors.New("userID is required")
+	}
+
+	res, err := d.Exec("DELETE FROM bookings WHERE id = ? AND user_id = ?", id, userID)
 	if err != nil {
 		return err
 	}
