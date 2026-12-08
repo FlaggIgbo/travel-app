@@ -28,6 +28,52 @@ export interface User {
   createdAt?: string;
 }
 
+export interface LoyaltyTierOption {
+  tier: string;
+  allianceTier: string;
+  rank: number;
+}
+
+export interface LoyaltyProgram {
+  airlineCode: string;
+  airlineName: string;
+  programName: string;
+  alliance: string;
+  tiers: LoyaltyTierOption[];
+}
+
+export interface LoyaltyStatus {
+  id: string;
+  userId: string;
+  airlineCode: string;
+  airlineName: string;
+  programName: string;
+  tier: string;
+  alliance: string;
+  allianceTier: string;
+  memberNumber?: string;
+  createdAt?: string;
+}
+
+export interface FlightBenefits {
+  matchedAirlineCode?: string;
+  matchedProgram?: string;
+  matchedTier?: string;
+  alliance?: string;
+  allianceTier?: string;
+  matchType: 'direct' | 'alliance' | 'override' | 'fare_only';
+  operatingCarrier: string;
+  fareFamily: string;
+  checkedBags: number;
+  checkedBagsNote: string;
+  seatSelection: string;
+  priorityCheckIn: boolean;
+  priorityBoarding?: string;
+  loungeAccess: boolean;
+  loungeNote?: string;
+  highlights: string[];
+}
+
 export interface Booking {
   id: string;
   userId?: string;
@@ -43,6 +89,9 @@ export interface Booking {
   arrivalTime: string;
   seat: string;
   cabinClass: string;
+  bookingClass?: string;
+  loyaltyOverride?: string;
+  benefits?: FlightBenefits;
   passengerName: string;
   price: number;
   currency: string;

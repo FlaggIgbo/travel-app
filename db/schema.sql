@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS bookings (
     arrival_time TEXT NOT NULL,
     seat TEXT,
     cabin_class TEXT, -- 'Economy', 'Premium Economy', 'Business', 'First', 'Standard Coach'
+    booking_class TEXT DEFAULT '', -- Fare/booking code or family (e.g. 'O', 'Y', 'Basic Economy', 'Main Cabin')
+    loyalty_override TEXT DEFAULT '', -- Optional per-booking status override (e.g. 'BA:Bronze' or 'none')
     passenger_name TEXT NOT NULL,
     price REAL NOT NULL,
     currency TEXT DEFAULT 'USD',
@@ -43,3 +45,19 @@ CREATE TABLE IF NOT EXISTS bookings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bookings_user_id ON bookings(user_id);
+
+CREATE TABLE IF NOT EXISTS user_loyalty_statuses (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    airline_code TEXT NOT NULL,
+    airline_name TEXT NOT NULL DEFAULT '',
+    program_name TEXT NOT NULL DEFAULT '',
+    tier TEXT NOT NULL,
+    alliance TEXT NOT NULL DEFAULT '',
+    alliance_tier TEXT NOT NULL DEFAULT '',
+    member_number TEXT DEFAULT '',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(user_id, airline_code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_loyalty_user_id ON user_loyalty_statuses(user_id);

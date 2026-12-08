@@ -78,6 +78,8 @@ type Booking struct {
 	ArrivalTime      string      `json:"arrivalTime"`
 	Seat             string      `json:"seat"`
 	CabinClass       string      `json:"cabinClass"`
+	BookingClass     string      `json:"bookingClass"`
+	LoyaltyOverride  string      `json:"loyaltyOverride"`
 	PassengerName    string      `json:"passengerName"`
 	Price            float64     `json:"price"`
 	Currency         string      `json:"currency"`
@@ -177,6 +179,26 @@ func (d *DB) migrateExistingTables() error {
 		return fmt.Errorf("failed to create idx_bookings_user_id: %w", err)
 	}
 
+	hasBookingClass, err := d.hasColumn("bookings", "booking_class")
+	if err != nil {
+		return err
+	}
+	if !hasBookingClass {
+		if _, err := d.Exec(`ALTER TABLE bookings ADD COLUMN booking_class TEXT DEFAULT ''`); err != nil {
+			return fmt.Errorf("failed to add bookings.booking_class: %w", err)
+		}
+	}
+
+	hasLoyaltyOverride, err := d.hasColumn("bookings", "loyalty_override")
+	if err != nil {
+		return err
+	}
+	if !hasLoyaltyOverride {
+		if _, err := d.Exec(`ALTER TABLE bookings ADD COLUMN loyalty_override TEXT DEFAULT ''`); err != nil {
+			return fmt.Errorf("failed to add bookings.loyalty_override: %w", err)
+		}
+	}
+
 	return nil
 }
 
@@ -237,7 +259,7 @@ func (d *DB) ListBookings(userID, typeFilter, statusFilter, search string) ([]Bo
 
 	query := `SELECT id, user_id, type, confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
-		departure_time, arrival_time, seat, cabin_class,
+		departure_time, arrival_time, seat, cabin_class, COALESCE(booking_class, ''), COALESCE(loyalty_override, ''),
 		passenger_name, price, currency, status, notes,
 		created_at, updated_at
 		FROM bookings WHERE user_id = ?`
@@ -286,7 +308,7 @@ func (d *DB) ListBookings(userID, typeFilter, statusFilter, search string) ([]Bo
 		err := rows.Scan(
 			&b.ID, &b.UserID, &b.Type, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
 			&b.Origin, &b.OriginName, &b.Destination, &b.DestinationName,
-			&b.DepartureTime, &b.ArrivalTime, &b.Seat, &b.CabinClass,
+			&b.DepartureTime, &b.ArrivalTime, &b.Seat, &b.CabinClass, &b.BookingClass, &b.LoyaltyOverride,
 			&b.PassengerName, &b.Price, &b.Currency, &b.Status, &b.Notes,
 			&createdAt, &updatedAt,
 		)
@@ -313,7 +335,7 @@ func (d *DB) GetBooking(userID, id string) (*Booking, error) {
 
 	query := `SELECT id, user_id, type, confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
-		departure_time, arrival_time, seat, cabin_class,
+		departure_time, arrival_time, seat, cabin_class, COALESCE(booking_class, ''), COALESCE(loyalty_override, ''),
 		passenger_name, price, currency, status, notes,
 		created_at, updated_at
 		FROM bookings WHERE id = ? AND user_id = ? LIMIT 1`
@@ -323,7 +345,7 @@ func (d *DB) GetBooking(userID, id string) (*Booking, error) {
 	err := d.QueryRow(query, id, userID).Scan(
 		&b.ID, &b.UserID, &b.Type, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
 		&b.Origin, &b.OriginName, &b.Destination, &b.DestinationName,
-		&b.DepartureTime, &b.ArrivalTime, &b.Seat, &b.CabinClass,
+		&b.DepartureTime, &b.ArrivalTime, &b.Seat, &b.CabinClass, &b.BookingClass, &b.LoyaltyOverride,
 		&b.PassengerName, &b.Price, &b.Currency, &b.Status, &b.Notes,
 		&createdAt, &updatedAt,
 	)
@@ -367,15 +389,15 @@ func (d *DB) CreateBooking(userID string, b Booking) (*Booking, error) {
 	query := `INSERT INTO bookings (
 		id, user_id, type, confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
-		departure_time, arrival_time, seat, cabin_class,
+		departure_time, arrival_time, seat, cabin_class, booking_class, loyalty_override,
 		passenger_name, price, currency, status, notes,
 		created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
 
 	_, err := d.Exec(query,
 		b.ID, b.UserID, b.Type, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
 		b.Origin, b.OriginName, b.Destination, b.DestinationName,
-		b.DepartureTime, b.ArrivalTime, b.Seat, b.CabinClass,
+		b.DepartureTime, b.ArrivalTime, b.Seat, b.CabinClass, b.BookingClass, b.LoyaltyOverride,
 		b.PassengerName, b.Price, b.Currency, b.Status, b.Notes,
 	)
 	if err != nil {
@@ -398,6 +420,7 @@ func (d *DB) UpdateBooking(userID, id string, b Booking) (*Booking, error) {
 		type = ?, confirmation_code = ?, carrier = ?, vehicle_number = ?,
 		origin = ?, origin_name = ?, destination = ?, destination_name = ?,
 		departure_time = ?, arrival_time = ?, seat = ?, cabin_class = ?,
+		booking_class = ?, loyalty_override = ?,
 		passenger_name = ?, price = ?, currency = ?, status = ?, notes = ?,
 		updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND user_id = ?`
@@ -406,6 +429,7 @@ func (d *DB) UpdateBooking(userID, id string, b Booking) (*Booking, error) {
 		b.Type, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
 		b.Origin, b.OriginName, b.Destination, b.DestinationName,
 		b.DepartureTime, b.ArrivalTime, b.Seat, b.CabinClass,
+		b.BookingClass, b.LoyaltyOverride,
 		b.PassengerName, b.Price, b.Currency, b.Status, b.Notes,
 		id, userID,
 	)

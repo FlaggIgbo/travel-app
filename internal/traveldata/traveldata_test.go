@@ -1,8 +1,14 @@
 package traveldata
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	"travel-app/internal/db"
 )
 
 func TestResolveCityAirports(t *testing.T) {
@@ -48,5 +54,148 @@ func TestLookupFlight(t *testing.T) {
 
 	if _, ok := LookupFlight("ZZ999", fixedNow); ok {
 		t.Fatal("expected unknown airline ZZ999 to return false")
+	}
+}
+
+func TestLookupFlightWithDateOrder(t *testing.T) {
+	nyLoc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("failed to load America/New_York: %v", err)
+	}
+	fixedNow := time.Date(2026, 12, 8, 12, 0, 0, 0, nyLoc)
+
+	// Build a mock FlightAware HTML page with:
+	// - 2026-12-07: LAX -> LAS
+	// - 2026-12-09 (tomorrow): LGA -> ORD (11:36 EST -> 13:15 CST)
+	// - 2026-12-10: LGA -> ORD
+	dec07Dep := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC).Unix()
+	dec07Arr := time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC).Unix()
+	dec09Dep := time.Date(2026, 12, 9, 11, 36, 0, 0, nyLoc).Unix()
+	dec09Arr := dec09Dep + 2*3600 + 39*60
+	dec10Dep := time.Date(2026, 12, 10, 12, 0, 0, 0, nyLoc).Unix()
+	dec10Arr := dec10Dep + 2*3600 + 30*60
+
+	mockHTML := fmt.Sprintf(`<html><script>var trackpollBootstrap = {
+		"flights": {
+			"AAL2388:0": {
+				"activityLog": {
+					"flights": [
+						{
+							"origin": {"TZ": ":America/New_York", "iata": "LGA", "friendlyName": "LaGuardia", "friendlyLocation": "New York, NY"},
+							"destination": {"TZ": ":America/Chicago", "iata": "ORD", "friendlyName": "Chicago O'Hare Intl", "friendlyLocation": "Chicago, IL"},
+							"gateDepartureTimes": {"scheduled": %d},
+							"gateArrivalTimes": {"scheduled": %d}
+						},
+						{
+							"origin": {"TZ": ":America/New_York", "iata": "LGA", "friendlyName": "LaGuardia", "friendlyLocation": "New York, NY"},
+							"destination": {"TZ": ":America/Chicago", "iata": "ORD", "friendlyName": "Chicago O'Hare Intl", "friendlyLocation": "Chicago, IL"},
+							"gateDepartureTimes": {"scheduled": %d},
+							"gateArrivalTimes": {"scheduled": %d}
+						},
+						{
+							"origin": {"TZ": ":America/Los_Angeles", "iata": "LAX", "friendlyName": "Los Angeles Intl", "friendlyLocation": "Los Angeles, CA"},
+							"destination": {"TZ": ":America/Los_Angeles", "iata": "LAS", "friendlyName": "Harry Reid Intl", "friendlyLocation": "Las Vegas, NV"},
+							"gateDepartureTimes": {"scheduled": %d},
+							"gateArrivalTimes": {"scheduled": %d}
+						}
+					]
+				}
+			}
+		}
+	};</script></html>`, dec10Dep, dec10Arr, dec09Dep, dec09Arr, dec07Dep, dec07Arr)
+
+	fetcher := func(ctx context.Context, icaoIdent string) (string, error) {
+		if icaoIdent != "AAL2388" {
+			return "", fmt.Errorf("unexpected ident %s", icaoIdent)
+		}
+		return mockHTML, nil
+	}
+
+	// 1. Exact date match (2026-12-10)
+	res1, ok := lookupFlightWithDate(context.Background(), "AA 2388", "2026-12-10", fixedNow, fetcher)
+	if !ok {
+		t.Fatal("expected step 1 exact date lookup to succeed")
+	}
+	if res1.Origin != "LGA" || res1.Destination != "ORD" || res1.Source != "FlightAware" {
+		t.Fatalf("unexpected step 1 result: %+v", res1)
+	}
+	if res1.DepartureTime != "2026-12-10 12:00" {
+		t.Fatalf("expected 2026-12-10 12:00, got %q", res1.DepartureTime)
+	}
+
+	// 2. Date outside FlightAware window (2026-12-14) -> falls back to tomorrow (2026-12-09) schedule shifted to 2026-12-14
+	res2, ok := lookupFlightWithDate(context.Background(), "AA 2388", "2026-12-14", fixedNow, fetcher)
+	if !ok {
+		t.Fatal("expected step 2 tomorrow schedule lookup to succeed")
+	}
+	if res2.Origin != "LGA" || res2.Destination != "ORD" || res2.Source != "FlightAware (tomorrow schedule)" {
+		t.Fatalf("unexpected step 2 result: %+v", res2)
+	}
+	if res2.DepartureTime != "2026-12-14 11:36" {
+		t.Fatalf("expected 2026-12-14 11:36, got %q", res2.DepartureTime)
+	}
+
+	// 3. FlightAware error -> falls back to local stub (still respecting requested date)
+	failingFetcher := func(ctx context.Context, icaoIdent string) (string, error) {
+		return "", errors.New("network error")
+	}
+	res3, ok := lookupFlightWithDate(context.Background(), "AA 2388", "2026-12-14", fixedNow, failingFetcher)
+	if !ok {
+		t.Fatal("expected step 3 local stub fallback to succeed")
+	}
+	if res3.Source != "OpenFlights / OpenTravelData / flightsfrom" {
+		t.Fatalf("expected local stub source, got %q", res3.Source)
+	}
+	if res3.DepartureTime[:10] != "2026-12-14" {
+		t.Fatalf("expected stub fallback to preserve requested date 2026-12-14, got %q", res3.DepartureTime)
+	}
+}
+
+func TestResolveFlightBenefits(t *testing.T) {
+	baBronze := db.LoyaltyStatus{
+		AirlineCode:  "BA",
+		AirlineName:  "British Airways",
+		ProgramName:  "The British Airways Club",
+		Tier:         "Bronze",
+		Alliance:     "oneworld",
+		AllianceTier: "oneworld_ruby",
+	}
+
+	// 1. BA Bronze on AA flight -> oneworld Ruby reciprocity
+	b1 := ResolveFlightBenefits("American Airlines", "AA 2388", "Economy", "O", "", []db.LoyaltyStatus{baBronze})
+	if b1.MatchType != "alliance" || b1.MatchedAirlineCode != "BA" || b1.AllianceTier != "oneworld_ruby" {
+		t.Fatalf("expected alliance match with BA Bronze, got %+v", b1)
+	}
+	if b1.CheckedBags != 1 {
+		t.Fatalf("expected 1 free checked bag, got %d", b1.CheckedBags)
+	}
+	if !strings.Contains(b1.SeatSelection, "24h") {
+		t.Fatalf("expected 24h seat selection note, got %q", b1.SeatSelection)
+	}
+
+	// 2. Per-booking override ("none") disables profile status
+	b2 := ResolveFlightBenefits("American Airlines", "AA 2388", "Economy", "Basic Economy", "none", []db.LoyaltyStatus{baBronze})
+	if b2.MatchType != "fare_only" || b2.CheckedBags != 0 {
+		t.Fatalf("expected fare_only with 0 bags when override=none, got %+v", b2)
+	}
+
+	// 3. Per-booking manual override ("BA:Silver") upgrades to oneworld Sapphire
+	b3 := ResolveFlightBenefits("American Airlines", "AA 2388", "Economy", "", "BA:Silver", nil)
+	if b3.MatchType != "override" || b3.CheckedBags != 2 || !b3.LoungeAccess {
+		t.Fatalf("expected override with 2 bags and lounge access, got %+v", b3)
+	}
+
+	// 4. Star Alliance cross-carrier match (UA Premier Gold on LH)
+	uaGold := db.LoyaltyStatus{
+		AirlineCode:  "UA",
+		AirlineName:  "United Airlines",
+		ProgramName:  "MileagePlus",
+		Tier:         "Premier Gold",
+		Alliance:     "star_alliance",
+		AllianceTier: "star_gold",
+	}
+	b4 := ResolveFlightBenefits("Lufthansa", "LH 400", "Economy", "Y", "", []db.LoyaltyStatus{uaGold})
+	if b4.MatchType != "alliance" || b4.CheckedBags != 2 || !b4.LoungeAccess {
+		t.Fatalf("expected Star Alliance Gold benefits on LH, got %+v", b4)
 	}
 }
