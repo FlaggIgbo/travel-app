@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1a73e8" />
+      <stop offset="100%" stop-color="#1557b0" />
+    </linearGradient>
+  </defs>
+  <!-- Full-bleed background required for maskable adaptive icons -->
+  <rect width="512" height="512" fill="url(#bg)" />
+  <!-- Artwork centered inside the 80% maskable safe zone -->
+  <g transform="translate(256, 256) rotate(45) scale(10.8) translate(-12, -12)">
+    <path
+      d="M21.5 15.5v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v5l-8 5v2l8-2.5V18.5l-2.5 1.75V22l4-1.25L16 22v-1.75L13.5 18.5V13l8 2.5z"
+      fill="#ffffff"
+      fill-opacity="0.96"
+    />
+  </g>
+</svg>

@@ -9,9 +9,11 @@
     "preview": "vite preview --port 5173",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "server": "go run .",
-    "build:full": "npm run build && go build -o travel-app ."
+    "build:full": "npm run build && go build -o travel-app .",
+    "test:e2e": "npx playwright test"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@sveltejs/adapter-static": "^3.0.9",
     "@sveltejs/kit": "^2.42.2",
     "@sveltejs/vite-plugin-svelte": "^6.2.0",

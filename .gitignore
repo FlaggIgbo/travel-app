@@ -7,6 +7,12 @@ triangle_travel
 travel-app
 .svelte-kit/
 
+# Playwright artifacts
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
 # Dependencies
 node_modules/
 

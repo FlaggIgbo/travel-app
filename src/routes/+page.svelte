@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { openAuthModal } from '$lib/auth.svelte';
+  import { authState, openAuthModal } from '$lib/auth.svelte';
 
   // Types
   interface FlightResult {
@@ -183,7 +183,7 @@
           arrivalTime: `${departureDate} ${flight.arrivalTime}`,
           seat: '14B',
           cabinClass: flight.cabinClass,
-          passengerName: 'Alex Rivers',
+          passengerName: authState.user?.name || 'Traveler',
           price: flight.price,
           status: 'confirmed',
           notes: `Booked via Travel App: ${flight.llmRecommendationReason}`
@@ -191,7 +191,7 @@
       });
 
       if (res.status === 401) {
-        openAuthModal('login', 'Sign in to save this flight to your Manage Bookings page.');
+        openAuthModal('Sign in with Google or GitHub to save this flight to your Manage Bookings page.');
         return;
       }
 

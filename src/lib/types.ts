@@ -24,11 +24,13 @@ export interface User {
   id: string;
   email: string;
   name: string;
+  avatarUrl?: string;
   createdAt?: string;
 }
 
 export interface Booking {
   id: string;
+  userId?: string;
   type: BookingType;
   confirmationCode: string;
   carrier: string;

@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
@@ -16,12 +17,22 @@ import (
 
 // Run starts the Travel App backend web server.
 func Run() {
+	loadDotEnv(".env")
+
 	host := flag.String("host", "0.0.0.0", "Server host")
 	port := flag.String("port", "8080", "Server port")
 	flag.Parse()
 
-	if envPort := os.Getenv("PORT"); envPort != "" {
-		*port = envPort
+	portFlagSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "port" {
+			portFlagSet = true
+		}
+	})
+	if !portFlagSet {
+		if envPort := os.Getenv("PORT"); envPort != "" {
+			*port = envPort
+		}
 	}
 
 	// Connect to SQLite database
@@ -31,28 +42,49 @@ func Run() {
 	}
 	defer database.Close()
 
-	// Initialize Memcached session store
-	memcachedAddr := os.Getenv("MEMCACHED_ADDR")
-	if memcachedAddr == "" {
-		memcachedAddr = "127.0.0.1:11211"
+	// Initialize session store (Memcached by default; SESSION_STORE=memory for offline dev/screenshots)
+	var sessionStore session.Store
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SESSION_STORE")), "memory") {
+		sessionStore = session.NewMemoryStore()
+	} else {
+		memcachedAddr := os.Getenv("MEMCACHED_ADDR")
+		if memcachedAddr == "" {
+			memcachedAddr = "127.0.0.1:11211"
+		}
+		sessionStore = session.NewMemcachedStore(memcachedAddr)
 	}
-	sessionStore := session.NewMemcachedStore(memcachedAddr)
+
+	// Load Google & GitHub OAuth configuration (+ optional ENABLE_DEMO_LOGIN bypass)
+	oauthConfig := api.OAuthConfigFromEnv()
 
 	// Initialize Gin router
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.Default()
 
 	// Setup API endpoints
-	apiHandler := &api.API{DB: database, Sessions: sessionStore}
+	apiHandler := &api.API{
+		DB:       database,
+		Sessions: sessionStore,
+		OAuth:    oauthConfig,
+	}
 
-	// Public endpoints (Flight Search & Auth)
+	// Public endpoints (Flight Search & OAuth Auth)
 	router.POST("/api/llm/flights/search", apiHandler.LLMFlightSearch)
-	router.POST("/api/auth/register", apiHandler.Register)
-	router.POST("/api/auth/login", apiHandler.Login)
+	router.GET("/api/auth/google", apiHandler.OAuthStartProvider("google"))
+	router.GET("/api/auth/google/callback", apiHandler.OAuthCallbackProvider("google"))
+	router.GET("/api/auth/github", apiHandler.OAuthStartProvider("github"))
+	router.GET("/api/auth/github/callback", apiHandler.OAuthCallbackProvider("github"))
+	if oauthConfig.Mock != nil {
+		router.GET("/api/auth/mock/google/authorize", apiHandler.MockOAuthAuthorize("google"))
+		router.POST("/api/auth/mock/google/approve", apiHandler.MockOAuthApprove("google"))
+		router.GET("/api/auth/mock/github/authorize", apiHandler.MockOAuthAuthorize("github"))
+		router.POST("/api/auth/mock/github/approve", apiHandler.MockOAuthApprove("github"))
+	}
+	router.POST("/api/auth/demo", apiHandler.DemoLogin)
 	router.POST("/api/auth/logout", apiHandler.Logout)
 	router.GET("/api/auth/me", apiHandler.Me)
 
-	// Protected Bookings API (only Manage Bookings requires authentication)
+	// Protected Bookings API (scoped to the authenticated user)
 	bookingsGroup := router.Group("/api/bookings", apiHandler.RequireAuth())
 	bookingsGroup.GET("", apiHandler.ListBookings)
 	bookingsGroup.GET("/:id", apiHandler.GetBooking)

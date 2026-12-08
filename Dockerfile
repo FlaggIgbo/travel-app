@@ -12,10 +12,11 @@ WORKDIR /app
 COPY go.mod go.sum* ./
 RUN go mod download
 COPY . .
-RUN go build -o travel-app .
+RUN CGO_ENABLED=0 go build -o travel-app .
 
 # Final image
 FROM alpine:3.20
+RUN apk add --no-cache ca-certificates
 WORKDIR /app
 COPY --from=app-builder /app/build ./build
 COPY --from=server-builder /app/travel-app .

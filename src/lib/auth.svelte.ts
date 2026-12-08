@@ -1,20 +1,46 @@
 import type { User } from '$lib/types';
 
+export type OAuthProvider = 'google' | 'github';
+
+const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  access_denied: 'Sign-in was cancelled. Choose Google or GitHub to try again.',
+  invalid_state: 'Your sign-in session expired or could not be verified. Please try again.',
+  email_unverified:
+    'Your provider email is not verified. Please verify your email with that provider before signing in.',
+  missing_email: 'No email address was returned by the provider. Please ensure an email is available.',
+  provider_not_configured:
+    'This OAuth provider is not configured on the server yet. Set its client ID and secret in your environment.',
+  session_failed: 'Sign-in succeeded, but starting your session failed. Please try again.',
+  oauth_credentials_error:
+    'OAuth credentials error: the provider rejected the login request (4xx). Please verify your credentials and try again.',
+  oauth_failed: 'Authentication failed. Please try again.',
+};
+
 // Shared reactive auth state across pages.
 export const authState = $state<{
   user: User | null;
   loading: boolean;
   initialized: boolean;
   showAuthModal: boolean;
-  authModalMode: 'login' | 'register';
   authPromptMessage: string | null;
+  authError: string | null;
+  providers: {
+    google: boolean;
+    github: boolean;
+  };
+  demoLoginEnabled: boolean;
 }>({
   user: null,
   loading: true,
   initialized: false,
   showAuthModal: false,
-  authModalMode: 'login',
   authPromptMessage: null,
+  authError: null,
+  providers: {
+    google: false,
+    github: false,
+  },
+  demoLoginEnabled: false,
 });
 
 // Holds an in-flight /api/auth/me request so concurrent calls share it.
@@ -35,6 +61,13 @@ export async function initAuth(force = false): Promise<void> {
       if (res.ok) {
         const data = await res.json();
         authState.user = data.authenticated ? data.user : null;
+        if (data.providers) {
+          authState.providers = {
+            google: Boolean(data.providers.google),
+            github: Boolean(data.providers.github),
+          };
+        }
+        authState.demoLoginEnabled = Boolean(data.demoLoginEnabled);
       } else {
         authState.user = null;
       }
@@ -50,50 +83,53 @@ export async function initAuth(force = false): Promise<void> {
   return initPromise;
 }
 
-export function openAuthModal(
-  mode: 'login' | 'register' = 'login',
-  promptMessage: string | null = null,
-) {
-  authState.authModalMode = mode;
+export function consumeAuthErrorFromURL(): void {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  const errCode = url.searchParams.get('auth_error');
+  if (!errCode) return;
+
+  authState.authError =
+    AUTH_ERROR_MESSAGES[errCode] || 'Authentication failed. Please try again.';
+  authState.showAuthModal = true;
+
+  url.searchParams.delete('auth_error');
+  const cleaned = url.pathname + (url.searchParams.toString() ? `?${url.searchParams.toString()}` : '') + url.hash;
+  window.history.replaceState({}, '', cleaned);
+}
+
+export function openAuthModal(promptMessage: string | null = null) {
   authState.authPromptMessage = promptMessage;
+  authState.authError = null;
   authState.showAuthModal = true;
 }
 
 export function closeAuthModal() {
   authState.showAuthModal = false;
   authState.authPromptMessage = null;
+  authState.authError = null;
 }
 
-export async function login(email: string): Promise<User> {
-  const res = await fetch('/api/auth/login', {
+export function startOAuthLogin(provider: OAuthProvider, nextPath?: string): void {
+  if (typeof window === 'undefined') return;
+  const targetNext = nextPath || window.location.pathname || '/bookings';
+  const safeNext = targetNext.startsWith('/') && !targetNext.startsWith('//') ? targetNext : '/bookings';
+  window.location.href = `/api/auth/${provider}?next=${encodeURIComponent(safeNext)}`;
+}
+
+// Dev-only bypass gated behind ENABLE_DEMO_LOGIN=true on the backend.
+export async function demoLogin(): Promise<User> {
+  authState.authError = null;
+  const res = await fetch('/api/auth/demo', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin',
-    body: JSON.stringify({ email }),
   });
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || 'Failed to sign in');
-  }
-
-  authState.user = data.user;
-  authState.initialized = true;
-  closeAuthModal();
-  return data.user;
-}
-
-export async function register(name: string, email: string): Promise<User> {
-  const res = await fetch('/api/auth/register', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'same-origin',
-    body: JSON.stringify({ name, email }),
-  });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || 'Failed to create account');
+    const message = data.error || 'Demo sign-in is not available';
+    authState.authError = message;
+    throw new Error(message);
   }
 
   authState.user = data.user;

@@ -5,22 +5,21 @@
   import {
     authState,
     initAuth,
+    consumeAuthErrorFromURL,
     openAuthModal,
     closeAuthModal,
-    login,
-    register,
+    startOAuthLogin,
+    demoLogin,
     logout,
   } from '$lib/auth.svelte';
 
   let { children } = $props();
 
-  let authName = $state('');
-  let authEmail = $state('');
-  let authError = $state<string | null>(null);
-  let authSubmitting = $state(false);
+  let demoSubmitting = $state(false);
 
   onMount(() => {
     initAuth();
+    consumeAuthErrorFromURL();
   });
 
   // ----------------------------------------------------------------------
@@ -47,30 +46,17 @@
   }
 
   function handleUserAuth() {
-    authError = null;
-    openAuthModal('login');
+    openAuthModal();
   }
 
-  function fillDemoCredentials() {
-    authState.authModalMode = 'login';
-    authEmail = 'alex@travelapp.demo';
-    authError = null;
-  }
-
-  async function handleAuthSubmit(e: Event) {
-    e.preventDefault();
-    authError = null;
-    authSubmitting = true;
+  async function handleDemoLogin() {
+    demoSubmitting = true;
     try {
-      if (authState.authModalMode === 'login') {
-        await login(authEmail);
-      } else {
-        await register(authName, authEmail);
-      }
-    } catch (err) {
-      authError = err instanceof Error ? err.message : 'Authentication failed';
+      await demoLogin();
+    } catch {
+      // authState.authError is populated by demoLogin()
     } finally {
-      authSubmitting = false;
+      demoSubmitting = false;
     }
   }
 
@@ -95,7 +81,13 @@
     <div class="nav-container">
       <div class="brand-group">
         <a href="/" class="brand-logo">
-          <span class="brand-mark">✈</span>
+          <img
+            src="/icons/icon.svg"
+            alt=""
+            class="brand-mark-img"
+            width="34"
+            height="34"
+          />
           <span class="brand-name">Travel App</span>
         </a>
 
@@ -145,7 +137,16 @@
 
         {#if authState.user}
           <div class="user-pill" title={authState.user.email}>
-            <span class="user-avatar">{authState.user.name.charAt(0).toUpperCase()}</span>
+            {#if authState.user.avatarUrl}
+              <img
+                src={authState.user.avatarUrl}
+                alt={authState.user.name}
+                class="user-avatar-img"
+                referrerpolicy="no-referrer"
+              />
+            {:else}
+              <span class="user-avatar">{authState.user.name.charAt(0).toUpperCase()}</span>
+            {/if}
             <span class="user-name">{authState.user.name}</span>
           </div>
           <button class="signin-btn" onclick={handleLogout}>
@@ -174,6 +175,7 @@
         <a href="/">Flight Finder</a>
         <a href="/bookings">Bookings Hub (Flights, Trains, Buses, Hotels, Homestays)</a>
         <a href="/route-finder">Route Finder</a>
+        <a href="/privacy">Privacy Policy</a>
         <a href="https://github.com/FlaggIgbo/travel-app" target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>
     </div>
@@ -194,88 +196,57 @@
       }}
     >
       <div class="auth-modal-header">
-        <h2 id="auth-modal-title">
-          {authState.authModalMode === 'login' ? 'Sign In to Manage Bookings' : 'Create Account'}
-        </h2>
+        <h2 id="auth-modal-title">Sign In to Travel App</h2>
         <button class="auth-close" onclick={closeAuthModal} aria-label="Close sign in dialog">
           ✕
         </button>
       </div>
 
-      {#if authState.authPromptMessage}
-        <p class="auth-prompt">{authState.authPromptMessage}</p>
+      <p class="auth-subtitle">
+        {authState.authPromptMessage || 'Continue with Google or GitHub to access and manage your personal bookings. No passwords required.'}
+      </p>
+
+      {#if authState.authError}
+        <div class="auth-error" role="alert">{authState.authError}</div>
       {/if}
 
-      <div class="auth-tabs">
+      <div class="oauth-buttons">
         <button
           type="button"
-          class="auth-tab"
-          class:active={authState.authModalMode === 'login'}
-          onclick={() => {
-            authState.authModalMode = 'login';
-            authError = null;
-          }}
+          class="oauth-btn oauth-google"
+          onclick={() => startOAuthLogin('google', $page.url.pathname === '/' ? '/bookings' : $page.url.pathname)}
         >
-          Sign In
+          <svg class="oauth-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.01h3.88c2.27-2.09 3.54-5.17 3.54-8.88z"/>
+            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.94-2.91l-3.88-3.01c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.29v3.11A12 12 0 0 0 12 24z"/>
+            <path fill="#FBBC05" d="M5.28 14.28a7.2 7.2 0 0 1 0-4.56V6.61H1.29a12 12 0 0 0 0 10.78l3.99-3.11z"/>
+            <path fill="#EA4335" d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.61l3.99 3.11c.95-2.84 3.6-4.95 6.72-4.95z"/>
+          </svg>
+          <span>Continue with Google</span>
         </button>
+
         <button
           type="button"
-          class="auth-tab"
-          class:active={authState.authModalMode === 'register'}
-          onclick={() => {
-            authState.authModalMode = 'register';
-            authError = null;
-          }}
+          class="oauth-btn oauth-github"
+          onclick={() => startOAuthLogin('github', $page.url.pathname === '/' ? '/bookings' : $page.url.pathname)}
         >
-          Create Account
+          <svg class="oauth-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="currentColor" d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55 0-.27-.01-1.16-.02-2.11-3.2.69-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.67.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+          </svg>
+          <span>Continue with GitHub</span>
         </button>
       </div>
 
-      <form class="auth-form" onsubmit={handleAuthSubmit}>
-        {#if authState.authModalMode === 'register'}
-          <label class="auth-field">
-            <span>Full Name</span>
-            <input
-              type="text"
-              bind:value={authName}
-              placeholder="Alex Rivers"
-              required
-              autocomplete="name"
-            />
-          </label>
-        {/if}
-
-        <label class="auth-field">
-          <span>Email</span>
-          <input
-            type="email"
-            bind:value={authEmail}
-            placeholder="alex@travelapp.demo"
-            required
-            autocomplete="email"
-          />
-        </label>
-
-        {#if authError}
-          <div class="auth-error" role="alert">{authError}</div>
-        {/if}
-
-        <button type="submit" class="auth-submit" disabled={authSubmitting}>
-          {#if authSubmitting}
-            Please wait...
-          {:else if authState.authModalMode === 'login'}
-            Sign In
-          {:else}
-            Create Account
-          {/if}
-        </button>
-      </form>
-
-      {#if authState.authModalMode === 'login'}
+      {#if authState.demoLoginEnabled}
         <div class="auth-demo-box">
-          <span>Demo user: <code>alex@travelapp.demo</code></span>
-          <button type="button" class="demo-fill-btn" onclick={fillDemoCredentials}>
-            Fill Demo
+          <span>Dev mode enabled (<code>ENABLE_DEMO_LOGIN</code>)</span>
+          <button
+            type="button"
+            class="demo-login-btn"
+            disabled={demoSubmitting}
+            onclick={handleDemoLogin}
+          >
+            {demoSubmitting ? 'Signing in...' : 'Continue as Demo User'}
           </button>
         </div>
       {/if}
@@ -322,16 +293,12 @@
     text-decoration: none;
   }
 
-  .brand-mark {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+  .brand-mark-img {
+    display: block;
     width: 34px;
     height: 34px;
-    background-color: var(--brand-primary-soft);
-    color: var(--brand-primary);
-    font-size: 1.05rem;
-    border-radius: 10px;
+    border-radius: 9px;
+    flex-shrink: 0;
   }
 
   .brand-name {
@@ -449,6 +416,13 @@
     font-weight: 700;
   }
 
+  .user-avatar-img {
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: 999px;
+    object-fit: cover;
+  }
+
   .auth-backdrop {
     position: fixed;
     inset: 0;
@@ -475,7 +449,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 1rem;
+    margin-bottom: 0.6rem;
   }
 
   .auth-modal-header h2 {
@@ -492,110 +466,100 @@
     padding: 0.25rem 0.4rem;
   }
 
-  .auth-prompt {
-    background: rgba(37, 99, 235, 0.08);
-    border: 1px solid rgba(37, 99, 235, 0.22);
-    color: var(--text);
-    padding: 0.65rem 0.85rem;
-    border-radius: var(--radius-sm);
-    font-size: 0.88rem;
-    margin: 0 0 1rem;
-  }
-
-  .auth-tabs {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0.5rem;
-    margin-bottom: 1rem;
-  }
-
-  .auth-tab {
-    padding: 0.5rem;
-    border: 1px solid var(--border);
-    background: var(--surface-alt);
+  .auth-subtitle {
     color: var(--text-muted);
-    border-radius: var(--radius-sm);
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .auth-tab.active {
-    background: var(--brand-primary);
-    border-color: var(--brand-primary);
-    color: #fff;
-  }
-
-  .auth-form {
-    display: flex;
-    flex-direction: column;
-    gap: 0.85rem;
-  }
-
-  .auth-field {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-    font-size: 0.85rem;
-    font-weight: 600;
-  }
-
-  .auth-field input {
-    padding: 0.55rem 0.75rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--surface);
-    color: var(--text);
-    font-size: 0.95rem;
+    font-size: 0.9rem;
+    line-height: 1.45;
+    margin: 0 0 1.25rem;
   }
 
   .auth-error {
     color: #b91c1c;
     background: #fef2f2;
     border: 1px solid #fecaca;
-    padding: 0.55rem 0.75rem;
+    padding: 0.6rem 0.8rem;
     border-radius: var(--radius-sm);
     font-size: 0.85rem;
+    margin-bottom: 1rem;
   }
 
-  .auth-submit {
-    margin-top: 0.25rem;
-    padding: 0.65rem 1rem;
-    border: none;
+  .oauth-buttons {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .oauth-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.65rem;
+    width: 100%;
+    padding: 0.72rem 1rem;
     border-radius: var(--radius-sm);
-    background: var(--brand-primary);
-    color: #fff;
     font-weight: 600;
     font-size: 0.95rem;
     cursor: pointer;
+    transition: all 0.15s ease;
   }
 
-  .auth-submit:disabled {
-    opacity: 0.65;
-    cursor: not-allowed;
+  .oauth-icon {
+    width: 1.15rem;
+    height: 1.15rem;
+    flex-shrink: 0;
+  }
+
+  .oauth-google {
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+  }
+
+  .oauth-google:hover {
+    background: var(--surface-alt);
+    border-color: var(--brand-primary);
+  }
+
+  .oauth-github {
+    background: #24292f;
+    color: #ffffff;
+    border: 1px solid #24292f;
+  }
+
+  .oauth-github:hover {
+    background: #1b1f23;
   }
 
   .auth-demo-box {
-    margin-top: 1rem;
-    padding-top: 0.85rem;
+    margin-top: 1.15rem;
+    padding-top: 0.9rem;
     border-top: 1px solid var(--border);
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    flex-direction: column;
     gap: 0.5rem;
     font-size: 0.8rem;
     color: var(--text-muted);
   }
 
-  .demo-fill-btn {
-    padding: 0.3rem 0.6rem;
-    border: 1px solid var(--border);
+  .demo-login-btn {
+    padding: 0.5rem 0.85rem;
+    border: 1px dashed var(--border);
     border-radius: var(--radius-sm);
     background: var(--surface-alt);
     color: var(--text);
-    font-size: 0.78rem;
+    font-size: 0.84rem;
     font-weight: 600;
     cursor: pointer;
-    white-space: nowrap;
+  }
+
+  .demo-login-btn:hover {
+    border-color: var(--brand-primary);
+    color: var(--brand-primary);
+  }
+
+  .demo-login-btn:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
   }
 
   .page-content {
