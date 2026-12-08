@@ -38,6 +38,7 @@
   // Form State
   let formType = $state<BookingType>('flight');
   let formTripType = $state<TripType>('oneway');
+  let formLookupDate = $state('');
   let formConfirmation = $state('');
   let formCarrier = $state('');
   let formVehicleNumber = $state('');
@@ -66,6 +67,7 @@
     seat: string;
     cabinClass: string;
     bookingClass: string;
+    lookupDate?: string;
     lookupLoading?: boolean;
     lookupStatus?: string | null;
     lookupError?: string | null;
@@ -112,7 +114,7 @@
     leg.lookupError = null;
     try {
       const params = new URLSearchParams({ code });
-      const lookupDate = leg.departureTime.trim().slice(0, 10);
+      const lookupDate = (leg.lookupDate || leg.departureTime).trim().slice(0, 10);
       if (/^\d{4}-\d{2}-\d{2}$/.test(lookupDate)) {
         params.set('date', lookupDate);
       }
@@ -131,6 +133,7 @@
       leg.destinationName = data.destinationName || leg.destinationName;
       leg.departureTime = toDateTimeLocal(data.departureTime || '') || leg.departureTime;
       leg.arrivalTime = toDateTimeLocal(data.arrivalTime || '') || leg.arrivalTime;
+      if (data.departureTime) leg.lookupDate = data.departureTime.slice(0, 10);
       leg.lookupStatus = `${data.origin} → ${data.destination} · ${data.departureTime}`;
     } catch {
       leg.lookupError = 'Unable to look up flight.';
@@ -176,7 +179,7 @@
     flightLookupError = null;
     try {
       const params = new URLSearchParams({ code });
-      const lookupDate = formDepartureTime.trim().slice(0, 10);
+      const lookupDate = (formLookupDate || formDepartureTime).trim().slice(0, 10);
       if (/^\d{4}-\d{2}-\d{2}$/.test(lookupDate)) {
         params.set('date', lookupDate);
       }
@@ -197,6 +200,7 @@
       formDestinationName = data.destinationName || formDestinationName;
       formDepartureTime = toDateTimeLocal(data.departureTime || '') || formDepartureTime;
       formArrivalTime = toDateTimeLocal(data.arrivalTime || '') || formArrivalTime;
+      if (data.departureTime) formLookupDate = data.departureTime.slice(0, 10);
       const sourceNote = data.source ? ` · ${data.source}` : '';
       flightLookupStatus = `${data.origin} (${data.originCity}) → ${data.destination} (${data.destinationCity}) · ${data.departureTime} – ${data.arrivalTime}${sourceNote}`;
     } catch {
@@ -476,6 +480,7 @@
     editingId = null;
     formType = 'flight';
     formTripType = 'oneway';
+    formLookupDate = '';
     extraLegs = [];
     formConfirmation = '';
     formCarrier = '';
@@ -514,6 +519,7 @@
     formDestinationName = booking.destinationName;
     formDepartureTime = toDateTimeLocal(booking.departureTime);
     formArrivalTime = toDateTimeLocal(booking.arrivalTime);
+    formLookupDate = booking.departureTime ? booking.departureTime.slice(0, 10) : '';
     formSeat = booking.seat;
     formCabinClass = booking.cabinClass;
     formBookingClass = booking.bookingClass || '';
@@ -1105,7 +1111,7 @@
             <div class="flight-lookup-box">
               <div class="flight-lookup-header">
                 <span class="label-text">Airline / Flight Code</span>
-                <span class="lookup-hint">Enter e.g. <code>AA 2388</code> or <code>DL 112</code> (set Departure Date first to match a specific date)</span>
+                <span class="lookup-hint">Enter e.g. <code>AA 2388</code> or <code>DL 112</code> + optional date to auto-fill route &amp; times</span>
               </div>
               <div class="flight-lookup-row">
                 <input
@@ -1115,6 +1121,13 @@
                   class="modal-input"
                   onblur={() => { if (formVehicleNumber.trim() && !formOrigin.trim()) lookupFlightByCode(); }}
                   onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); lookupFlightByCode(); } }}
+                />
+                <input
+                  type="date"
+                  bind:value={formLookupDate}
+                  class="modal-input lookup-date-input"
+                  aria-label="Flight lookup date"
+                  title="Optional flight date"
                 />
                 <button
                   type="button"
@@ -1273,6 +1286,13 @@
                         bind:value={leg.vehicleNumber}
                         placeholder="Flight # (e.g. AA 2389)"
                         class="modal-input"
+                      />
+                      <input
+                        type="date"
+                        bind:value={leg.lookupDate}
+                        class="modal-input lookup-date-input"
+                        aria-label="Leg lookup date"
+                        title="Optional flight date"
                       />
                       <button
                         type="button"
@@ -2669,5 +2689,10 @@
   .leg-times {
     color: var(--text-muted);
     font-size: 0.78rem;
+  }
+
+  .lookup-date-input {
+    max-width: 155px;
+    flex: 0 0 auto;
   }
 </style>

@@ -265,7 +265,7 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await page.locator('header.bookings-header .action-btn-primary', { hasText: '+ Add Reservation' }).click();
     await expect(page.locator('.modal-card')).toBeVisible();
 
-    await page.locator('.flight-lookup-row input').fill('DL 112');
+    await page.locator('.flight-lookup-row input[type="text"]').first().fill('DL 112');
     await page.locator('.flight-lookup-row .lookup-btn').click();
 
     await expect(page.locator('.lookup-status')).toContainText('→');
@@ -298,7 +298,8 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
 
     // Open Add Reservation, enter AA 2388 + booking class O, verify live oneworld Ruby benefits
     await page.locator('header.bookings-header .action-btn-primary', { hasText: '+ Add Reservation' }).click();
-    await page.locator('.flight-lookup-row input').fill('AA 2388');
+    await page.locator('.flight-lookup-row input[type="text"]').first().fill('AA 2388');
+    await page.locator('.flight-lookup-row input[type="date"]').first().fill('2026-12-14');
     await page.locator('.modal-form input[placeholder*="Delta"]').fill('American Airlines');
     await page.locator('.modal-form input[placeholder*="Main Cabin"]').fill('O');
 
