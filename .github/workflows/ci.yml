@@ -85,3 +85,54 @@ jobs:
             playwright-report/
           retention-days: 7
           if-no-files-found: ignore
+
+  remote-e2e:
+    name: Remote PR Preview E2E
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Wait for Render PR Preview
+        env:
+          PREVIEW_URL: https://travel-app-k34h-pr-${{ github.event.pull_request.number }}.onrender.com
+        run: |
+          for i in $(seq 1 36); do
+            if curl -fsS "${PREVIEW_URL}/api/auth/me" >/dev/null 2>&1 || [ "$(curl -s -o /dev/null -w '%{http_code}' "${PREVIEW_URL}/")" = "200" ]; then
+              echo "Render PR Preview is ready at ${PREVIEW_URL}"
+              exit 0
+            fi
+            echo "Waiting for Render PR Preview build/boot ($i/36)..."
+            sleep 10
+          done
+          echo "Render PR Preview did not become ready in time (ensure PR Previews are enabled on travel-app in Render)"
+          exit 1
+
+      - name: Run Playwright E2E against Render PR Preview
+        env:
+          CI: 'true'
+          PLAYWRIGHT_BASE_URL: https://travel-app-k34h-pr-${{ github.event.pull_request.number }}.onrender.com
+        run: npm run test:e2e
+
+      - name: Upload failed remote Playwright test artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: remote-playwright-test-failures
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore
