@@ -719,6 +719,10 @@
   });
 </script>
 
+<svelte:head>
+  <title>Manage Bookings — Travel App</title>
+</svelte:head>
+
 {#if !authState.initialized || authState.loading}
   <div class="auth-gate-wrapper">
     <div class="auth-gate-card">
@@ -1652,7 +1656,7 @@
   }
 
   .action-btn-primary {
-    background-color: var(--brand-primary);
+    background-color: var(--brand-cta);
     color: #ffffff;
     border: none;
     padding: 0.65rem 1.25rem;
@@ -1660,11 +1664,13 @@
     font-weight: 700;
     font-size: 0.9rem;
     cursor: pointer;
-    transition: background-color 0.15s ease;
+    box-shadow: var(--shadow-sm);
+    transition: background-color 0.15s ease, box-shadow 0.15s ease;
   }
 
   .action-btn-primary:hover {
-    background-color: var(--brand-primary-hover);
+    background-color: var(--brand-cta-hover);
+    box-shadow: var(--shadow-md);
   }
 
   .action-btn-secondary {
@@ -1853,9 +1859,9 @@
   }
 
   .toast-bar {
-    background-color: var(--success-soft);
-    border: 1px solid var(--success);
-    color: #6ee7b7;
+    background-color: var(--color-price-drop-bg);
+    border: 1px solid var(--color-price-drop);
+    color: var(--color-price-drop);
     padding: 0.75rem 1.25rem;
     border-radius: var(--radius-md);
     display: flex;
@@ -1886,12 +1892,13 @@
     display: flex;
     flex-direction: column;
     gap: 1rem;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
-    transition: border-color 0.15s ease;
+    box-shadow: var(--shadow-sm);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
 
   .booking-card:hover {
     border-color: var(--border-focus);
+    box-shadow: var(--shadow-md);
   }
 
   .cancelled-card {
@@ -1944,15 +1951,15 @@
   }
 
   .status-confirmed {
-    background-color: var(--success-soft);
-    color: #34d399;
-    border: 1px solid var(--success);
+    background-color: var(--color-price-drop-bg);
+    color: var(--color-price-drop);
+    border: 1px solid transparent;
   }
 
   .status-upcoming {
-    background-color: rgba(59, 130, 246, 0.15);
-    color: #60a5fa;
-    border: 1px solid #3b82f6;
+    background-color: var(--color-nonstop-bg);
+    color: var(--color-nonstop);
+    border: 1px solid transparent;
   }
 
   .status-completed {
@@ -1962,9 +1969,9 @@
   }
 
   .status-cancelled {
-    background-color: var(--danger-soft);
-    color: #f87171;
-    border: 1px solid var(--danger);
+    background-color: var(--color-price-rise-bg);
+    color: var(--color-price-rise);
+    border: 1px solid transparent;
   }
 
   .pnr-badge {
@@ -1973,6 +1980,7 @@
     color: var(--text-muted);
     font-size: 0.75rem;
     font-family: monospace;
+    font-variant-numeric: tabular-nums;
     padding: 2px 6px;
     border-radius: 4px;
     cursor: pointer;
@@ -2024,6 +2032,7 @@
     font-size: 0.75rem;
     color: var(--brand-primary);
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
     margin-top: 0.2rem;
   }
 
@@ -2071,12 +2080,13 @@
   }
 
   .price-val {
-    color: var(--brand-primary);
+    color: var(--text);
     font-weight: 800;
+    font-variant-numeric: tabular-nums;
   }
 
   .notes-snippet {
-    background-color: rgba(255, 255, 255, 0.03);
+    background-color: var(--surface-alt);
     border-radius: 4px;
     padding: 0.4rem 0.65rem;
     font-size: 0.8rem;
@@ -2135,7 +2145,7 @@
   .btn-danger {
     background: transparent;
     border: 1px solid var(--danger-soft);
-    color: #f87171;
+    color: var(--danger);
     padding: 0.3rem 0.6rem;
     border-radius: 4px;
     font-size: 0.75rem;
@@ -2437,7 +2447,7 @@
 
   .lookup-status {
     font-size: 0.8rem;
-    color: #16a34a;
+    color: var(--color-price-drop);
     font-weight: 500;
   }
 
@@ -2691,6 +2701,7 @@
   .leg-times {
     color: var(--text-muted);
     font-size: 0.78rem;
+    font-variant-numeric: tabular-nums;
   }
 
   .lookup-date-input {

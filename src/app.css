@@ -1,25 +1,52 @@
 :root {
-  --brand-primary: #1a73e8;
-  --brand-primary-hover: #1557b0;
-  --brand-primary-soft: #e8f0fe;
-  --bg: #f6f8fc;
-  --surface: #ffffff;
-  --surface-alt: #f0f4f9;
-  --border: #dfe3eb;
-  --border-focus: #1a73e8;
-  --text: #1f2937;
-  --text-muted: #5f6368;
-  --success: #137333;
-  --success-soft: #e6f4ea;
-  --warning: #b06000;
-  --warning-soft: #fef7e0;
-  --danger: #c5221f;
-  --danger-soft: #fce8e6;
-  --info: #1a73e8;
+  /* Neutral Surface Palette (Light Mode) */
+  --bg: #F8FAFC;
+  --surface: #FFFFFF;
+  --surface-alt: #F1F5F9;
+  --surface-elevated: #FFFFFF;
+  --border: #E2E8F0;
+  --border-strong: #CBD5E1;
+  --border-focus: #2563EB;
+
+  /* Ink & Typography */
+  --text: #0F172A;
+  --text-muted: #475569;
+  --text-subtle: #64748B;
+
+  /* Brand & High-Energy CTA Accents (Google Flights + KAYAK inspired) */
+  --brand-primary: #2563EB;
+  --brand-primary-hover: #1D4ED8;
+  --brand-primary-soft: #EFF6FF;
+  --brand-cta: #E04F00;
+  --brand-cta-hover: #C2410C;
+  --brand-cta-soft: #FFF7ED;
+
+  /* Core Status Tokens */
+  --success: #15803D;
+  --success-soft: #DCFCE7;
+  --warning: #B45309;
+  --warning-soft: #FEF3C7;
+  --danger: #B91C1C;
+  --danger-soft: #FEE2E2;
+  --info: #2563EB;
+  --info-soft: #DBEAFE;
+
+  /* Semantic Deal & Travel Aggregator Tokens */
+  --color-deal-best: #0F766E;
+  --color-deal-best-bg: #CCFBF1;
+  --color-price-drop: #15803D;
+  --color-price-drop-bg: #DCFCE7;
+  --color-price-rise: #B91C1C;
+  --color-price-rise-bg: #FEE2E2;
+  --color-nonstop: #1D4ED8;
+  --color-nonstop-bg: #DBEAFE;
+
+  /* Typography & Radii */
   --font-sans: 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
   --font-display: 'Plus Jakarta Sans', 'Roboto', -apple-system, BlinkMacSystemFont, sans-serif;
-  --shadow-sm: 0 1px 2px rgba(60, 64, 67, 0.08), 0 1px 3px 1px rgba(60, 64, 67, 0.04);
-  --shadow-md: 0 2px 6px rgba(60, 64, 67, 0.1), 0 4px 12px rgba(60, 64, 67, 0.06);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 12px 28px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
@@ -27,25 +54,51 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --brand-primary: #4c8bf5;
-    --brand-primary-hover: #6ea1f7;
-    --brand-primary-soft: rgba(76, 139, 245, 0.16);
-    --bg: #111318;
-    --surface: #1b1f27;
-    --surface-alt: #242933;
-    --border: #333a47;
-    --border-focus: #4c8bf5;
-    --text: #e8eaed;
-    --text-muted: #9aa0a6;
-    --success: #81c995;
-    --success-soft: rgba(129, 201, 149, 0.15);
-    --warning: #fdd663;
-    --warning-soft: rgba(253, 214, 99, 0.15);
-    --danger: #f28b82;
-    --danger-soft: rgba(242, 139, 130, 0.15);
-    --info: #4c8bf5;
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 3px 1px rgba(0, 0, 0, 0.25);
-    --shadow-md: 0 2px 6px rgba(0, 0, 0, 0.45), 0 4px 12px rgba(0, 0, 0, 0.3);
+    /* Deep Slate Surface Palette (Dark Mode) */
+    --bg: #0F172A;
+    --surface: #1E293B;
+    --surface-alt: #273549;
+    --surface-elevated: #273549;
+    --border: #334155;
+    --border-strong: #475569;
+    --border-focus: #60A5FA;
+
+    /* Ink & Typography */
+    --text: #F8FAFC;
+    --text-muted: #94A3B8;
+    --text-subtle: #64748B;
+
+    /* Brand & High-Energy CTA Accents */
+    --brand-primary: #60A5FA;
+    --brand-primary-hover: #93C5FD;
+    --brand-primary-soft: rgba(96, 165, 250, 0.16);
+    --brand-cta: #EA580C;
+    --brand-cta-hover: #F97316;
+    --brand-cta-soft: rgba(249, 115, 22, 0.16);
+
+    /* Core Status Tokens */
+    --success: #4ADE80;
+    --success-soft: rgba(74, 222, 128, 0.15);
+    --warning: #FBBF24;
+    --warning-soft: rgba(251, 191, 36, 0.15);
+    --danger: #F87171;
+    --danger-soft: rgba(248, 113, 113, 0.15);
+    --info: #60A5FA;
+    --info-soft: rgba(96, 165, 250, 0.15);
+
+    /* Semantic Deal & Travel Aggregator Tokens */
+    --color-deal-best: #2DD4BF;
+    --color-deal-best-bg: rgba(45, 212, 191, 0.15);
+    --color-price-drop: #4ADE80;
+    --color-price-drop-bg: rgba(74, 222, 128, 0.15);
+    --color-price-rise: #F87171;
+    --color-price-rise-bg: rgba(248, 113, 113, 0.15);
+    --color-nonstop: #60A5FA;
+    --color-nonstop-bg: rgba(96, 165, 250, 0.16);
+
+    --shadow-sm: 0 1px 2px rgba(2, 6, 23, 0.4), 0 1px 3px rgba(2, 6, 23, 0.3);
+    --shadow-md: 0 4px 14px rgba(2, 6, 23, 0.48), 0 2px 4px rgba(2, 6, 23, 0.32);
+    --shadow-lg: 0 16px 36px rgba(2, 6, 23, 0.6), 0 4px 10px rgba(2, 6, 23, 0.4);
   }
 }
 
@@ -75,4 +128,28 @@ a {
 
 button, input, select, textarea {
   font-family: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+/* Global Tabular Precision for numeric travel data */
+.tabular-nums,
+time,
+data,
+input[type="date"],
+input[type="datetime-local"],
+input[type="number"],
+.price-display,
+.price-amount,
+.price-val,
+.flight-time,
+.duration-text,
+.journey-time,
+.leg-times,
+.layover-duration,
+.hotel-rating {
+  font-variant-numeric: tabular-nums;
 }

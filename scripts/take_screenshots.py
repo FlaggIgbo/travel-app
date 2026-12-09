@@ -55,7 +55,9 @@ def capture_suite(driver: webdriver.Chrome, wait: WebDriverWait, suffix: str = "
     driver.save_screenshot(str(OUT_DIR / f"02c-bookings-authenticated{suffix}.png"))
 
     # Sign out so subsequent dark/light passes start unauthenticated
-    driver.find_element(By.CSS_SELECTOR, ".signin-btn").click()
+    driver.find_element(By.CSS_SELECTOR, "header.top-nav .user-pill").click()
+    wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".account-dropdown .dropdown-item.danger")))
+    driver.find_element(By.CSS_SELECTOR, ".account-dropdown .dropdown-item.danger").click()
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".auth-gate-card")))
 
     # 3. Route Finder page (initial)

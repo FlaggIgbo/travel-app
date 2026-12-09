@@ -280,10 +280,10 @@
   .route-finder-page {
     max-width: 960px;
     margin: 0 auto;
-    padding: 2rem 1.5rem 3rem;
+    padding: 1.5rem 1.5rem 3rem;
     display: flex;
     flex-direction: column;
-    gap: 1.25rem;
+    gap: 1.5rem;
   }
 
   .page-header h1 {
@@ -324,13 +324,14 @@
     background-color: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
     display: flex;
     flex-direction: column;
     overflow: hidden;
   }
 
   .messages-list {
-    padding: 1.25rem;
+    padding: 1.5rem;
     display: flex;
     flex-direction: column;
     gap: 1rem;
@@ -391,10 +392,17 @@
     background-color: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
-    padding: 0.75rem;
+    padding: 0.85rem 1rem;
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
+    box-shadow: var(--shadow-sm);
+    transition: border-color 0.15s ease, transform 0.15s ease;
+  }
+
+  .option-card:hover {
+    border-color: var(--border-focus);
+    transform: translateY(-1px);
   }
 
   .option-mode {
@@ -413,6 +421,7 @@
     justify-content: space-between;
     gap: 0.5rem;
     font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
     color: var(--text-muted);
     margin-top: 0.25rem;
   }
@@ -441,7 +450,7 @@
   }
 
   .send-btn {
-    background-color: var(--brand-primary);
+    background-color: var(--brand-cta);
     color: #ffffff;
     border: none;
     border-radius: var(--radius-sm);
@@ -453,11 +462,35 @@
   }
 
   .send-btn:hover:not(:disabled) {
-    background-color: var(--brand-primary-hover);
+    background-color: var(--brand-cta-hover);
   }
 
   .send-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+
+  @media (max-width: 640px) {
+    .route-finder-page {
+      padding: 1rem 1rem 2rem;
+      gap: 1rem;
+    }
+
+    .messages-list {
+      padding: 1rem;
+    }
+
+    .message-bubble {
+      max-width: 95%;
+    }
+
+    .chat-input-bar {
+      padding: 0.85rem 1rem;
+      flex-direction: column;
+    }
+
+    .send-btn {
+      width: 100%;
+    }
   }
 </style>

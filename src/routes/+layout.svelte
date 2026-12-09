@@ -16,34 +16,68 @@
   let { children } = $props();
 
   let demoSubmitting = $state(false);
+  let accountMenuOpen = $state(false);
+  let authModalEl = $state<HTMLDivElement | null>(null);
+
+  function closeAccountMenu() {
+    accountMenuOpen = false;
+  }
 
   onMount(() => {
     initAuth();
     consumeAuthErrorFromURL();
   });
 
+  $effect(() => {
+    if (!authState.showAuthModal) return;
+    const prevFocused = document.activeElement as HTMLElement | null;
+
+    // Move focus into the modal on open
+    queueMicrotask(() => {
+      const firstFocusable = authModalEl?.querySelector<HTMLElement>(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+      );
+      (firstFocusable ?? authModalEl)?.focus();
+    });
+
+    function handleWindowKeydown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeAuthModal();
+        return;
+      }
+      if (e.key === 'Tab' && authModalEl) {
+        const focusables = Array.from(
+          authModalEl.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    }
+
+    window.addEventListener('keydown', handleWindowKeydown);
+    return () => {
+      window.removeEventListener('keydown', handleWindowKeydown);
+      prevFocused?.focus?.();
+    };
+  });
+
   // ----------------------------------------------------------------------
-  // Header Navigation & Shell Function Stubs & TODOs
+  // Header Navigation & Shell Helpers
   // ----------------------------------------------------------------------
   // TODO(pwa): Make the frontend a Progressive Web App (PWA) with a web app
   // manifest, theme-color support for light/dark mode, offline bookings cache,
   // and a SvelteKit service worker (src/service-worker.ts) for installability.
-
-  // Current currency
-  let selectedCurrency = $state('USD');
-
-  /**
-   * FUNCTION STUB: Switch currency preference across app.
-   *
-   * TODO(nav-currency):
-   *  1. Fetch live FX rates from foreign exchange API (e.g. Open Exchange Rates).
-   *  2. Persist chosen currency in localStorage or user profile.
-   *  3. Broadcast currency change event or update global store.
-   */
-  function handleCurrencySwitch(newCurrency: string) {
-    selectedCurrency = newCurrency;
-    console.log(`[STUB] Currency changed to ${newCurrency}`);
-  }
 
   function handleUserAuth() {
     openAuthModal();
@@ -61,18 +95,8 @@
   }
 
   async function handleLogout() {
+    closeAccountMenu();
     await logout();
-  }
-
-  /**
-   * FUNCTION STUB: Fetch user travel alerts & notification count.
-   *
-   * TODO(nav-notifications):
-   *  1. Connect to WebSocket / SSE endpoint for live flight delays or gate changes.
-   *  2. Render notification dropdown drawer.
-   */
-  function handleNotificationsToggle() {
-    console.log('[STUB] Toggle notification drawer');
   }
 </script>
 
@@ -91,76 +115,99 @@
           <span class="brand-name">Travel App</span>
         </a>
 
-        <nav class="main-tabs">
+        <nav class="main-tabs" aria-label="Primary navigation">
           <a
             href="/"
             class="tab-link"
             class:active={$page.url.pathname === '/'}
           >
-            <span class="tab-icon">✈️</span> Flights
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>
+            </svg>
+            <span>Flights</span>
           </a>
           <a
             href="/bookings"
             class="tab-link"
             class:active={$page.url.pathname.startsWith('/bookings')}
           >
-            <span class="tab-icon">📋</span> Manage Bookings
-            <span class="badge">Multi-Modal</span>
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2"/>
+              <path d="M7 8h10M7 12h6M7 16h8"/>
+            </svg>
+            <span>Manage Bookings</span>
           </a>
           <a
             href="/route-finder"
             class="tab-link"
             class:active={$page.url.pathname.startsWith('/route-finder')}
           >
-            <span class="tab-icon">🧭</span> Route Finder
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"/>
+              <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
+            </svg>
+            <span>Route Finder</span>
           </a>
           <a
             href="/profile"
             class="tab-link"
             class:active={$page.url.pathname.startsWith('/profile')}
           >
-            <span class="tab-icon">🪪</span> Profile
+            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="8" r="4"/>
+              <path d="M4 20c0-3.3 3.6-6 8-6s8 2.7 8 6"/>
+            </svg>
+            <span>Profile</span>
           </a>
         </nav>
       </div>
 
       <div class="nav-actions">
-        <!-- Currency Selector Stub -->
-        <select
-          class="currency-select"
-          value={selectedCurrency}
-          onchange={(e) => handleCurrencySwitch(e.currentTarget.value)}
-          aria-label="Select currency"
-        >
-          <option value="USD">USD ($)</option>
-          <option value="EUR">EUR (€)</option>
-          <option value="GBP">GBP (£)</option>
-          <option value="JPY">JPY (¥)</option>
-        </select>
-
-        <button class="icon-btn" onclick={handleNotificationsToggle} title="Travel Alerts">
-          🔔
-        </button>
-
         {#if authState.user}
-          <div class="user-pill" title={authState.user.email}>
-            {#if authState.user.avatarUrl}
-              <img
-                src={authState.user.avatarUrl}
-                alt={authState.user.name}
-                class="user-avatar-img"
-                referrerpolicy="no-referrer"
-              />
-            {:else}
-              <span class="user-avatar">{authState.user.name.charAt(0).toUpperCase()}</span>
+          <div class="account-menu-wrap">
+            <button
+              type="button"
+              class="user-pill"
+              aria-expanded={accountMenuOpen}
+              aria-haspopup="menu"
+              onclick={() => (accountMenuOpen = !accountMenuOpen)}
+            >
+              {#if authState.user.avatarUrl}
+                <img
+                  src={authState.user.avatarUrl}
+                  alt={authState.user.name}
+                  class="user-avatar-img"
+                  referrerpolicy="no-referrer"
+                />
+              {:else}
+                <span class="user-avatar">{authState.user.name.charAt(0).toUpperCase()}</span>
+              {/if}
+              <span class="user-name">{authState.user.name}</span>
+              <svg class="chevron-svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.168l3.71-3.938a.75.75 0 1 1 1.08 1.04l-4.25 4.5a.75.75 0 0 1-1.08 0l-4.25-4.5a.75.75 0 0 1 .02-1.06Z" clip-rule="evenodd"/>
+              </svg>
+            </button>
+
+            {#if accountMenuOpen}
+              <div class="account-dropdown" role="menu">
+                <div class="account-dropdown-header">
+                  <strong>{authState.user.name}</strong>
+                  <span>{authState.user.email}</span>
+                </div>
+                <a href="/profile" class="dropdown-item" role="menuitem" onclick={closeAccountMenu}>
+                  Profile &amp; Loyalty
+                </a>
+                <a href="/bookings" class="dropdown-item" role="menuitem" onclick={closeAccountMenu}>
+                  Manage Bookings
+                </a>
+                <button type="button" class="dropdown-item danger" role="menuitem" onclick={handleLogout}>
+                  Sign Out
+                </button>
+              </div>
             {/if}
-            <span class="user-name">{authState.user.name}</span>
           </div>
-          <button class="signin-btn" onclick={handleLogout}>
-            Sign Out
-          </button>
         {:else}
-          <button class="signin-btn" onclick={handleUserAuth}>
+          <button type="button" class="signin-btn" onclick={handleUserAuth}>
             Sign In
           </button>
         {/if}
@@ -180,18 +227,50 @@
       </div>
       <div class="footer-links">
         <a href="/">Flight Finder</a>
-        <a href="/bookings">Bookings Hub (Flights, Trains, Buses, Hotels, Homestays)</a>
+        <a href="/bookings">Bookings Hub</a>
         <a href="/route-finder">Route Finder</a>
         <a href="/privacy">Privacy Policy</a>
         <a href="https://github.com/FlaggIgbo/travel-app" target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>
     </div>
   </footer>
+
+  <!-- Mobile Bottom Tab Bar -->
+  <nav class="mobile-bottom-nav" aria-label="Mobile navigation">
+    <a href="/" class="bottom-tab" class:active={$page.url.pathname === '/'}>
+      <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>
+      </svg>
+      <span>Flights</span>
+    </a>
+    <a href="/bookings" class="bottom-tab" class:active={$page.url.pathname.startsWith('/bookings')}>
+      <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="2"/>
+        <path d="M7 8h10M7 12h6M7 16h8"/>
+      </svg>
+      <span>Bookings</span>
+    </a>
+    <a href="/route-finder" class="bottom-tab" class:active={$page.url.pathname.startsWith('/route-finder')}>
+      <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="10"/>
+        <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
+      </svg>
+      <span>Routes</span>
+    </a>
+    <a href="/profile" class="bottom-tab" class:active={$page.url.pathname.startsWith('/profile')}>
+      <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="8" r="4"/>
+        <path d="M4 20c0-3.3 3.6-6 8-6s8 2.7 8 6"/>
+      </svg>
+      <span>Profile</span>
+    </a>
+  </nav>
 </div>
 
 {#if authState.showAuthModal}
   <div class="auth-backdrop" role="presentation" onclick={closeAuthModal}>
     <div
+      bind:this={authModalEl}
       class="auth-modal"
       role="dialog"
       aria-modal="true"
@@ -246,7 +325,6 @@
 
       {#if authState.demoLoginEnabled}
         <div class="auth-demo-box">
-          <span>Dev mode enabled (<code>ENABLE_DEMO_LOGIN</code>)</span>
           <button
             type="button"
             class="demo-login-btn"
@@ -269,18 +347,21 @@
   }
 
   .top-nav {
+    width: 100%;
+    overflow-x: clip;
     background-color: var(--surface);
     border-bottom: 1px solid var(--border);
     box-shadow: var(--shadow-sm);
     position: sticky;
     top: 0;
     z-index: 100;
+    backdrop-filter: blur(8px);
   }
 
   .nav-container {
     max-width: 1200px;
     margin: 0 auto;
-    padding: 0.75rem 1.5rem;
+    padding: 0.65rem 1.5rem;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -290,7 +371,101 @@
   .brand-group {
     display: flex;
     align-items: center;
-    gap: 2rem;
+    gap: 1.75rem;
+    min-width: 0;
+  }
+
+  .nav-svg {
+    width: 1rem;
+    height: 1rem;
+    flex-shrink: 0;
+  }
+
+  .account-menu-wrap {
+    position: relative;
+  }
+
+  .user-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.25rem 0.65rem 0.25rem 0.3rem;
+    background-color: var(--surface-alt);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+    transition: border-color 0.15s ease;
+  }
+
+  .user-pill:hover {
+    border-color: var(--brand-primary);
+  }
+
+  .chevron-svg {
+    width: 1rem;
+    height: 1rem;
+    color: var(--text-muted);
+  }
+
+  .account-dropdown {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 0.5rem);
+    min-width: 220px;
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-lg);
+    padding: 0.4rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    z-index: 200;
+  }
+
+  .account-dropdown-header {
+    padding: 0.5rem 0.7rem;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 0.2rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    font-size: 0.82rem;
+  }
+
+  .account-dropdown-header span {
+    color: var(--text-muted);
+    font-size: 0.8rem;
+  }
+
+  .dropdown-item {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius-sm);
+    padding: 0.5rem 0.7rem;
+    font-size: 0.86rem;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+    text-decoration: none;
+  }
+
+  .dropdown-item:hover {
+    background-color: var(--surface-alt);
+  }
+
+  .dropdown-item.danger {
+    color: var(--danger);
+  }
+
+  .mobile-bottom-nav {
+    display: none;
   }
 
   .brand-logo {
@@ -319,19 +494,21 @@
   .main-tabs {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.35rem;
   }
 
   .tab-link {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
-    padding: 0.5rem 0.9rem;
-    border-radius: var(--radius-sm);
+    padding: 0.5rem 0.85rem;
+    border-radius: 999px;
     color: var(--text-muted);
-    font-size: 0.95rem;
+    font-size: 0.9rem;
     font-weight: 600;
-    transition: all 0.15s ease;
+    white-space: nowrap;
+    transition: color 0.15s ease, background-color 0.15s ease;
   }
 
   .tab-link:hover {
@@ -344,40 +521,10 @@
     background-color: var(--brand-primary-soft);
   }
 
-  .badge {
-    font-size: 0.7rem;
-    padding: 2px 6px;
-    background: var(--surface-alt);
-    color: var(--brand-primary);
-    border-radius: 10px;
-    border: 1px solid var(--border);
-    margin-left: 2px;
-  }
-
   .nav-actions {
     display: flex;
     align-items: center;
     gap: 0.75rem;
-  }
-
-  .currency-select {
-    background-color: var(--surface-alt);
-    border: 1px solid var(--border);
-    color: var(--text);
-    padding: 0.4rem 0.6rem;
-    border-radius: var(--radius-sm);
-    font-size: 0.85rem;
-    cursor: pointer;
-  }
-
-  .icon-btn {
-    background: none;
-    border: 1px solid var(--border);
-    color: var(--text);
-    padding: 0.4rem 0.6rem;
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-    font-size: 0.9rem;
   }
 
   .signin-btn {
@@ -481,9 +628,9 @@
   }
 
   .auth-error {
-    color: #b91c1c;
-    background: #fef2f2;
-    border: 1px solid #fecaca;
+    color: var(--color-price-rise);
+    background: var(--color-price-rise-bg);
+    border: 1px solid var(--color-price-rise);
     padding: 0.6rem 0.8rem;
     border-radius: var(--radius-sm);
     font-size: 0.85rem;
@@ -599,24 +746,58 @@
 
   .footer-links {
     display: flex;
-    gap: 1.25rem;
+    flex-wrap: wrap;
+    gap: 0.75rem 1.25rem;
   }
 
   .footer-links a:hover {
     color: var(--brand-primary);
   }
 
-  @media (max-width: 768px) {
+  @media (max-width: 960px) {
+    .layout {
+      padding-bottom: 4.5rem;
+    }
+
     .nav-container {
+      padding: 0.65rem 1rem;
+    }
+
+    .main-tabs {
+      display: none;
+    }
+
+    .mobile-bottom-nav {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 150;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      background-color: var(--surface);
+      border-top: 1px solid var(--border);
+      box-shadow: 0 -2px 10px rgba(15, 23, 42, 0.08);
+      padding: 0.35rem 0.25rem calc(0.35rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    .bottom-tab {
+      display: flex;
       flex-direction: column;
-      align-items: stretch;
-      gap: 0.75rem;
+      align-items: center;
+      justify-content: center;
+      gap: 0.2rem;
+      padding: 0.35rem 0.25rem;
+      color: var(--text-muted);
+      font-size: 0.8rem;
+      font-weight: 600;
+      border-radius: var(--radius-sm);
+      transition: color 0.15s ease, background-color 0.15s ease;
     }
-    .brand-group {
-      justify-content: space-between;
-    }
-    .nav-actions {
-      justify-content: flex-end;
+
+    .bottom-tab.active {
+      color: var(--brand-primary);
+      background-color: var(--brand-primary-soft);
     }
   }
 </style>

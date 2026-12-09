@@ -40,7 +40,8 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     expect(me.user.email).toBe('alex@travelapp.demo');
 
     // 5. Sign out invalidates session and returns to auth gate
-    await page.locator('header.top-nav .signin-btn', { hasText: 'Sign Out' }).click();
+    await page.locator('header.top-nav .user-pill').click();
+    await page.locator('header.top-nav .account-dropdown .dropdown-item.danger', { hasText: 'Sign Out' }).click();
     await expect(page.locator('.auth-gate-card')).toBeVisible();
     await expect(page.locator('header.top-nav .signin-btn')).toHaveText('Sign In');
 
@@ -86,7 +87,8 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(page.locator('.booking-card')).toContainText('GH-77421');
 
     // 5. Sign out and sign in via Mock Google OAuth HTML page with the same verified email
-    await page.locator('header.top-nav .signin-btn', { hasText: 'Sign Out' }).click();
+    await page.locator('header.top-nav .user-pill').click();
+    await page.locator('header.top-nav .account-dropdown .dropdown-item.danger', { hasText: 'Sign Out' }).click();
     await expect(page.locator('.auth-gate-card')).toBeVisible();
 
     await page.locator('.auth-gate-actions button', { hasText: 'Continue with Google' }).click();
@@ -207,12 +209,13 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
   test('Public Flight Search and Route Finder work without login, and booking prompts auth modal', async ({
     page,
   }) => {
-    // Flight search loads results without auth
+    // Flight search loads results without auth once user triggers a search
     await page.goto('/');
+    await page.locator('.deal-card').first().click();
     await expect(page.locator('.flight-card').first()).toBeVisible();
 
-    // Clicking Book while logged out opens the OAuth Sign In modal
-    await page.locator('.flight-card .book-btn').first().click();
+    // Clicking Save to trips while logged out opens the OAuth Sign In modal
+    await page.locator('.flight-card .view-deal-btn').first().click();
     await expect(page.locator('.auth-modal')).toBeVisible();
     await expect(page.locator('.auth-modal .auth-subtitle')).toContainText(
       'Sign in with Google or GitHub'

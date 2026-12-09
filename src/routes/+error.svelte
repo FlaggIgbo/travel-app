@@ -5,6 +5,10 @@
   const message = $derived($page.error?.message ?? 'Something went wrong');
 </script>
 
+<svelte:head>
+  <title>Error — Travel App</title>
+</svelte:head>
+
 <div class="error-page">
   <h1>{status}</h1>
   <p class="status-label">

@@ -158,6 +158,10 @@
   });
 </script>
 
+<svelte:head>
+  <title>Profile — Travel App</title>
+</svelte:head>
+
 {#if !authState.initialized || authState.loading}
   <div class="auth-gate-wrapper">
     <div class="auth-gate-card">
