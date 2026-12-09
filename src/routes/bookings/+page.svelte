@@ -1388,7 +1388,7 @@
             {#if formTripType !== 'oneway'}
               <div class="extra-legs-section">
                 {#each extraLegs as leg, idx}
-                  <div class="extra-leg-row">
+                  <div class="extra-leg-card">
                     <div class="extra-leg-header">
                       <strong>{formTripType === 'roundtrip' ? 'Return Flight (Leg 2)' : `Flight Leg ${idx + 2}`}</strong>
                       {#if formTripType === 'multicity' && extraLegs.length > 1}
@@ -2713,7 +2713,7 @@
     gap: 0.75rem;
   }
 
-  .extra-leg-row {
+  .extra-leg-card {
     border-top: var(--rule-bar) solid var(--color-ink);
     padding-top: var(--space-md);
     display: flex;
