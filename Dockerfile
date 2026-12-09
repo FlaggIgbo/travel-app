@@ -25,4 +25,4 @@ EXPOSE 8080
 ENV ENV=production
 ENV PORT=8080
 ENV MEMCACHED_ADDR=127.0.0.1:11211
-CMD ["sh", "-c", "if [ \"$IS_PULL_REQUEST\" = \"true\" ] && [ -n \"$DEV_TURSO_DATABASE_URL\" ]; then export TURSO_DATABASE_URL=\"$DEV_TURSO_DATABASE_URL\"; if [ -n \"$DEV_TURSO_AUTH_TOKEN\" ]; then export TURSO_AUTH_TOKEN=\"$DEV_TURSO_AUTH_TOKEN\"; fi; fi; exec ./travel-app -host 0.0.0.0"]
+CMD ["sh", "-c", "if [ \"$IS_PULL_REQUEST\" = \"true\" ]; then export ENV=preview; export ENABLE_MOCK_OAUTH=true; if [ -n \"$RENDER_EXTERNAL_URL\" ]; then export APP_BASE_URL=\"$RENDER_EXTERNAL_URL\"; fi; if [ -n \"$DEV_TURSO_DATABASE_URL\" ]; then export TURSO_DATABASE_URL=\"$DEV_TURSO_DATABASE_URL\"; if [ -n \"$DEV_TURSO_AUTH_TOKEN\" ]; then export TURSO_AUTH_TOKEN=\"$DEV_TURSO_AUTH_TOKEN\"; fi; fi; fi; exec ./travel-app -host 0.0.0.0"]
