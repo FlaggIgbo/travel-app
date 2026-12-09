@@ -33,23 +33,12 @@ jobs:
       - name: Run Go unit tests
         run: go test -v ./...
 
-  playwright-tests:
-    name: Playwright E2E Tests
+  remote-e2e:
+    name: Remote PR Preview E2E
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    services:
-      turso:
-        image: ghcr.io/tursodatabase/libsql-server:latest
-        ports:
-          - 8081:8080
-        env:
-          SQLD_NODE: primary
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -60,26 +49,35 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
-      - name: Build Svelte frontend
-        run: npm run build
-
-      - name: Build Go server
-        run: go build -o travel-app .
-
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Run Playwright E2E tests
+      - name: Wait for Render PR Preview
+        env:
+          PREVIEW_URL: https://travel-app-pr-${{ github.event.pull_request.number }}.onrender.com
+        run: |
+          for i in $(seq 1 36); do
+            if curl -fsS "${PREVIEW_URL}/api/auth/me" >/dev/null 2>&1 || [ "$(curl -s -o /dev/null -w '%{http_code}' "${PREVIEW_URL}/")" = "200" ]; then
+              echo "Render PR Preview is ready at ${PREVIEW_URL}"
+              exit 0
+            fi
+            echo "Waiting for Render PR Preview build/boot ($i/36)..."
+            sleep 10
+          done
+          echo "Render PR Preview did not become ready in time (ensure PR Previews are enabled on travel-app in Render)"
+          exit 1
+
+      - name: Run Playwright E2E against Render PR Preview
         env:
           CI: 'true'
-          TURSO_DATABASE_URL: http://127.0.0.1:8081
+          PLAYWRIGHT_BASE_URL: https://travel-app-pr-${{ github.event.pull_request.number }}.onrender.com
         run: npm run test:e2e
 
-      - name: Upload failed Playwright test artifacts
+      - name: Upload failed remote Playwright test artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-test-failures
+          name: remote-playwright-test-failures
           path: |
             test-results/
             playwright-report/
