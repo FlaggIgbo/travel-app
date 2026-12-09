@@ -599,18 +599,18 @@
     switch (type) {
       case 'flight':
       case 'plane':
-        return '✈️';
+        return 'AIR';
       case 'train':
-        return '🚆';
+        return 'RAIL';
       case 'bus':
-        return '🚌';
+        return 'BUS';
       case 'hotel':
-        return '🏨';
+        return 'HTL';
       case 'airbnb':
       case 'homestay':
-        return '🏡';
+        return 'STAY';
       default:
-        return '🧳';
+        return 'TRIP';
     }
   }
 
@@ -720,32 +720,39 @@
 </script>
 
 <svelte:head>
-  <title>Manage Bookings — Travel App</title>
+  <title>Manage Bookings | Travel App</title>
 </svelte:head>
 
 {#if !authState.initialized || authState.loading}
   <div class="auth-gate-wrapper">
     <div class="auth-gate-card">
-      <div class="spinner"></div>
-      <p>Checking your session...</p>
+      <div class="spinner" aria-hidden="true"></div>
+      <p>Checking your session…</p>
     </div>
   </div>
 {:else if !authState.user}
   <div class="auth-gate-wrapper">
     <div class="auth-gate-card">
-      <div class="auth-gate-icon">🔒</div>
+      <div class="auth-gate-icon" aria-hidden="true">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+          <rect x="4" y="11" width="16" height="10"/>
+          <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+        </svg>
+      </div>
       <h1>Sign in to Manage Bookings</h1>
       <p class="auth-gate-desc">
         Flight Search and Route Finder are open to everyone, while your personal reservations and itineraries require an account.
       </p>
       <div class="auth-gate-actions">
         <button
+          type="button"
           class="action-btn-primary"
           onclick={() => startOAuthLogin('google', '/bookings')}
         >
           Continue with Google
         </button>
         <button
+          type="button"
           class="action-btn-secondary"
           onclick={() => startOAuthLogin('github', '/bookings')}
         >
@@ -754,14 +761,14 @@
       </div>
       {#if authState.demoLoginEnabled}
         <div class="auth-gate-demo">
-          <button class="demo-gate-btn" onclick={() => demoLogin()}>
+          <button type="button" class="demo-gate-btn" onclick={() => demoLogin()}>
             Dev Bypass: Continue as Demo User
           </button>
         </div>
       {/if}
       <div class="auth-gate-links">
-        <a href="/">← Back to Flight Search</a>
-        <a href="/route-finder">Open Route Finder →</a>
+        <a href="/">Back to Flight Search</a>
+        <a href="/route-finder">Open Route Finder</a>
       </div>
     </div>
   </div>
@@ -777,15 +784,15 @@
 
       <div class="header-actions">
         <a href="/profile" class="action-btn-secondary">
-          🪪 Profile &amp; Cards{userLoyalty.length + userCards.length > 0 ? ` (${userLoyalty.length + userCards.length})` : ''}
+          Profile &amp; Cards{userLoyalty.length + userCards.length > 0 ? ` (${userLoyalty.length + userCards.length})` : ''}
         </a>
-        <button class="action-btn-secondary future-feature-btn" disabled title="Future feature">
-          📧 Auto-Sync Email · Future feature
+        <button type="button" class="action-btn-secondary future-feature-btn" disabled title="Future feature">
+          Auto-Sync Email (Future feature)
         </button>
-        <button class="action-btn-secondary future-feature-btn" disabled title="Future feature">
-          📅 Export to Calendar · Future feature
+        <button type="button" class="action-btn-secondary future-feature-btn" disabled title="Future feature">
+          Export to Calendar (Future feature)
         </button>
-        <button class="action-btn-primary" onclick={openCreateModal}>
+        <button type="button" class="action-btn-primary" onclick={openCreateModal}>
           + Add Reservation
         </button>
       </div>
@@ -798,6 +805,7 @@
       <!-- Mode Tabs (All, Flight, Train, Bus, Hotel, Homestay) -->
       <div class="type-filter-tabs">
         <button
+          type="button"
           class="type-tab"
           class:active={activeTypeFilter === 'all'}
           onclick={() => { activeTypeFilter = 'all'; loadBookings(); }}
@@ -805,50 +813,60 @@
           All Types
         </button>
         <button
+          type="button"
           class="type-tab"
           class:active={activeTypeFilter === 'flight'}
           onclick={() => { activeTypeFilter = 'flight'; loadBookings(); }}
         >
-          ✈️ Flights ({flightCount})
+          Flights ({flightCount})
         </button>
         <button
+          type="button"
           class="type-tab"
           class:active={activeTypeFilter === 'train'}
           onclick={() => { activeTypeFilter = 'train'; loadBookings(); }}
         >
-          🚆 Trains ({trainCount})
+          Trains ({trainCount})
         </button>
         <button
+          type="button"
           class="type-tab"
           class:active={activeTypeFilter === 'bus'}
           onclick={() => { activeTypeFilter = 'bus'; loadBookings(); }}
         >
-          🚌 Buses ({busCount})
+          Buses ({busCount})
         </button>
         <button
+          type="button"
           class="type-tab"
           class:active={activeTypeFilter === 'hotel'}
           onclick={() => { activeTypeFilter = 'hotel'; loadBookings(); }}
         >
-          🏨 Hotels ({hotelCount})
+          Hotels ({hotelCount})
         </button>
         <button
+          type="button"
           class="type-tab"
           class:active={activeTypeFilter === 'airbnb'}
           onclick={() => { activeTypeFilter = 'airbnb'; loadBookings(); }}
         >
-          🏡 Homestays ({homestayCount})
+          Homestays ({homestayCount})
         </button>
       </div>
 
       <!-- Search Input & Status Pills -->
       <div class="filter-controls-row">
         <div class="search-input-wrapper">
-          <span class="search-icon">🔍</span>
+          <span class="search-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+              <circle cx="11" cy="11" r="7"/>
+              <path d="m20 20-3.5-3.5"/>
+            </svg>
+          </span>
           <input
             type="text"
             bind:value={searchQuery}
-            placeholder="Search by carrier, PNR, passenger, or city..."
+            placeholder="Search by carrier, PNR, passenger, or city…"
             class="search-input"
             oninput={() => loadBookings()}
           />
@@ -857,6 +875,7 @@
         <div class="status-pills">
           {#each ['all', 'confirmed', 'upcoming', 'completed', 'cancelled'] as statusOption}
             <button
+              type="button"
               class="status-pill"
               class:active={activeStatusFilter === statusOption}
               onclick={() => { activeStatusFilter = statusOption; loadBookings(); }}
@@ -873,29 +892,38 @@
   <section class="bookings-content">
     <div class="content-container">
       {#if toastMessage}
-        <div class="toast-bar">
-          <span>✓ {toastMessage}</span>
-          <button class="toast-close" onclick={() => toastMessage = null}>✕</button>
+        <div class="toast-bar" role="status">
+          <span>{toastMessage}</span>
+          <button type="button" class="toast-close" onclick={() => toastMessage = null} aria-label="Dismiss notification">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
         </div>
       {/if}
 
       {#if error}
-        <div class="error-banner">
-          <span>⚠️ {error}</span>
+        <div class="error-banner" role="alert">
+          <span>{error}</span>
         </div>
       {/if}
 
       {#if loading}
         <div class="loading-state">
-          <div class="spinner"></div>
+          <div class="spinner" aria-hidden="true"></div>
           <p>Loading reservations database…</p>
         </div>
       {:else if bookings.length === 0}
         <div class="empty-state">
-          <span class="empty-icon">🧳</span>
+          <span class="empty-icon" aria-hidden="true">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+              <rect x="4" y="7" width="16" height="13"/>
+              <path d="M9 7V4h6v3"/>
+            </svg>
+          </span>
           <h2>No reservations found</h2>
           <p>No bookings match the selected filters or search query.</p>
-          <button class="action-btn-primary" onclick={openCreateModal}>
+          <button type="button" class="action-btn-primary" onclick={openCreateModal}>
             + Add First Reservation
           </button>
         </div>
@@ -949,7 +977,7 @@
                       title="Click to copy PNR"
                     >
                       <span>PNR: {b.confirmationCode}</span>
-                      <span class="copy-hint">📋</span>
+                      <span class="copy-hint" aria-hidden="true">Copy</span>
                     </button>
                     <span class="expand-indicator">{isExpanded ? '▴' : '▾'}</span>
                   </div>
@@ -1005,7 +1033,7 @@
                           <span class="leg-badge">Leg {idx + 1}</span>
                           <strong>{seg.vehicleNumber || seg.carrier}</strong>
                           <span>{seg.origin} → {seg.destination}</span>
-                          <span class="leg-times">{seg.departureTime}{b.segmentTimezones?.[idx]?.originTimezone ? ` ${b.segmentTimezones[idx].originTimezone}` : ''} – {seg.arrivalTime}{b.segmentTimezones?.[idx]?.destinationTimezone ? ` ${b.segmentTimezones[idx].destinationTimezone}` : ''}</span>
+                          <span class="leg-times">{seg.departureTime}{b.segmentTimezones?.[idx]?.originTimezone ? ` ${b.segmentTimezones[idx].originTimezone}` : ''} to {seg.arrivalTime}{b.segmentTimezones?.[idx]?.destinationTimezone ? ` ${b.segmentTimezones[idx].destinationTimezone}` : ''}</span>
                           {#if b.segmentBenefits?.[idx]?.matchedAirlineCode}
                             <span class="benefits-badge">
                               {b.segmentBenefits[idx].matchedAirlineCode} {b.segmentBenefits[idx].matchedTier}
@@ -1048,18 +1076,18 @@
                       <div class="benefits-pills">
                         {#if b.rewards.cardPoints}
                           <span class="benefit-pill">
-                            💳 +{b.rewards.cardPoints.toLocaleString()} {b.rewards.cardCurrency}
+                            +{b.rewards.cardPoints.toLocaleString()} {b.rewards.cardCurrency}
                             {#if b.rewards.cardValueUsd} (~${b.rewards.cardValueUsd.toFixed(2)}){/if}
                           </span>
                         {/if}
                         {#if b.rewards.airlineMiles}
                           <span class="benefit-pill">
-                            ✈️ +{b.rewards.airlineMiles.toLocaleString()} {b.rewards.airlineCurrency}
+                            +{b.rewards.airlineMiles.toLocaleString()} {b.rewards.airlineCurrency}
                           </span>
                         {/if}
                         {#if b.rewards.tierPoints}
                           <span class="benefit-pill">
-                            🏅 +{b.rewards.tierPoints.toLocaleString()} {b.rewards.tierPointsLabel}
+                            +{b.rewards.tierPoints.toLocaleString()} {b.rewards.tierPointsLabel}
                           </span>
                         {/if}
                       </div>
@@ -1076,7 +1104,7 @@
                   {:else if b.carrierMeta?.aeroLopaUrl}
                     <div class="aerolopa-fallback-row">
                       <a href={b.carrierMeta.aeroLopaUrl} target="_blank" rel="noopener noreferrer" class="aerolopa-fallback-link">
-                        🪑 View {b.carrier} Seat Maps on AeroLOPA ↗
+                        View {b.carrier} Seat Maps on AeroLOPA
                       </a>
                     </div>
                   {/if}
@@ -1084,7 +1112,7 @@
                   <!-- Notes Snippet -->
                   {#if b.notes}
                     <div class="notes-snippet">
-                      📝 {b.notes}
+                      {b.notes}
                     </div>
                   {/if}
 
@@ -1155,11 +1183,11 @@
             <label class="form-group">
               <span class="label-text">Travel / Lodging Mode</span>
               <select bind:value={formType} class="modal-input">
-                <option value="flight">✈️ Flight</option>
-                <option value="train">🚆 Train</option>
-                <option value="bus">🚌 Bus</option>
-                <option value="hotel">🏨 Hotel</option>
-                <option value="airbnb">🏡 Airbnb / Homestay</option>
+                <option value="flight">Flight</option>
+                <option value="train">Train</option>
+                <option value="bus">Bus</option>
+                <option value="hotel">Hotel</option>
+                <option value="airbnb">Airbnb / Homestay</option>
               </select>
             </label>
 
@@ -1360,7 +1388,7 @@
             {#if formTripType !== 'oneway'}
               <div class="extra-legs-section">
                 {#each extraLegs as leg, idx}
-                  <div class="extra-leg-card">
+                  <div class="extra-leg-row">
                     <div class="extra-leg-header">
                       <strong>{formTripType === 'roundtrip' ? 'Return Flight (Leg 2)' : `Flight Leg ${idx + 2}`}</strong>
                       {#if formTripType === 'multicity' && extraLegs.length > 1}
@@ -1622,79 +1650,97 @@
   }
 
   .bookings-header {
-    background-color: var(--surface);
-    border-bottom: 1px solid var(--border);
-    padding: 2rem 1.5rem;
+    background-color: var(--color-paper-3);
+    border-bottom: var(--rule-bar) solid var(--color-ink);
+    padding: var(--space-xl) var(--gutter);
   }
 
   .header-container {
-    max-width: 1200px;
+    max-width: var(--container);
     margin: 0 auto;
     display: flex;
     justify-content: space-between;
     align-items: center;
     flex-wrap: wrap;
-    gap: 1.25rem;
+    gap: var(--space-md);
   }
 
   .page-title {
-    font-size: 2rem;
+    font-size: var(--text-2xl);
     font-weight: 800;
-    margin-bottom: 0.35rem;
-    letter-spacing: -0.5px;
+    margin-bottom: var(--space-xs);
+    letter-spacing: var(--tracking-display);
   }
 
   .page-subtitle {
-    color: var(--text-muted);
-    font-size: 0.95rem;
+    color: var(--color-ink-2);
+    font-size: var(--text-sm);
   }
 
   .header-actions {
     display: flex;
-    gap: 0.75rem;
+    gap: var(--space-xs);
     flex-wrap: wrap;
   }
 
   .action-btn-primary {
-    background-color: var(--brand-cta);
-    color: #ffffff;
-    border: none;
-    padding: 0.65rem 1.25rem;
-    border-radius: var(--radius-sm);
-    font-weight: 700;
-    font-size: 0.9rem;
+    background-color: var(--color-accent);
+    color: var(--color-accent-ink);
+    border: var(--rule-bar) solid var(--color-accent);
+    min-height: 40px;
+    padding: var(--space-xs) var(--space-md);
+    border-radius: var(--radius-card);
+    font-weight: 800;
+    font-size: var(--text-sm);
+    white-space: nowrap;
     cursor: pointer;
-    box-shadow: var(--shadow-sm);
-    transition: background-color 0.15s ease, box-shadow 0.15s ease;
+    transition: background-color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1);
   }
 
-  .action-btn-primary:hover {
-    background-color: var(--brand-cta-hover);
-    box-shadow: var(--shadow-md);
+  @media (hover: hover) {
+    .action-btn-primary:hover {
+      background-color: var(--color-accent-hover);
+      border-color: var(--color-accent-hover);
+    }
+  }
+
+  .action-btn-primary:active {
+    transform: translateY(1px);
   }
 
   .action-btn-secondary {
-    background-color: var(--surface-alt);
-    border: 1px solid var(--border);
-    color: var(--text);
-    padding: 0.65rem 1.1rem;
-    border-radius: var(--radius-sm);
-    font-weight: 600;
-    font-size: 0.85rem;
+    display: inline-flex;
+    align-items: center;
+    background-color: transparent;
+    border: var(--rule-bar) solid var(--color-ink);
+    color: var(--color-ink);
+    min-height: 40px;
+    padding: var(--space-xs) var(--space-md);
+    border-radius: var(--radius-card);
+    font-weight: 800;
+    font-size: var(--text-sm);
+    white-space: nowrap;
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1), color var(--dur-micro) steps(1);
   }
 
-  .action-btn-secondary:hover:not(:disabled) {
-    border-color: var(--brand-primary);
-    color: var(--brand-primary);
+  @media (hover: hover) {
+    .action-btn-secondary:hover:not(:disabled) {
+      background-color: var(--color-paper-2);
+      border-color: var(--color-accent);
+      color: var(--color-accent);
+    }
+  }
+
+  .action-btn-secondary:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .action-btn-secondary.future-feature-btn:disabled {
     opacity: 0.55;
     cursor: not-allowed;
-    color: var(--text-muted);
-    border-color: var(--border);
+    color: var(--color-muted);
+    border-color: var(--color-rule);
   }
 
   /* Metrics */
@@ -1722,10 +1768,9 @@
   }
 
   .metric-label {
-    font-size: 0.75rem;
-    font-weight: 700;
-    color: var(--text-muted);
-    text-transform: uppercase;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--color-muted);
   }
 
   .metric-value {
@@ -1766,24 +1811,28 @@
 
   .type-tab {
     background: transparent;
-    border: none;
-    color: var(--text-muted);
-    font-weight: 700;
-    font-size: 0.9rem;
-    padding: 0.4rem 0.9rem;
-    border-radius: var(--radius-sm);
+    border: var(--rule-bar) solid transparent;
+    color: var(--color-ink-2);
+    font-weight: 500;
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    padding: var(--space-xs) var(--space-md);
+    border-radius: var(--radius-card);
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: color var(--dur-micro) steps(1), background-color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1);
   }
 
-  .type-tab:hover {
-    color: var(--text);
-    background-color: var(--surface-alt);
+  @media (hover: hover) {
+    .type-tab:hover {
+      color: var(--color-ink);
+      background-color: var(--color-paper-2);
+    }
   }
 
   .type-tab.active {
-    background-color: var(--brand-primary-soft);
-    color: var(--brand-primary);
+    background-color: var(--color-ink);
+    color: var(--color-paper);
+    font-weight: 800;
   }
 
   .filter-controls-row {
@@ -1823,25 +1872,29 @@
 
   .status-pill {
     background: transparent;
-    border: 1px solid var(--border);
-    color: var(--text-muted);
-    font-size: 0.8rem;
-    font-weight: 600;
-    padding: 0.35rem 0.75rem;
-    border-radius: 16px;
+    border: var(--rule-hair) solid var(--color-ink-rule);
+    color: var(--color-ink-2);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    white-space: nowrap;
+    padding: var(--space-2xs) var(--space-sm);
+    border-radius: var(--radius-pill);
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: border-color var(--dur-micro) steps(1), color var(--dur-micro) steps(1), background-color var(--dur-micro) steps(1);
   }
 
-  .status-pill:hover {
-    border-color: var(--text-muted);
-    color: var(--text);
+  @media (hover: hover) {
+    .status-pill:hover {
+      border-color: var(--color-ink);
+      color: var(--color-ink);
+    }
   }
 
   .status-pill.active {
-    background-color: var(--surface-alt);
-    border-color: var(--brand-primary);
-    color: var(--brand-primary);
+    background-color: var(--color-ink);
+    border-color: var(--color-ink);
+    color: var(--color-paper);
+    font-weight: 800;
   }
 
   /* Content */
@@ -1880,25 +1933,25 @@
 
   .bookings-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-    gap: 1.25rem;
+    grid-template-columns: repeat(auto-fill, minmax(360px, minmax(0, 1fr)));
+    gap: var(--gap-columns);
   }
 
   .booking-card {
-    background-color: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    padding: 1.25rem;
+    background-color: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    padding: var(--space-lg);
     display: flex;
     flex-direction: column;
-    gap: 1rem;
-    box-shadow: var(--shadow-sm);
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    gap: var(--space-md);
+    transition: border-color var(--dur-micro) steps(1);
   }
 
-  .booking-card:hover {
-    border-color: var(--border-focus);
-    box-shadow: var(--shadow-md);
+  @media (hover: hover) {
+    .booking-card:hover {
+      border-color: var(--color-accent);
+    }
   }
 
   .cancelled-card {
@@ -1923,31 +1976,28 @@
   }
 
   .mode-tag {
-    font-size: 0.7rem;
+    font-size: var(--text-xs);
     font-weight: 800;
-    color: var(--brand-primary);
-    letter-spacing: 0.5px;
+    color: var(--color-accent);
   }
 
   .carrier-title {
-    font-size: 1.1rem;
-    font-weight: 700;
+    font-size: var(--text-md);
+    font-weight: 800;
   }
 
   .header-right {
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-    gap: 0.35rem;
+    gap: var(--space-2xs);
   }
 
   .status-badge {
-    font-size: 0.7rem;
+    font-size: var(--text-xs);
     font-weight: 800;
-    padding: 2px 8px;
-    border-radius: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
+    padding: var(--space-2xs) var(--space-xs);
+    border-radius: var(--radius-card);
   }
 
   .status-confirmed {
@@ -1975,18 +2025,19 @@
   }
 
   .pnr-badge {
-    background-color: var(--surface-alt);
-    border: 1px solid var(--border);
-    color: var(--text-muted);
-    font-size: 0.75rem;
-    font-family: monospace;
+    background-color: var(--color-paper-2);
+    border: var(--rule-hair) solid var(--color-ink-rule);
+    color: var(--color-ink);
+    font-size: var(--text-xs);
+    font-family: inherit;
     font-variant-numeric: tabular-nums;
-    padding: 2px 6px;
-    border-radius: 4px;
+    padding: var(--space-2xs) var(--space-xs);
+    border-radius: var(--radius-card);
+    white-space: nowrap;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--space-2xs);
   }
 
   .pnr-badge:hover {
@@ -2069,9 +2120,8 @@
   }
 
   .meta-label {
-    font-size: 0.7rem;
-    color: var(--text-muted);
-    text-transform: uppercase;
+    font-size: var(--text-xs);
+    color: var(--color-muted);
   }
 
   .meta-val {
@@ -2195,6 +2245,12 @@
     to { transform: rotate(360deg); }
   }
 
+  @media (prefers-reduced-motion: reduce) {
+    .spinner {
+      animation: none;
+    }
+  }
+
   /* Modal */
   .modal-backdrop {
     position: fixed;
@@ -2202,38 +2258,39 @@
     left: 0;
     right: 0;
     bottom: 0;
-    background-color: rgba(0, 0, 0, 0.75);
+    background-color: var(--color-backdrop);
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 200;
-    padding: 1.5rem;
+    z-index: var(--z-modal);
+    padding: var(--space-lg);
   }
 
   .modal-card {
-    background-color: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
+    background-color: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
     width: 100%;
     max-width: 600px;
-    max-height: 90vh;
+    max-height: 90dvh;
     overflow-y: auto;
-    padding: 1.5rem;
-    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.5);
+    padding: var(--space-lg);
+    box-shadow: var(--shadow-card);
   }
 
   .modal-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 1.25rem;
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 0.75rem;
+    margin-bottom: var(--space-md);
+    border-bottom: var(--rule-bar) solid var(--color-ink);
+    padding-bottom: var(--space-sm);
   }
 
   .modal-header h2 {
-    font-size: 1.25rem;
-    font-weight: 700;
+    font-size: var(--text-lg);
+    font-weight: 800;
+    text-wrap: balance;
   }
 
   .close-btn {
@@ -2263,24 +2320,25 @@
   }
 
   .label-text {
-    font-size: 0.75rem;
-    font-weight: 700;
-    color: var(--text-muted);
-    text-transform: uppercase;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--color-ink-2);
   }
 
   .modal-input, .modal-textarea {
-    background-color: var(--surface-alt);
-    border: 1px solid var(--border);
-    color: var(--text);
-    padding: 0.55rem 0.75rem;
-    border-radius: var(--radius-sm);
-    font-size: 0.9rem;
-    outline: none;
+    background-color: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    color: var(--color-ink);
+    min-height: 40px;
+    padding: var(--space-xs) var(--space-sm);
+    border-radius: var(--radius-card);
+    font-size: var(--text-sm);
+    outline: 2px solid transparent;
+    outline-offset: -3px;
   }
 
-  .modal-input:focus, .modal-textarea:focus {
-    border-color: var(--brand-primary);
+  .modal-input:focus-visible, .modal-textarea:focus-visible {
+    outline-color: var(--color-focus);
   }
 
   .modal-textarea {
@@ -2308,10 +2366,10 @@
 
   @media (max-width: 640px) {
     .form-row {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
     .bookings-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
@@ -2322,16 +2380,15 @@
   }
 
   .auth-gate-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg, 14px);
-    box-shadow: var(--shadow-sm);
-    padding: 2.5rem 2rem;
+    background: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    padding: var(--space-xl);
     text-align: center;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 1rem;
+    gap: var(--space-md);
   }
 
   .auth-gate-icon {
@@ -2363,13 +2420,15 @@
   }
 
   .demo-gate-btn {
-    background: var(--surface-alt);
-    border: 1px dashed var(--border);
-    color: var(--text-muted);
-    padding: 0.45rem 0.9rem;
-    border-radius: var(--radius-sm);
-    font-size: 0.85rem;
-    font-weight: 600;
+    background: var(--color-paper-2);
+    border: var(--rule-bar) dashed var(--color-ink-rule);
+    color: var(--color-ink);
+    min-height: 40px;
+    padding: var(--space-xs) var(--space-md);
+    border-radius: var(--radius-card);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
     cursor: pointer;
   }
 
@@ -2429,13 +2488,14 @@
   }
 
   .lookup-btn {
-    background-color: var(--brand-primary);
-    color: #fff;
-    border: none;
-    border-radius: var(--radius-sm);
-    padding: 0.55rem 0.9rem;
-    font-size: 0.85rem;
-    font-weight: 600;
+    background-color: var(--color-accent);
+    color: var(--color-accent-ink);
+    border: var(--rule-bar) solid var(--color-accent);
+    border-radius: var(--radius-card);
+    min-height: 40px;
+    padding: var(--space-xs) var(--space-md);
+    font-size: var(--text-sm);
+    font-weight: 800;
     cursor: pointer;
     white-space: nowrap;
   }
@@ -2653,14 +2713,12 @@
     gap: 0.75rem;
   }
 
-  .extra-leg-card {
-    background-color: var(--surface-alt);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 0.75rem 0.85rem;
+  .extra-leg-row {
+    border-top: var(--rule-bar) solid var(--color-ink);
+    padding-top: var(--space-md);
     display: flex;
     flex-direction: column;
-    gap: 0.65rem;
+    gap: var(--space-sm);
   }
 
   .extra-leg-header {
@@ -2713,10 +2771,10 @@
     width: 28px;
     height: 28px;
     object-fit: contain;
-    border-radius: 6px;
-    background-color: #ffffff;
-    padding: 2px;
-    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background-color: var(--color-paper-3);
+    padding: var(--space-3xs);
+    border: var(--rule-hair) solid var(--color-ink-rule);
   }
 
   .btn-manage {

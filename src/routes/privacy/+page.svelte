@@ -3,7 +3,7 @@
 </script>
 
 <svelte:head>
-  <title>Privacy Policy — Travel App</title>
+  <title>Privacy Policy | Travel App</title>
   <meta
     name="description"
     content="Privacy policy explaining how Travel App (trip.sarl) handles Google and GitHub sign-in data and user bookings."
@@ -13,8 +13,7 @@
 <div class="privacy-page">
   <div class="privacy-card">
     <div class="privacy-header">
-      <p class="eyebrow">Privacy Policy</p>
-      <h1>How Travel App Handles Your Data</h1>
+      <h1>Privacy Policy: How Travel App Handles Your Data</h1>
       <p class="updated">Last updated: {lastUpdated}</p>
     </div>
 
@@ -66,8 +65,8 @@
     </section>
 
     <div class="privacy-footer">
-      <a href="/" class="back-link">← Back to Flight Search</a>
-      <a href="/bookings" class="back-link">Manage Bookings →</a>
+      <a href="/" class="back-link">Back to Flight Search</a>
+      <a href="/bookings" class="back-link">Manage Bookings</a>
     </div>
   </div>
 </div>
@@ -75,89 +74,83 @@
 <style>
   .privacy-page {
     max-width: 820px;
-    margin: 2.5rem auto;
-    padding: 0 1.5rem;
+    margin: var(--space-xl) auto;
+    padding: 0 var(--space-md);
   }
 
   .privacy-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg, 14px);
-    box-shadow: var(--shadow-sm);
-    padding: 2.25rem;
+    background: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    padding: var(--space-xl);
   }
 
   .privacy-header {
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 1.25rem;
-    margin-bottom: 1.5rem;
-  }
-
-  .eyebrow {
-    margin: 0 0 0.35rem;
-    font-size: 0.78rem;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--brand-primary);
+    border-bottom: var(--rule-bar) solid var(--color-ink);
+    padding-bottom: var(--space-md);
+    margin-bottom: var(--space-lg);
   }
 
   h1 {
-    margin: 0 0 0.4rem;
-    font-size: 1.75rem;
-    color: var(--text);
+    margin: 0 0 var(--space-xs);
+    font-size: var(--text-xl);
+    color: var(--color-ink);
   }
 
   .updated {
     margin: 0;
-    font-size: 0.85rem;
-    color: var(--text-muted);
+    font-size: var(--text-xs);
+    color: var(--color-muted);
   }
 
   .privacy-section {
-    margin-bottom: 1.5rem;
+    margin-bottom: var(--space-lg);
   }
 
   h2 {
-    margin: 0 0 0.55rem;
-    font-size: 1.1rem;
-    color: var(--text);
+    margin: 0 0 var(--space-xs);
+    font-size: var(--text-md);
+    color: var(--color-ink);
   }
 
   p,
   li {
-    color: var(--text-muted);
+    color: var(--color-ink-2);
     line-height: 1.6;
-    font-size: 0.95rem;
+    font-size: var(--text-sm);
+    max-width: 65ch;
   }
 
   ul {
-    margin: 0.5rem 0 0.75rem;
-    padding-left: 1.25rem;
+    margin: var(--space-xs) 0 var(--space-sm);
+    padding-left: var(--space-lg);
   }
 
   li {
-    margin-bottom: 0.35rem;
+    margin-bottom: var(--space-2xs);
   }
 
   a {
-    color: var(--brand-primary);
-    text-decoration: none;
+    color: var(--color-accent);
+    text-decoration: underline;
+    text-underline-offset: 0.16em;
     font-weight: 500;
   }
 
-  a:hover {
-    text-decoration: underline;
+  @media (hover: hover) {
+    a:hover {
+      color: var(--color-accent-hover);
+    }
   }
 
   .privacy-footer {
-    margin-top: 2rem;
-    padding-top: 1.25rem;
-    border-top: 1px solid var(--border);
+    margin-top: var(--space-xl);
+    padding-top: var(--space-md);
+    border-top: var(--rule-bar) solid var(--color-ink);
     display: flex;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 1rem;
-    font-size: 0.92rem;
+    gap: var(--space-md);
+    font-size: var(--text-sm);
   }
 </style>

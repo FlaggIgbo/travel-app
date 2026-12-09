@@ -460,7 +460,7 @@
 </script>
 
 <svelte:head>
-  <title>Flights — Travel App</title>
+  <title>Flights | Travel App</title>
 </svelte:head>
 
 <div class="search-page">
@@ -595,14 +595,14 @@
               class:active={searchMode === 'ai'}
               onclick={() => (searchMode = 'ai')}
             >
-              ✨ AI Search
+              AI Search
             </button>
           </div>
         </div>
 
         <datalist id="airport-options">
           {#each AIRPORTS as ap}
-            <option value={ap.code}>{ap.code} — {ap.label}</option>
+            <option value={ap.code}>{ap.code}: {ap.label}</option>
           {/each}
         </datalist>
 
@@ -703,7 +703,7 @@
           <div class="ai-prompt-box ai-mode-active">
             <div class="ai-prompt-header">
               <label for="ai-flight-query" class="ai-prompt-title">
-                <span aria-hidden="true">✨</span> AI Natural Language Flight Search
+                AI Natural Language Flight Search
               </label>
             </div>
             <div class="ai-prompt-input-row">
@@ -749,7 +749,7 @@
                 : 'Car rental search is currently preview-only — running Search Cars will find flights to your pick-up city.'}
             </span>
             <a href={activeVertical === 'stays' ? '/bookings' : '/route-finder'} class="vertical-hint-link">
-              {activeVertical === 'stays' ? 'Go to Bookings Hub →' : 'Open Route Finder →'}
+              {activeVertical === 'stays' ? 'Go to Bookings Hub' : 'Open Route Finder'}
             </a>
           </div>
         {/if}
@@ -763,15 +763,14 @@
     <div class="results-container">
       {#if bookingSuccessMessage}
         <div class="toast-success" role="status" aria-live="polite">
-          <span>✓ {bookingSuccessMessage}</span>
-          <a href="/bookings" class="view-bookings-link">View in Bookings →</a>
+          <span>{bookingSuccessMessage}</span>
+          <a href="/bookings" class="view-bookings-link">View in Bookings</a>
         </div>
       {/if}
 
       {#if error}
         <div class="error-banner" role="alert">
           <div class="error-banner-copy">
-            <span aria-hidden="true">⚠️</span>
             <span>{error}</span>
           </div>
           <button type="button" class="retry-btn" onclick={() => handleLLMFlightSearch()}>
@@ -828,7 +827,7 @@
             <span class="route-badge">{searchResponse.queryIntent.origin} ➔ {searchResponse.queryIntent.destination} ({searchResponse.queryIntent.cabinClass})</span>
           </div>
           <p class="summary-text">{searchResponse.summary}</p>
-          <p class="reasoning-text">💡 <strong>Why this recommendation:</strong> {searchResponse.reasoning}</p>
+          <p class="reasoning-text"><strong>Why this recommendation:</strong> {searchResponse.reasoning}</p>
 
           {#if searchResponse.suggestedFollowUps && searchResponse.suggestedFollowUps.length > 0}
             <div class="follow-ups">
@@ -978,12 +977,17 @@
             <!-- Track Prices Toggle Banner -->
             <div class="track-prices-banner">
               <div class="track-prices-copy">
-                <span class="track-icon" aria-hidden="true">🔔</span>
+                <span class="track-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+                    <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/>
+                    <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>
+                  </svg>
+                </span>
                 <div>
-                  <strong>Track Prices for {origin || searchResponse.queryIntent.origin} → {destination || searchResponse.queryIntent.destination}</strong>
+                  <strong>Track Prices for {origin || searchResponse.queryIntent.origin} to {destination || searchResponse.queryIntent.destination}</strong>
                   <p>
                     {trackPricesEnabled
-                      ? 'Price alerts active — we will watch fare drops for your dates.'
+                      ? 'Price alerts active: we will watch fare drops for your dates.'
                       : 'Get notified when fares drop or rise for this itinerary.'}
                   </p>
                 </div>
@@ -1038,7 +1042,12 @@
             <!-- Horizontal Itinerary Cards List -->
             {#if filteredResults.length === 0}
               <div class="empty-filter-state">
-                <div class="empty-icon" aria-hidden="true">🧭</div>
+                <div class="empty-icon" aria-hidden="true">
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+                    <circle cx="12" cy="12" r="10"/>
+                    <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
+                  </svg>
+                </div>
                 <h3>No itineraries match your active filters</h3>
                 <p>Try widening your max price, allowing 1+ stops, or resetting all filters.</p>
                 <button type="button" class="reset-cta-btn" onclick={resetFilters}>
@@ -1137,7 +1146,7 @@
                               rel="noopener noreferrer"
                               class="save-booking-btn"
                             >
-                              View Deal ↗
+                              View Deal
                             </a>
                           {/if}
                         </div>
@@ -1146,7 +1155,6 @@
 
                     {#if flight.llmRecommendationReason}
                       <div class="card-footer-ai">
-                        <span class="sparkle-tiny">✨</span>
                         <span class="ai-commentary">{flight.llmRecommendationReason}</span>
                       </div>
                     {/if}
@@ -1170,7 +1178,7 @@
             <h2 id="popular-deals-heading">Popular Route Deals</h2>
             <p class="deals-subtitle">Explore trending city pairs with live starting fares.</p>
           </div>
-          <a href="/route-finder" class="deals-explore-link">Ask AI Route Finder →</a>
+          <a href="/route-finder" class="deals-explore-link">Ask AI Route Finder</a>
         </div>
 
         <div class="deals-grid">
@@ -1180,22 +1188,16 @@
               class="deal-card"
               onclick={() => handleSelectDestinationDeal(deal)}
             >
-              <div class="deal-media" style:background={deal.gradient}>
-                <svg class="deal-skyline" viewBox="0 0 320 180" fill="none" aria-hidden="true">
-                  <path d="M0 140 L36 140 L36 96 L58 96 L58 140 L76 140 L76 68 L98 68 L98 140 L122 140 L122 86 L146 86 L146 140 L172 140 L172 52 L196 52 L196 140 L220 140 L220 92 L248 92 L248 140 L272 140 L272 78 L296 78 L296 140 L320 140 L320 180 L0 180 Z" fill="rgba(255,255,255,0.12)" />
-                  <circle cx="268" cy="42" r="16" fill="rgba(255,255,255,0.16)" />
-                </svg>
-                <div class="deal-overlay">
+              <div class="deal-plate wf-plate">
+                <div class="deal-plate-top">
                   <span class="deal-overlay-badge">{deal.badge}</span>
-                  <div class="deal-overlay-codes tabular-nums">{deal.originCode} → {deal.destCode}</div>
+                  <span class="deal-plate-fare wf-figure tabular-nums">${deal.startingPrice}</span>
                 </div>
+                <div class="deal-overlay-codes tabular-nums">{deal.originCode} → {deal.destCode}</div>
               </div>
               <div class="deal-body">
                 <div class="deal-title-row">
                   <span class="deal-route-title">{deal.routeTitle}</span>
-                  <span class="deal-price tabular-nums">
-                    <span class="deal-from">from</span> ${deal.startingPrice}
-                  </span>
                 </div>
                 <p class="deal-meta tabular-nums">{deal.meta}</p>
               </div>
@@ -1215,21 +1217,21 @@
   }
 
   .hero-section {
-    background: linear-gradient(180deg, var(--surface) 0%, var(--bg) 100%);
-    padding: 2.5rem 1.5rem 2rem;
-    border-bottom: 1px solid var(--border);
+    background: var(--color-paper-2);
+    padding: var(--space-xl) var(--gutter) var(--space-lg);
+    border-bottom: var(--rule-bar) solid var(--color-ink);
   }
 
   .hero-container {
-    max-width: 1100px;
+    max-width: var(--container);
     margin: 0 auto;
   }
 
   .hero-title {
-    font-size: 2.2rem;
+    font-size: var(--text-3xl);
     font-weight: 800;
-    margin-bottom: 0.5rem;
-    letter-spacing: -0.5px;
+    margin-bottom: var(--space-xs);
+    letter-spacing: var(--tracking-display);
   }
 
   .hero-subtitle {
@@ -1242,12 +1244,12 @@
   .vertical-tabs {
     display: inline-flex;
     align-items: center;
-    gap: 0.35rem;
-    margin-bottom: 0.9rem;
-    padding: 0.25rem;
-    background-color: var(--surface-alt);
-    border: 1px solid var(--border);
-    border-radius: 999px;
+    gap: 0;
+    margin-bottom: var(--space-md);
+    padding: 0;
+    background-color: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
     flex-wrap: wrap;
   }
 
@@ -1255,37 +1257,36 @@
     position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 0.45rem;
-    padding: 0.5rem 1rem;
-    border: none;
-    border-radius: 999px;
+    gap: var(--space-xs);
+    min-height: 40px;
+    padding: var(--space-xs) var(--space-md);
+    border: var(--rule-bar) solid transparent;
+    border-radius: var(--radius-card);
     background: transparent;
-    color: var(--text-muted);
-    font-size: 0.9rem;
-    font-weight: 600;
+    color: var(--color-ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
     cursor: pointer;
-    transition: color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+    transition: color var(--dur-micro) steps(1), background-color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1);
   }
 
-  .vertical-tab:hover {
-    color: var(--text);
+  @media (hover: hover) {
+    .vertical-tab:hover {
+      color: var(--color-ink);
+      background-color: var(--color-paper-3);
+    }
   }
 
   .vertical-tab.active {
-    background-color: var(--surface);
-    color: var(--brand-primary);
-    box-shadow: var(--shadow-sm);
+    background-color: var(--color-ink);
+    border-color: var(--color-ink);
+    color: var(--color-paper);
+    font-weight: 800;
   }
 
   .vertical-tab.active::after {
-    content: '';
-    position: absolute;
-    left: 22%;
-    right: 22%;
-    bottom: 2px;
-    height: 2px;
-    border-radius: 2px;
-    background-color: var(--brand-primary);
+    display: none;
   }
 
   .vertical-icon {
@@ -1295,11 +1296,10 @@
   }
 
   .search-box {
-    background-color: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    padding: 1.25rem 1.35rem 1.35rem;
-    box-shadow: var(--shadow-md);
+    background-color: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    padding: var(--space-lg);
   }
 
   .search-toolbar {
@@ -1318,21 +1318,21 @@
   }
 
   .select-pill {
-    background-color: var(--surface-alt);
-    color: var(--text);
-    border: 1px solid var(--border);
-    padding: 0.35rem 0.75rem;
-    border-radius: 999px;
-    font-size: 0.82rem;
-    font-weight: 600;
+    background-color: var(--color-paper-2);
+    color: var(--color-ink);
+    border: var(--rule-hair) solid var(--color-ink-rule);
+    min-height: 36px;
+    padding: var(--space-2xs) var(--space-sm);
+    border-radius: var(--radius-pill);
+    font-size: var(--text-xs);
+    font-weight: 500;
     cursor: pointer;
-    transition: border-color 0.15s ease, background-color 0.15s ease;
+    transition: border-color var(--dur-micro) steps(1), background-color var(--dur-micro) steps(1);
   }
 
-  .select-pill:hover,
-  .select-pill:focus {
-    border-color: var(--border-focus);
-    outline: none;
+  .select-pill:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
   }
 
   /* Unified Horizontal Search Bar */
@@ -1340,10 +1340,9 @@
     display: grid;
     grid-template-columns: minmax(0, 1.15fr) 0px minmax(0, 1.15fr) minmax(0, 0.95fr) minmax(0, 0.95fr) auto;
     align-items: stretch;
-    background-color: var(--surface);
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-sm);
+    background-color: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
     overflow: visible;
   }
 
@@ -1387,38 +1386,37 @@
   }
 
   .card-label {
-    font-size: 0.8rem;
-    font-weight: 700;
-    color: var(--text-muted);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--color-muted);
   }
 
   .mode-toggle {
     display: inline-flex;
-    padding: 0.2rem;
-    background-color: var(--surface-alt);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    gap: 0.2rem;
+    padding: var(--space-3xs);
+    background-color: var(--color-paper-2);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    gap: var(--space-3xs);
   }
 
   .mode-btn {
     border: none;
     background: transparent;
-    color: var(--text-muted);
-    font-size: 0.82rem;
-    font-weight: 600;
-    padding: 0.3rem 0.75rem;
-    border-radius: 999px;
+    color: var(--color-ink-2);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    white-space: nowrap;
+    padding: var(--space-xs) var(--space-sm);
+    border-radius: var(--radius-card);
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color var(--dur-micro) steps(1), color var(--dur-micro) steps(1);
   }
 
   .mode-btn.active {
-    background-color: var(--surface);
-    color: var(--brand-primary);
-    box-shadow: var(--shadow-sm);
+    background-color: var(--color-ink);
+    color: var(--color-paper);
+    font-weight: 800;
   }
 
   .collapsed-search-bar {
@@ -1501,39 +1499,39 @@
   }
 
   .swap-btn {
-    background-color: var(--surface);
-    border: 1px solid var(--border-strong);
-    color: var(--text);
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
+    background-color: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    color: var(--color-ink);
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-card);
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    font-size: 1rem;
-    box-shadow: var(--shadow-sm);
-    transition: all 0.15s ease;
+    font-size: var(--text-md);
+    transition: background-color var(--dur-micro) steps(1), color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1);
     flex-shrink: 0;
   }
 
-  .swap-btn:hover {
-    border-color: var(--brand-primary);
-    color: var(--brand-primary);
-    transform: rotate(180deg);
+  @media (hover: hover) {
+    .swap-btn:hover {
+      border-color: var(--color-accent);
+      background-color: var(--color-accent-soft);
+      color: var(--color-accent);
+    }
   }
 
   .search-submit-btn {
-    background-color: var(--brand-cta);
-    color: #ffffff;
+    background-color: var(--color-accent);
+    color: var(--color-accent-ink);
     border: none;
-    padding: 0 1.75rem;
-    border-top-right-radius: calc(var(--radius-md) - 1px);
-    border-bottom-right-radius: calc(var(--radius-md) - 1px);
-    font-size: 1rem;
-    font-weight: 700;
+    padding: 0 var(--space-lg);
+    border-radius: var(--radius-card);
+    font-size: var(--text-md);
+    font-weight: 800;
     cursor: pointer;
-    transition: background-color 0.15s ease;
+    transition: background-color var(--dur-micro) steps(1);
     white-space: nowrap;
   }
 
@@ -1624,11 +1622,9 @@
   }
 
   .ai-prompt-title {
-    font-size: 0.85rem;
-    font-weight: 700;
-    color: var(--brand-primary);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
+    font-size: var(--text-sm);
+    font-weight: 800;
+    color: var(--color-accent);
   }
 
   .ai-prompt-input-row {
@@ -1664,14 +1660,14 @@
   }
 
   .prompt-chip {
-    background-color: var(--surface-alt);
-    border: 1px solid var(--border);
-    color: var(--text-muted);
-    padding: 0.25rem 0.65rem;
-    border-radius: 14px;
-    font-size: 0.75rem;
+    background-color: var(--color-paper-2);
+    border: var(--rule-hair) solid var(--color-ink-rule);
+    color: var(--color-ink-2);
+    padding: var(--space-2xs) var(--space-sm);
+    border-radius: var(--radius-pill);
+    font-size: var(--text-xs);
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1), background-color var(--dur-micro) steps(1);
   }
 
   .prompt-chip:hover {
@@ -1741,37 +1737,37 @@
     cursor: pointer;
   }
 
-  .retry-btn:hover {
-    background-color: var(--color-price-rise);
-    color: #ffffff;
+  @media (hover: hover) {
+    .retry-btn:hover {
+      background-color: var(--color-error);
+      color: var(--color-accent-ink);
+    }
   }
 
   /* AI Summary Card */
   .ai-summary-card {
-    background-color: var(--surface);
-    border: 1px solid var(--border);
-    border-left: 4px solid var(--brand-primary);
-    border-radius: var(--radius-md);
-    padding: 1.25rem;
+    background-color: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    padding: var(--space-md);
     display: flex;
     flex-direction: column;
-    gap: 0.6rem;
+    gap: var(--space-xs);
   }
 
   .summary-header {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
+    gap: var(--space-sm);
   }
 
   .badge-ai {
-    background-color: var(--brand-primary);
-    color: #ffffff;
-    font-size: 0.75rem;
+    background-color: var(--color-accent);
+    color: var(--color-accent-ink);
+    font-size: var(--text-xs);
     font-weight: 800;
-    padding: 2px 8px;
-    border-radius: 4px;
-    letter-spacing: 0.5px;
+    padding: var(--space-2xs) var(--space-xs);
+    border-radius: var(--radius-card);
   }
 
   .route-badge {
@@ -1799,10 +1795,9 @@
   }
 
   .follow-up-title {
-    font-size: 0.75rem;
-    color: var(--text-muted);
-    text-transform: uppercase;
-    font-weight: 700;
+    font-size: var(--text-xs);
+    color: var(--color-muted);
+    font-weight: 800;
   }
 
   .follow-up-chips {
@@ -1836,14 +1831,13 @@
   .filter-sidebar {
     position: sticky;
     top: 4.5rem;
-    background-color: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    padding: 1.15rem;
-    box-shadow: var(--shadow-sm);
+    background-color: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    padding: var(--space-md);
     display: flex;
     flex-direction: column;
-    gap: 1.1rem;
+    gap: var(--space-md);
   }
 
   .filter-header {
@@ -1855,16 +1849,18 @@
   }
 
   .filter-header h2 {
-    font-size: 1rem;
-    font-weight: 700;
+    font-size: var(--text-md);
+    font-weight: 800;
+    text-wrap: balance;
   }
 
   .reset-filters-btn {
     background: transparent;
     border: none;
-    color: var(--brand-primary);
-    font-size: 0.8rem;
-    font-weight: 700;
+    color: var(--color-accent);
+    font-size: var(--text-xs);
+    font-weight: 800;
+    white-space: nowrap;
     cursor: pointer;
   }
 
@@ -1886,11 +1882,9 @@
   }
 
   .filter-group-title {
-    font-size: 0.78rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: 800;
+    color: var(--color-ink-2);
   }
 
   .filter-label-row {
@@ -1947,16 +1941,16 @@
   }
 
   .time-chip {
-    background-color: var(--surface-alt);
-    border: 1px solid var(--border);
-    color: var(--text-muted);
-    padding: 0.35rem 0.5rem;
-    border-radius: var(--radius-sm);
-    font-size: 0.75rem;
-    font-weight: 600;
+    background-color: var(--color-paper-2);
+    border: var(--rule-hair) solid var(--color-ink-rule);
+    color: var(--color-ink-2);
+    padding: var(--space-xs) var(--space-xs);
+    border-radius: var(--radius-card);
+    font-size: var(--text-xs);
+    font-weight: 500;
     cursor: pointer;
     text-align: center;
-    transition: all 0.15s ease;
+    transition: color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1), background-color var(--dur-micro) steps(1);
   }
 
   .time-chip:hover {
@@ -2028,23 +2022,22 @@
   }
 
   .toggle-track {
-    width: 42px;
+    width: 44px;
     height: 24px;
-    border-radius: 999px;
-    background-color: var(--border-strong);
-    padding: 3px;
+    border-radius: var(--radius-pill);
+    background-color: var(--color-ink-rule);
+    padding: var(--space-2xs);
     display: inline-flex;
     align-items: center;
-    transition: background-color 0.15s ease;
+    transition: background-color var(--dur-micro) steps(1);
   }
 
   .toggle-thumb {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background-color: #ffffff;
-    box-shadow: var(--shadow-sm);
-    transition: transform 0.15s ease;
+    width: 16px;
+    height: 16px;
+    border-radius: var(--radius-pill);
+    background-color: var(--color-paper-3);
+    transition: transform var(--dur-micro) var(--ease-out);
   }
 
   .toggle-switch input:checked + .toggle-track {
@@ -2082,16 +2075,17 @@
   .sort-tab {
     background: transparent;
     border: none;
-    padding: 0.65rem 1.15rem;
+    padding: var(--space-sm) var(--space-md);
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     justify-content: center;
     text-align: left;
-    gap: 0.15rem;
+    gap: var(--space-3xs);
+    white-space: nowrap;
     cursor: pointer;
-    border-right: 1px solid var(--border);
-    transition: background-color 0.15s ease;
+    border-right: var(--rule-hair) solid var(--color-rule);
+    transition: background-color var(--dur-micro) steps(1);
     min-width: 0;
   }
 
@@ -2164,16 +2158,17 @@
   }
 
   .reset-cta-btn {
-    margin-top: 0.35rem;
-    background-color: var(--brand-primary);
-    color: #ffffff;
-    border: none;
-    padding: 0.55rem 1.15rem;
-    border-radius: var(--radius-sm);
-    font-size: 0.85rem;
-    font-weight: 700;
+    margin-top: var(--space-xs);
+    background-color: var(--color-accent);
+    color: var(--color-accent-ink);
+    border: var(--rule-bar) solid var(--color-accent);
+    min-height: 40px;
+    padding: var(--space-xs) var(--space-md);
+    border-radius: var(--radius-card);
+    font-size: var(--text-sm);
+    font-weight: 800;
     cursor: pointer;
-    transition: background-color 0.15s ease;
+    transition: background-color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1);
   }
 
   .reset-cta-btn:hover {
@@ -2188,20 +2183,20 @@
   }
 
   .flight-card {
-    background-color: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    padding: 1.15rem 1.35rem;
+    background-color: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    padding: var(--space-md) var(--space-lg);
     display: flex;
     flex-direction: column;
-    gap: 0.85rem;
-    box-shadow: var(--shadow-sm);
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    gap: var(--space-sm);
+    transition: border-color var(--dur-micro) steps(1);
   }
 
-  .flight-card:hover {
-    border-color: var(--border-focus);
-    box-shadow: var(--shadow-md);
+  @media (hover: hover) {
+    .flight-card:hover {
+      border-color: var(--color-accent);
+    }
   }
 
   .deal-badges-row {
@@ -2415,18 +2410,19 @@
   }
 
   .view-deal-btn {
-    background-color: var(--brand-cta);
-    color: #ffffff;
-    border: none;
-    padding: 0.5rem 0.95rem;
-    border-radius: var(--radius-sm);
-    font-weight: 700;
-    font-size: 0.85rem;
+    background-color: var(--color-accent);
+    color: var(--color-accent-ink);
+    border: var(--rule-bar) solid var(--color-accent);
+    min-height: 40px;
+    padding: var(--space-xs) var(--space-md);
+    border-radius: var(--radius-card);
+    font-weight: 800;
+    font-size: var(--text-sm);
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: background-color 0.15s ease;
+    transition: background-color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1);
     white-space: nowrap;
   }
 
@@ -2463,14 +2459,19 @@
     color: var(--text-muted);
   }
 
-  .sparkle-tiny {
-    color: var(--brand-primary);
-  }
-
   /* Skeleton Loading State */
   @keyframes shimmer {
     0% { background-position: 200% 0; }
     100% { background-position: -200% 0; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .skeleton-line,
+    .skeleton-logo,
+    .skeleton-btn,
+    .skeleton-bar {
+      animation: none;
+    }
   }
 
   .skeleton-line,
@@ -2579,119 +2580,130 @@
     }
   }
 
-  /* Popular Route Deals (16:9 Grid) */
+  /* Popular Route Deals (Wayfind Departure Plates) */
   .deals-section {
-    margin-top: 1.5rem;
+    margin-top: var(--space-lg);
     display: flex;
     flex-direction: column;
-    gap: 1rem;
+    gap: var(--space-md);
   }
 
   .deals-header {
     display: flex;
     justify-content: space-between;
     align-items: flex-end;
-    gap: 1rem;
+    gap: var(--space-md);
     flex-wrap: wrap;
   }
 
   .deals-header h2 {
-    font-size: 1.35rem;
+    font-size: var(--text-xl);
     font-weight: 800;
-    letter-spacing: -0.02em;
+    letter-spacing: var(--tracking-display);
+    text-wrap: balance;
   }
 
   .deals-subtitle {
-    font-size: 0.9rem;
-    color: var(--text-muted);
-    margin-top: 0.2rem;
+    font-size: var(--text-sm);
+    color: var(--color-ink-2);
+    margin-top: var(--space-2xs);
   }
 
   .deals-explore-link {
-    font-size: 0.85rem;
-    font-weight: 700;
-    color: var(--brand-primary);
+    font-size: var(--text-sm);
+    font-weight: 800;
+    color: var(--color-ink);
+    text-decoration: underline;
+    text-underline-offset: 0.16em;
   }
 
-  .deals-explore-link:hover {
-    text-decoration: underline;
+  @media (hover: hover) {
+    .deals-explore-link:hover {
+      color: var(--color-accent);
+    }
   }
 
   .deals-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 1rem;
+    gap: var(--space-md);
   }
 
   .deal-card {
-    background-color: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
+    background-color: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
     overflow: hidden;
     text-align: left;
     cursor: pointer;
-    box-shadow: var(--shadow-sm);
-    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    transition: border-color var(--dur-micro) steps(1), background-color var(--dur-micro) steps(1);
     display: flex;
     flex-direction: column;
     padding: 0;
   }
 
-  .deal-card:hover {
-    transform: translateY(-2px);
-    border-color: var(--border-focus);
-    box-shadow: var(--shadow-md);
+  @media (hover: hover) {
+    .deal-card:hover {
+      border-color: var(--color-accent);
+    }
   }
 
-  .deal-media {
-    position: relative;
+  .deal-plate {
     width: 100%;
-    aspect-ratio: 16 / 9;
-    overflow: hidden;
-  }
-
-  .deal-skyline {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-  }
-
-  .deal-overlay {
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(180deg, rgba(15, 23, 42, 0.08) 0%, rgba(15, 23, 42, 0.82) 100%);
-    padding: 0.75rem;
+    padding: var(--space-md);
+    border: none;
+    border-bottom: var(--rule-bar) solid var(--color-ink);
     display: flex;
     flex-direction: column;
+    gap: var(--space-md);
+  }
+
+  .deal-plate-top {
+    display: flex;
+    align-items: center;
     justify-content: space-between;
+    gap: var(--space-xs);
   }
 
   .deal-overlay-badge {
-    align-self: flex-start;
-    background-color: rgba(15, 23, 42, 0.72);
-    color: #F8FAFC;
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    font-size: 0.7rem;
-    font-weight: 700;
-    padding: 0.15rem 0.55rem;
-    border-radius: 999px;
-    backdrop-filter: blur(4px);
+    background-color: transparent;
+    color: var(--color-paper);
+    border: var(--rule-hair) solid var(--color-ink-rule);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    padding: var(--space-3xs) var(--space-xs);
+    border-radius: var(--radius-card);
+    white-space: nowrap;
+  }
+
+  .deal-plate-fare {
+    font-size: var(--text-xl);
+    font-weight: 800;
+    line-height: 1;
   }
 
   .deal-overlay-codes {
-    color: #FFFFFF;
+    color: var(--color-paper);
     font-family: var(--font-display);
-    font-size: 1.05rem;
+    font-size: var(--text-lg);
     font-weight: 800;
-    letter-spacing: 0.02em;
+    letter-spacing: var(--tracking-display);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .deal-overlay-badge {
+      color: var(--color-ink);
+    }
+    .deal-overlay-codes {
+      color: var(--color-ink);
+    }
   }
 
   .deal-body {
-    padding: 0.85rem 1rem 1rem;
+    padding: var(--space-md);
     display: flex;
     flex-direction: column;
-    gap: 0.3rem;
+    gap: var(--space-2xs);
   }
 
   .deal-title-row {
@@ -2705,19 +2717,6 @@
     font-size: 0.95rem;
     font-weight: 700;
     color: var(--text);
-  }
-
-  .deal-price {
-    font-size: 1rem;
-    font-weight: 800;
-    color: var(--brand-primary);
-    white-space: nowrap;
-  }
-
-  .deal-from {
-    font-size: 0.72rem;
-    font-weight: 600;
-    color: var(--text-muted);
   }
 
   .deal-meta {

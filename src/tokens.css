@@ -1,0 +1,137 @@
+:root {
+  color-scheme: light dark;
+  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px; --space-4xl: 144px;
+  --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.2rem; --text-xl: 1.44rem; --text-2xl: 1.728rem; --text-3xl: 2.074rem;
+  --text-display-s: 1.44rem; --text-display: 1.728rem; --text-section: 1.2rem; --text-title: 1rem; --text-lead: 1rem;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
+  --container: 1440px; --gutter: 64px; --gap-columns: 32px; --section-gap-s: 120px; --section-gap: 144px; --section-gap-l: 176px;
+  --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
+
+  /* Wayfind (platform colourway — light) */
+  --color-paper: oklch(95.5% 0.006 250);
+  --color-paper-2: oklch(91% 0.009 250);
+  --color-paper-3: oklch(99.5% 0.005 250);
+  --color-ink: oklch(16% 0.014 262);
+  --color-ink-2: oklch(29% 0.014 262);
+  --color-muted: oklch(47% 0.016 260);
+  --color-rule: oklch(80% 0.011 250);
+  --color-ink-rule: oklch(34% 0.014 262);
+  --color-accent: oklch(44% 0.22 264);
+  --color-accent-hover: oklch(38% 0.22 264);
+  --color-accent-soft: oklch(93% 0.04 264);
+  --color-accent-2: oklch(81% 0.16 82);
+  --color-accent-ink: oklch(99.5% 0.003 250);
+  --color-focus: oklch(44% 0.22 264);
+
+  /* Semantic Status & Travel Tokens (OKLCH, Wayfind-tuned) */
+  --color-error: oklch(52% 0.19 27);
+  --color-error-soft: oklch(93% 0.04 27);
+  --color-success: oklch(46% 0.14 150);
+  --color-success-soft: oklch(93% 0.04 150);
+  --color-warning: oklch(56% 0.16 68);
+  --color-warning-soft: oklch(94% 0.05 82);
+  --color-info: oklch(51% 0.22 264);
+  --color-info-soft: oklch(93% 0.04 264);
+  --color-deal-best: oklch(48% 0.12 185);
+  --color-deal-best-bg: oklch(93% 0.03 185);
+
+  /* Seat Map & Route Surface Tokens */
+  --color-seat-avail: oklch(99.5% 0.005 250);
+  --color-seat-occupied: oklch(89% 0.01 250);
+  --color-seat-preferred: oklch(94% 0.05 82);
+  --color-seat-preferred-border: oklch(68% 0.15 78);
+  --color-seat-legroom: oklch(93% 0.04 264);
+  --color-backdrop: oklch(12% 0.014 262 / 0.68);
+  --color-plate-shadow: oklch(8% 0.01 260 / 0.45);
+
+  /* Typography, Radii & Rules */
+  --font-display: "Chivo Mono", ui-monospace, monospace;
+  --font-body: var(--font-display);
+  --font-outlier: var(--font-body);
+  --radius-card: 0;
+  --radius-pill: 999px;
+  --rule-hair: 1px;
+  --rule-bar: 2px;
+  --shadow-card: 0 24px 40px -24px oklch(8% 0.01 260 / 0.6);
+  --tracking-display: -0.03em;
+  --display-weight: 800;
+
+  /* Compatibility Aliases for Existing App Components */
+  --bg: var(--color-paper);
+  --surface: var(--color-paper-3);
+  --surface-alt: var(--color-paper-2);
+  --surface-elevated: var(--color-paper-3);
+  --border: var(--color-rule);
+  --border-strong: var(--color-ink);
+  --border-focus: var(--color-focus);
+  --text: var(--color-ink);
+  --text-muted: var(--color-ink-2);
+  --text-subtle: var(--color-muted);
+  --brand-primary: var(--color-accent);
+  --brand-primary-hover: var(--color-accent-hover);
+  --brand-primary-soft: var(--color-accent-soft);
+  --brand-cta: var(--color-accent);
+  --brand-cta-hover: var(--color-accent-hover);
+  --brand-cta-soft: var(--color-accent-soft);
+  --success: var(--color-success);
+  --success-soft: var(--color-success-soft);
+  --warning: var(--color-warning);
+  --warning-soft: var(--color-warning-soft);
+  --danger: var(--color-error);
+  --danger-soft: var(--color-error-soft);
+  --info: var(--color-info);
+  --info-soft: var(--color-info-soft);
+  --color-price-drop: var(--color-success);
+  --color-price-drop-bg: var(--color-success-soft);
+  --color-price-rise: var(--color-error);
+  --color-price-rise-bg: var(--color-error-soft);
+  --color-nonstop: var(--color-accent);
+  --color-nonstop-bg: var(--color-accent-soft);
+  --font-sans: var(--font-body);
+  --shadow-sm: none;
+  --shadow-md: var(--shadow-card);
+  --shadow-lg: var(--shadow-card);
+  --radius-sm: var(--radius-card);
+  --radius-md: var(--radius-card);
+  --radius-lg: var(--radius-card);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* Wayfind (night colourway — dark) */
+    --color-paper: oklch(15% 0.012 262);
+    --color-paper-2: oklch(20% 0.014 262);
+    --color-paper-3: oklch(24% 0.014 262);
+    --color-ink: oklch(96% 0.005 250);
+    --color-ink-2: oklch(82% 0.009 250);
+    --color-muted: oklch(64% 0.012 255);
+    --color-rule: oklch(31% 0.014 262);
+    --color-ink-rule: oklch(44% 0.014 262);
+    --color-accent: oklch(62% 0.2 264);
+    --color-accent-hover: oklch(68% 0.19 264);
+    --color-accent-soft: oklch(28% 0.08 264);
+    --color-accent-2: oklch(81% 0.16 82);
+    --color-accent-ink: oklch(99.5% 0.003 250);
+    --color-focus: oklch(62% 0.2 264);
+
+    --color-error: oklch(72% 0.17 27);
+    --color-error-soft: oklch(26% 0.07 27);
+    --color-success: oklch(74% 0.15 150);
+    --color-success-soft: oklch(26% 0.06 150);
+    --color-warning: oklch(81% 0.16 82);
+    --color-warning-soft: oklch(28% 0.06 82);
+    --color-info: oklch(62% 0.2 264);
+    --color-info-soft: oklch(28% 0.08 264);
+    --color-deal-best: oklch(74% 0.13 185);
+    --color-deal-best-bg: oklch(26% 0.05 185);
+
+    --color-seat-avail: oklch(20% 0.014 262);
+    --color-seat-occupied: oklch(28% 0.014 262);
+    --color-seat-preferred: oklch(28% 0.06 82);
+    --color-seat-preferred-border: oklch(78% 0.15 82);
+    --color-seat-legroom: oklch(28% 0.08 264);
+    --color-backdrop: oklch(6% 0.01 262 / 0.78);
+    --color-plate-shadow: oklch(4% 0.01 262 / 0.7);
+  }
+}

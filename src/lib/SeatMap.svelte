@@ -26,8 +26,8 @@
           sec.right[0] === parsedSeat.col ||
           (sec.center && (sec.center[0] === parsedSeat.col || sec.center[sec.center.length - 1] === parsedSeat.col));
         const pos = isLeftEdge || isRightEdge ? 'Window' : isAisle ? 'Aisle' : 'Middle';
-        const exit = seatMap.exitRows?.includes(parsedSeat.row) ? ' · Exit Row' : '';
-        return `${sec.name} · ${pos}${exit}`;
+        const exit = seatMap.exitRows?.includes(parsedSeat.row) ? ', exit row' : '';
+        return `${sec.name}, ${pos}${exit}`;
       }
     }
     return null;
@@ -45,16 +45,16 @@
 <div class="seatmap-panel">
   <div class="seatmap-header">
     <div class="seatmap-title-group">
-      <span class="seatmap-title">Aircraft Seat Map · {seatMap.aircraftName} ({seatMap.aircraftType})</span>
+      <span class="seatmap-title">Aircraft seat map: {seatMap.aircraftName} ({seatMap.aircraftType})</span>
       {#if parsedSeat && seatPositionLabel}
-        <span class="seatmap-badge">Seat {parsedSeat.row}{parsedSeat.col} · {seatPositionLabel}</span>
+        <span class="seatmap-badge">Seat {parsedSeat.row}{parsedSeat.col} ({seatPositionLabel})</span>
       {:else if seat}
         <span class="seatmap-badge">Seat {seat}</span>
       {/if}
     </div>
     {#if linkUrl}
       <a href={linkUrl} target="_blank" rel="noopener noreferrer" class="aerolopa-link">
-        Full AeroLOPA Map ↗
+        Full AeroLOPA map
       </a>
     {/if}
   </div>
@@ -106,143 +106,144 @@
 
 <style>
   .seatmap-panel {
-    background-color: var(--surface-alt);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 0.75rem 0.85rem;
+    background-color: var(--color-paper-2);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    padding: var(--space-sm) var(--space-md);
     display: flex;
     flex-direction: column;
-    gap: 0.6rem;
+    gap: var(--space-sm);
   }
 
   .seatmap-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.5rem;
+    gap: var(--space-xs);
     flex-wrap: wrap;
   }
 
   .seatmap-title-group {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: var(--space-xs);
     flex-wrap: wrap;
   }
 
   .seatmap-title {
-    font-size: 0.8rem;
-    font-weight: 700;
-    color: var(--text);
+    font-size: var(--text-sm);
+    font-weight: 800;
+    color: var(--color-ink);
   }
 
   .seatmap-badge {
-    font-size: 0.72rem;
-    font-weight: 700;
-    padding: 0.15rem 0.55rem;
-    border-radius: 999px;
-    background-color: var(--brand-primary-soft);
-    color: var(--brand-primary);
+    font-size: var(--text-xs);
+    font-weight: 800;
+    padding: var(--space-2xs) var(--space-xs);
+    border-radius: var(--radius-card);
+    border: var(--rule-hair) solid var(--color-accent);
+    background-color: var(--color-accent-soft);
+    color: var(--color-accent);
   }
 
   .aerolopa-link {
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: var(--brand-primary);
-    text-decoration: none;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--color-ink);
+    text-decoration: underline;
+    text-underline-offset: 0.16em;
   }
 
-  .aerolopa-link:hover {
-    text-decoration: underline;
+  @media (hover: hover) {
+    .aerolopa-link:hover {
+      color: var(--color-accent);
+    }
   }
 
   .seatmap-scroll {
     max-height: 220px;
     overflow-y: auto;
-    padding: 0.35rem;
-    background-color: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    padding: var(--space-xs);
+    background-color: var(--color-paper-3);
+    border: var(--rule-hair) solid var(--color-rule);
+    border-radius: var(--radius-card);
   }
 
   .cabin-fuselage {
     display: flex;
     flex-direction: column;
-    gap: 0.65rem;
+    gap: var(--space-sm);
     align-items: center;
   }
 
   .cabin-section {
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: var(--space-2xs);
     width: 100%;
     max-width: 340px;
   }
 
   .section-label {
-    font-size: 0.68rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--color-muted);
     text-align: center;
-    margin-bottom: 0.1rem;
+    margin-bottom: var(--space-3xs);
   }
 
   .cabin-row {
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 0.35rem;
-    padding: 0.1rem 0.25rem;
-    border-radius: 4px;
+    gap: var(--space-2xs);
+    padding: var(--space-3xs) var(--space-2xs);
+    border-radius: var(--radius-card);
   }
 
   .cabin-row.exit-row {
-    background-color: rgba(251, 188, 4, 0.12);
+    background-color: var(--color-warning-soft);
   }
 
   .row-num {
-    width: 1.4rem;
-    font-size: 0.7rem;
-    color: var(--text-muted);
+    width: 1.5rem;
+    font-size: var(--text-xs);
+    color: var(--color-muted);
     text-align: right;
     font-variant-numeric: tabular-nums;
   }
 
   .seat-group {
     display: flex;
-    gap: 0.2rem;
+    gap: var(--space-3xs);
   }
 
   .aisle-gap {
-    width: 1.8rem;
-    font-size: 0.58rem;
-    font-weight: 700;
-    color: var(--warning);
+    width: 2rem;
+    font-size: var(--text-xs);
+    font-weight: 800;
+    color: var(--color-warning);
     text-align: center;
   }
 
   .seat-cell {
-    width: 1.55rem;
-    height: 1.35rem;
+    width: 1.65rem;
+    height: 1.45rem;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 0.66rem;
-    font-weight: 600;
-    border-radius: 4px;
-    border: 1px solid var(--border);
-    background-color: var(--surface-alt);
-    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    border-radius: var(--radius-card);
+    border: var(--rule-hair) solid var(--color-rule);
+    background-color: var(--color-seat-avail);
+    color: var(--color-ink-2);
   }
 
   .seat-cell.selected {
-    background-color: var(--brand-primary);
-    border-color: var(--brand-primary);
-    color: #ffffff;
-    font-weight: 700;
-    box-shadow: 0 0 0 2px var(--brand-primary-soft);
+    background-color: var(--color-accent);
+    border-color: var(--color-accent);
+    color: var(--color-accent-ink);
+    font-weight: 800;
   }
 </style>

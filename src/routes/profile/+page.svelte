@@ -159,30 +159,36 @@
 </script>
 
 <svelte:head>
-  <title>Profile — Travel App</title>
+  <title>Profile | Travel App</title>
 </svelte:head>
 
 {#if !authState.initialized || authState.loading}
   <div class="auth-gate-wrapper">
     <div class="auth-gate-card">
-      <div class="spinner"></div>
-      <p>Checking your session...</p>
+      <div class="spinner" aria-hidden="true"></div>
+      <p>Checking your session…</p>
     </div>
   </div>
 {:else if !authState.user}
   <div class="auth-gate-wrapper">
     <div class="auth-gate-card">
-      <div class="auth-gate-icon">🪪</div>
+      <div class="auth-gate-icon" aria-hidden="true">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square">
+          <rect x="3" y="5" width="18" height="14"/>
+          <circle cx="9" cy="12" r="2"/>
+          <path d="M14 10h4M14 14h4"/>
+        </svg>
+      </div>
       <h1>Sign in to Manage Your Travel Profile</h1>
       <p class="auth-gate-desc">
         Save your airline frequent-flyer statuses and travel credit cards so bookings automatically calculate baggage perks, seat access, and rewards.
       </p>
       <div class="auth-gate-actions">
-        <button class="btn-primary" onclick={() => startOAuthLogin('google', '/profile')}>Continue with Google</button>
-        <button class="btn-secondary" onclick={() => startOAuthLogin('github', '/profile')}>Continue with GitHub</button>
+        <button type="button" class="btn-primary" onclick={() => startOAuthLogin('google', '/profile')}>Continue with Google</button>
+        <button type="button" class="btn-secondary" onclick={() => startOAuthLogin('github', '/profile')}>Continue with GitHub</button>
       </div>
       {#if authState.demoLoginEnabled}
-        <button class="demo-btn" onclick={() => demoLogin()}>Dev Bypass: Continue as Demo User</button>
+        <button type="button" class="demo-btn" onclick={() => demoLogin()}>Dev Bypass: Continue as Demo User</button>
       {/if}
     </div>
   </div>
@@ -196,15 +202,19 @@
             Manage your airline loyalty tiers and travel credit cards for <strong>{authState.user.name}</strong> ({authState.user.email}).
           </p>
         </div>
-        <a href="/bookings" class="btn-secondary">← Back to Bookings</a>
+        <a href="/bookings" class="btn-secondary">Back to Bookings</a>
       </div>
     </header>
 
     <div class="profile-container">
       {#if toastMessage}
-        <div class="toast-bar">
-          <span>✓ {toastMessage}</span>
-          <button class="toast-close" onclick={() => (toastMessage = null)}>✕</button>
+        <div class="toast-bar" role="status">
+          <span>{toastMessage}</span>
+          <button type="button" class="toast-close" onclick={() => (toastMessage = null)} aria-label="Dismiss notification">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
         </div>
       {/if}
 
@@ -214,7 +224,7 @@
         <div class="profile-grid">
           <!-- Airline Loyalty Programs -->
           <section class="panel">
-            <h2>✈️ Airline Loyalty Programs</h2>
+            <h2>Airline Loyalty Programs</h2>
             <p class="panel-desc">
               Partner airlines in the same alliance (oneworld, Star Alliance, SkyTeam) automatically inherit reciprocal baggage, seat selection, and Avios/miles estimates.
             </p>
@@ -227,8 +237,8 @@
                       <strong>{st.airlineName || st.airlineCode} · {st.tier}</strong>
                       <span class="item-meta">
                         {st.programName}
-                        {#if st.allianceTier} · {formatAllianceTier(st.allianceTier)}{/if}
-                        {#if st.memberNumber} · #{st.memberNumber}{/if}
+                        {#if st.allianceTier}, {formatAllianceTier(st.allianceTier)}{/if}
+                        {#if st.memberNumber}, #{st.memberNumber}{/if}
                       </span>
                     </div>
                     <button type="button" class="btn-remove" onclick={() => deleteLoyaltyStatus(st.id)}>Remove</button>
@@ -236,7 +246,7 @@
                 {/each}
               </div>
             {:else}
-              <div class="empty-box">No airline statuses saved yet (e.g. British Airways · Bronze).</div>
+              <div class="empty-box">No airline statuses saved yet (e.g. British Airways, Bronze).</div>
             {/if}
 
             <form class="add-form loyalty-add-form" onsubmit={saveLoyaltyStatus}>
@@ -281,7 +291,7 @@
 
           <!-- Travel Credit Cards -->
           <section class="panel">
-            <h2>💳 Travel Credit Cards</h2>
+            <h2>Travel Credit Cards</h2>
             <p class="panel-desc">
               Save the cards you book travel with to estimate points, cash value, and built-in trip/baggage protections on every reservation.
             </p>
@@ -300,7 +310,7 @@
                       </div>
                       {#if spec}
                         <span class="item-meta">
-                          {spec.flightMultiplier}x flights · {spec.travelMultiplier}x travel ({spec.pointsCurrency})
+                          {spec.flightMultiplier}x flights, {spec.travelMultiplier}x travel ({spec.pointsCurrency})
                         </span>
                       {/if}
                     </div>
@@ -318,7 +328,7 @@
                 <select bind:value={selectedCardSlug}>
                   {#each cardCatalog as card}
                     <option value={card.slug}>
-                      {card.name} ({card.flightMultiplier}x flights · {card.pointsCurrency})
+                      {card.name} ({card.flightMultiplier}x flights, {card.pointsCurrency})
                     </option>
                   {/each}
                 </select>
@@ -344,215 +354,255 @@
   .profile-page {
     display: flex;
     flex-direction: column;
-    gap: 1.5rem;
-    padding-bottom: 3rem;
+    gap: var(--space-lg);
+    padding-bottom: var(--space-2xl);
   }
 
   .profile-header {
-    background-color: var(--surface);
-    border-bottom: 1px solid var(--border);
-    padding: 2rem 1.5rem;
+    background-color: var(--color-paper-3);
+    border-bottom: var(--rule-bar) solid var(--color-ink);
+    padding: var(--space-xl) var(--gutter);
   }
 
   .header-container,
   .profile-container {
-    max-width: 1100px;
+    max-width: var(--container);
     margin: 0 auto;
     width: 100%;
-    padding: 0 1.5rem;
+    padding: 0 var(--gutter);
   }
 
   .header-container {
+    padding: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 1rem;
+    gap: var(--space-md);
     flex-wrap: wrap;
   }
 
   h1 {
-    margin: 0 0 0.35rem;
-    font-size: 1.65rem;
+    margin: 0 0 var(--space-xs);
+    font-size: var(--text-2xl);
     font-family: var(--font-display);
   }
 
   .subtitle {
     margin: 0;
-    color: var(--text-muted);
-    font-size: 0.92rem;
+    color: var(--color-ink-2);
+    font-size: var(--text-sm);
   }
 
   .profile-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
-    gap: 1.25rem;
+    gap: var(--gap-columns);
   }
 
   .panel {
-    background-color: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    padding: 1.35rem;
+    background-color: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    padding: var(--space-lg);
     display: flex;
     flex-direction: column;
-    gap: 1rem;
-    box-shadow: var(--shadow-sm);
+    gap: var(--space-md);
   }
 
   .panel h2 {
     margin: 0;
-    font-size: 1.15rem;
+    font-size: var(--text-lg);
   }
 
   .panel-desc {
     margin: 0;
-    font-size: 0.85rem;
-    color: var(--text-muted);
-    line-height: 1.45;
+    font-size: var(--text-sm);
+    color: var(--color-ink-2);
+    line-height: 1.5;
   }
 
   .item-list {
     display: flex;
     flex-direction: column;
-    gap: 0.55rem;
+    border-top: var(--rule-bar) solid var(--color-ink);
   }
 
   .saved-item {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.65rem 0.85rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background-color: var(--surface-alt);
+    gap: var(--space-sm);
+    padding: var(--space-sm) 0;
+    border-bottom: var(--rule-hair) solid var(--color-rule);
   }
 
   .item-info {
     display: flex;
     flex-direction: column;
-    gap: 0.2rem;
-    font-size: 0.88rem;
+    gap: var(--space-3xs);
+    font-size: var(--text-sm);
   }
 
   .card-title-row {
     display: flex;
     align-items: center;
-    gap: 0.45rem;
+    gap: var(--space-xs);
   }
 
   .default-pill {
-    font-size: 0.7rem;
-    font-weight: 700;
-    padding: 0.12rem 0.45rem;
-    border-radius: 999px;
-    background-color: var(--brand-primary-soft);
-    color: var(--brand-primary);
+    font-size: var(--text-xs);
+    font-weight: 800;
+    padding: var(--space-3xs) var(--space-xs);
+    border-radius: var(--radius-card);
+    border: var(--rule-hair) solid var(--color-accent);
+    background-color: var(--color-accent-soft);
+    color: var(--color-accent);
   }
 
   .item-meta {
-    font-size: 0.78rem;
-    color: var(--text-muted);
+    font-size: var(--text-xs);
+    color: var(--color-muted);
   }
 
   .empty-box {
-    font-size: 0.84rem;
-    color: var(--text-muted);
-    padding: 0.75rem;
-    border: 1px dashed var(--border);
-    border-radius: var(--radius-sm);
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+    padding: var(--space-sm);
+    border: var(--rule-hair) dashed var(--color-ink-rule);
+    border-radius: var(--radius-card);
   }
 
   .add-form {
     display: flex;
     flex-direction: column;
-    gap: 0.85rem;
-    padding-top: 0.75rem;
-    border-top: 1px solid var(--border);
+    gap: var(--space-md);
+    padding-top: var(--space-md);
+    border-top: var(--rule-bar) solid var(--color-ink);
   }
 
   .form-row {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0.75rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-sm);
   }
 
   .form-group {
     display: flex;
     flex-direction: column;
-    gap: 0.35rem;
-    font-size: 0.82rem;
-    font-weight: 600;
-    color: var(--text-muted);
+    gap: var(--space-2xs);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--color-ink-2);
   }
 
   .form-group input,
   .form-group select {
-    padding: 0.55rem 0.7rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background-color: var(--surface);
-    color: var(--text);
-    font-size: 0.88rem;
+    min-height: 40px;
+    padding: var(--space-xs) var(--space-sm);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    background-color: var(--color-paper-3);
+    color: var(--color-ink);
+    font-size: var(--text-sm);
+    outline: 2px solid transparent;
+    outline-offset: -3px;
+  }
+
+  .form-group input:focus-visible,
+  .form-group select:focus-visible {
+    outline-color: var(--color-focus);
   }
 
   .checkbox-row {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    font-size: 0.85rem;
-    color: var(--text);
+    gap: var(--space-xs);
+    font-size: var(--text-sm);
+    color: var(--color-ink);
     cursor: pointer;
   }
 
   .btn-primary {
-    padding: 0.6rem 1rem;
-    border-radius: var(--radius-sm);
-    border: none;
-    background-color: var(--brand-primary);
-    color: #ffffff;
-    font-weight: 600;
+    min-height: 40px;
+    padding: var(--space-xs) var(--space-md);
+    border-radius: var(--radius-card);
+    border: var(--rule-bar) solid var(--color-accent);
+    background-color: var(--color-accent);
+    color: var(--color-accent-ink);
+    font-weight: 800;
+    font-size: var(--text-sm);
+    white-space: nowrap;
     cursor: pointer;
     align-self: flex-start;
+    transition: background-color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1);
   }
 
-  .btn-primary:hover:not(:disabled) {
-    background-color: var(--brand-primary-hover);
+  @media (hover: hover) {
+    .btn-primary:hover:not(:disabled) {
+      background-color: var(--color-accent-hover);
+      border-color: var(--color-accent-hover);
+    }
+  }
+
+  .btn-primary:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   .btn-secondary {
-    padding: 0.55rem 0.9rem;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background-color: var(--surface);
-    color: var(--text);
-    font-weight: 600;
-    font-size: 0.85rem;
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding: var(--space-xs) var(--space-md);
+    border-radius: var(--radius-card);
+    border: var(--rule-bar) solid var(--color-ink);
+    background-color: transparent;
+    color: var(--color-ink);
+    font-weight: 800;
+    font-size: var(--text-sm);
     text-decoration: none;
+    white-space: nowrap;
     cursor: pointer;
+    transition: background-color var(--dur-micro) steps(1);
+  }
+
+  @media (hover: hover) {
+    .btn-secondary:hover {
+      background-color: var(--color-paper-2);
+    }
   }
 
   .btn-remove {
-    padding: 0.3rem 0.6rem;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background-color: var(--surface);
-    color: var(--danger);
-    font-size: 0.78rem;
-    font-weight: 600;
+    min-height: 36px;
+    padding: var(--space-2xs) var(--space-sm);
+    border-radius: var(--radius-card);
+    border: var(--rule-bar) solid var(--color-error);
+    background-color: transparent;
+    color: var(--color-error);
+    font-size: var(--text-xs);
+    font-weight: 800;
     cursor: pointer;
+    transition: background-color var(--dur-micro) steps(1), color var(--dur-micro) steps(1);
+  }
+
+  @media (hover: hover) {
+    .btn-remove:hover {
+      background-color: var(--color-error-soft);
+    }
   }
 
   .toast-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0.75rem 1rem;
-    border-radius: var(--radius-sm);
-    background-color: var(--success-soft);
-    color: var(--success);
-    font-weight: 600;
-    margin-bottom: 1rem;
+    padding: var(--space-sm) var(--space-md);
+    border: var(--rule-bar) solid var(--color-success);
+    border-radius: var(--radius-card);
+    background-color: var(--color-success-soft);
+    color: var(--color-success);
+    font-weight: 800;
+    font-size: var(--text-sm);
+    margin-bottom: var(--space-md);
   }
 
   .toast-close {
@@ -560,51 +610,66 @@
     border: none;
     color: inherit;
     cursor: pointer;
+    min-width: 32px;
+    min-height: 32px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .auth-gate-wrapper {
     display: flex;
     justify-content: center;
-    padding: 4rem 1.5rem;
+    padding: var(--space-2xl) var(--space-md);
   }
 
   .auth-gate-card {
-    max-width: 460px;
+    max-width: 480px;
     width: 100%;
-    background-color: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    padding: 2rem;
+    background-color: var(--color-paper-3);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    padding: var(--space-xl);
     text-align: center;
     display: flex;
     flex-direction: column;
-    gap: 1rem;
+    gap: var(--space-md);
     align-items: center;
   }
 
   .auth-gate-icon {
-    font-size: 2.2rem;
+    width: 48px;
+    height: 48px;
+    border: var(--rule-bar) solid var(--color-ink);
+    background: var(--color-paper-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--color-ink);
   }
 
   .auth-gate-desc {
     margin: 0;
-    color: var(--text-muted);
-    font-size: 0.9rem;
+    color: var(--color-ink-2);
+    font-size: var(--text-sm);
   }
 
   .auth-gate-actions {
     display: flex;
-    gap: 0.75rem;
+    gap: var(--space-sm);
     flex-wrap: wrap;
     justify-content: center;
   }
 
   .demo-btn {
-    background: none;
-    border: 1px dashed var(--border);
-    padding: 0.45rem 0.8rem;
-    border-radius: var(--radius-sm);
-    color: var(--text-muted);
+    background: var(--color-paper-2);
+    border: var(--rule-bar) dashed var(--color-ink-rule);
+    min-height: 40px;
+    padding: var(--space-xs) var(--space-md);
+    border-radius: var(--radius-card);
+    color: var(--color-ink);
+    font-size: var(--text-sm);
+    font-weight: 500;
     cursor: pointer;
   }
 </style>
