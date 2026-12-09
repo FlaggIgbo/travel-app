@@ -33,59 +33,6 @@ jobs:
       - name: Run Go unit tests
         run: go test -v ./...
 
-  playwright-tests:
-    name: Playwright E2E Tests
-    runs-on: ubuntu-latest
-    services:
-      turso:
-        image: ghcr.io/tursodatabase/libsql-server:latest
-        ports:
-          - 8081:8080
-        env:
-          SQLD_NODE: primary
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-
-      - name: Install npm dependencies
-        run: npm ci
-
-      - name: Build Svelte frontend
-        run: npm run build
-
-      - name: Build Go server
-        run: go build -o travel-app .
-
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
-
-      - name: Run Playwright E2E tests
-        env:
-          CI: 'true'
-          TURSO_DATABASE_URL: http://127.0.0.1:8081
-        run: npm run test:e2e
-
-      - name: Upload failed Playwright test artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-test-failures
-          path: |
-            test-results/
-            playwright-report/
-          retention-days: 7
-          if-no-files-found: ignore
-
   remote-e2e:
     name: Remote PR Preview E2E
     if: github.event_name == 'pull_request'
