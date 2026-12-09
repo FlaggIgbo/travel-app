@@ -10,6 +10,9 @@ This directory documents the significant architectural and design decisions made
 | [0002](./0002-os-automatic-dark-mode.md) | 2026-12-01 | OS-Automatic Dark Mode via CSS Custom Properties | Accepted |
 | [0003](./0003-memcached-sessions-and-users-table.md) | 2026-12-02 | Memcached Session Management, Users Table, and Bookings-Only Authentication | Accepted |
 | [0004](./0004-google-github-oauth-and-user-scoping.md) | 2026-12-08 | Passwordless Google & GitHub OAuth with `oauth_accounts` and User-Scoped Bookings | Accepted |
+| [0005](./0005-turso-libsql-database.md) | 2026-12-08 | Turso (libSQL) as Required Cloud-Hosted SQLite Database | Accepted |
+| [0006](./0006-flightaware-and-opentraveldata-flight-lookup.md) | 2026-12-08 | Free Flight & Airport Data via FlightAware Live Lookup and OpenTravelData | Accepted |
+| [0007](./0007-remote-pr-preview-e2e-testing.md) | 2026-12-09 | Run CI Playwright E2E Tests Against Deployed Render PR Previews | Accepted |
 
 ## ADR Lifecycle
 
