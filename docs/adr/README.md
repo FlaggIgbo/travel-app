@@ -13,6 +13,7 @@ This directory documents the significant architectural and design decisions made
 | [0005](./0005-turso-libsql-database.md) | 2026-12-08 | Turso (libSQL) as Required Cloud-Hosted SQLite Database | Accepted |
 | [0006](./0006-flightaware-and-opentraveldata-flight-lookup.md) | 2026-12-08 | Free Flight & Airport Data via FlightAware Live Lookup and OpenTravelData | Accepted |
 | [0007](./0007-remote-pr-preview-e2e-testing.md) | 2026-12-09 | Run CI Playwright E2E Tests Against Deployed Render PR Previews | Accepted |
+| [0008](./0008-hmac-signed-cookie-sessions.md) | 2026-12-08 | HMAC-SHA256 Signed Cookie Sessions Instead of Hosted Cache or In-Memory Store | Accepted |
 
 ## ADR Lifecycle
 
