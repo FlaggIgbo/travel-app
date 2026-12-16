@@ -18,9 +18,7 @@ services:
         value: production
       - key: APP_BASE_URL
         value: https://trip.sarl
-      - key: SESSION_STORE
-        value: cookie
-      - key: SESSION_SECRET
+      - key: VALKEY_URL
         sync: false
       - key: TURSO_DATABASE_URL
         sync: false

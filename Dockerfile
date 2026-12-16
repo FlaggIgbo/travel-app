@@ -7,7 +7,7 @@ COPY . .
 RUN npm run build
 
 # Go server build (pure Go SQLite, no CGO)
-FROM golang:1.23-alpine AS server-builder
+FROM golang:1.26-alpine AS server-builder
 WORKDIR /app
 COPY go.mod go.sum* ./
 RUN go mod download
@@ -24,5 +24,4 @@ COPY db/schema.sql db/seed_data.sql ./db/
 EXPOSE 8080
 ENV ENV=production
 ENV PORT=8080
-ENV MEMCACHED_ADDR=127.0.0.1:11211
 CMD ["sh", "-c", "if [ \"$IS_PULL_REQUEST\" = \"true\" ]; then export ENV=preview; export ENABLE_MOCK_OAUTH=true; if [ -n \"$RENDER_EXTERNAL_URL\" ]; then export APP_BASE_URL=\"$RENDER_EXTERNAL_URL\"; fi; if [ -n \"$DEV_TURSO_DATABASE_URL\" ]; then export TURSO_DATABASE_URL=\"$DEV_TURSO_DATABASE_URL\"; if [ -n \"$DEV_TURSO_AUTH_TOKEN\" ]; then export TURSO_AUTH_TOKEN=\"$DEV_TURSO_AUTH_TOKEN\"; fi; fi; fi; exec ./travel-app -host 0.0.0.0"]

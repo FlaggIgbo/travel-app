@@ -1,0 +1,151 @@
+package session
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/valkey-io/valkey-go"
+)
+
+const (
+	keyPrefix     = "travel_session:"
+	valkeyTimeout = 5 * time.Second
+)
+
+// Store defines session persistence operations.
+type Store interface {
+	Create(userID string, ttl time.Duration) (string, error)
+	GetUserID(sessionID string) (string, error)
+	Delete(sessionID string) error
+}
+
+// ValkeyStore persists user sessions in Valkey (e.g. Aiven for Valkey) with TTL expiration.
+type ValkeyStore struct {
+	client valkey.Client
+}
+
+// normalizeValkeyURL ensures the connection string has a recognized scheme.
+// Accepts valkeys://, valkey://, rediss://, redis://, or bare host:port (defaults to valkey://).
+func normalizeValkeyURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("VALKEY_URL is required")
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "valkey://" + trimmed
+	}
+	return trimmed, nil
+}
+
+// NewValkeyStore creates a Valkey-backed session store from a connection URL.
+func NewValkeyStore(valkeyURL string) (*ValkeyStore, error) {
+	normalized, err := normalizeValkeyURL(valkeyURL)
+	if err != nil {
+		return nil, err
+	}
+
+	opt, err := valkey.ParseURL(normalized)
+	if err != nil {
+		return nil, fmt.Errorf("invalid VALKEY_URL: %w", err)
+	}
+	// Avoid client-side tracking overhead for simple session key/value lookups.
+	opt.DisableCache = true
+
+	client, err := valkey.NewClient(opt)
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to Valkey: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), valkeyTimeout)
+	defer cancel()
+	if err := client.Do(ctx, client.B().Ping().Build()).Error(); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("Valkey ping failed: %w", err)
+	}
+
+	return &ValkeyStore{client: client}, nil
+}
+
+// Close releases the underlying Valkey client connections.
+func (v *ValkeyStore) Close() {
+	if v != nil && v.client != nil {
+		v.client.Close()
+	}
+}
+
+func generateSessionID() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// Create stores a new session ID -> userID mapping in Valkey with the given TTL.
+func (v *ValkeyStore) Create(userID string, ttl time.Duration) (string, error) {
+	if strings.TrimSpace(userID) == "" {
+		return "", errors.New("userID is required")
+	}
+
+	sessionID, err := generateSessionID()
+	if err != nil {
+		return "", fmt.Errorf("failed to generate session ID: %w", err)
+	}
+
+	ttlSeconds := int64(ttl.Seconds())
+	if ttlSeconds <= 0 {
+		ttlSeconds = 3600
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), valkeyTimeout)
+	defer cancel()
+
+	cmd := v.client.B().Set().Key(keyPrefix + sessionID).Value(userID).ExSeconds(ttlSeconds).Build()
+	if err := v.client.Do(ctx, cmd).Error(); err != nil {
+		return "", fmt.Errorf("valkey set failed: %w", err)
+	}
+
+	return sessionID, nil
+}
+
+// GetUserID retrieves the userID for a session ID, returning "" if missing or expired.
+func (v *ValkeyStore) GetUserID(sessionID string) (string, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return "", nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), valkeyTimeout)
+	defer cancel()
+
+	cmd := v.client.B().Get().Key(keyPrefix + sessionID).Build()
+	userID, err := v.client.Do(ctx, cmd).ToString()
+	if valkey.IsValkeyNil(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("valkey get failed: %w", err)
+	}
+
+	return userID, nil
+}
+
+// Delete removes a session from Valkey.
+func (v *ValkeyStore) Delete(sessionID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), valkeyTimeout)
+	defer cancel()
+
+	cmd := v.client.B().Del().Key(keyPrefix + sessionID).Build()
+	if err := v.client.Do(ctx, cmd).Error(); err != nil {
+		return fmt.Errorf("valkey delete failed: %w", err)
+	}
+	return nil
+}

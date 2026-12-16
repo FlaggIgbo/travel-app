@@ -15,6 +15,7 @@ import (
 	"travel-app/internal/db"
 	"travel-app/internal/llm"
 	"travel-app/internal/session"
+	"travel-app/internal/session/testvalkey"
 )
 
 type mockOAuthProfiles struct {
@@ -165,9 +166,16 @@ func setupTestRouter(t *testing.T, enableDemo bool, profiles *mockOAuthProfiles)
 		},
 	}
 
+	valkeyURL, stopValkey := testvalkey.Start(t)
+	valkeyStore, err := session.NewValkeyStore(valkeyURL)
+	if err != nil {
+		stopValkey()
+		t.Fatal(err)
+	}
+
 	handler := &API{
 		DB:       database,
-		Sessions: session.NewSignedCookieStore("test-session-secret"),
+		Sessions: valkeyStore,
 		OAuth:    oauthCfg,
 	}
 	router := gin.New()
@@ -188,6 +196,8 @@ func setupTestRouter(t *testing.T, enableDemo bool, profiles *mockOAuthProfiles)
 	bookings.DELETE("/:id", handler.DeleteBooking)
 
 	cleanup := func() {
+		valkeyStore.Close()
+		stopValkey()
 		database.Close()
 		os.RemoveAll(tempDir)
 	}
@@ -588,10 +598,18 @@ func TestMockOAuthEndToEndFlow(t *testing.T) {
 	}
 	defer database.Close()
 
+	valkeyURL, stopValkey := testvalkey.Start(t)
+	defer stopValkey()
+	valkeyStore, err := session.NewValkeyStore(valkeyURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer valkeyStore.Close()
+
 	gin.SetMode(gin.TestMode)
 	handler := &API{
 		DB:       database,
-		Sessions: session.NewSignedCookieStore("test-session-secret"),
+		Sessions: valkeyStore,
 		OAuth:    cfg,
 	}
 	router := gin.New()
@@ -707,10 +725,18 @@ func TestMockOAuth4xxCredentialsErrorsBlockLogin(t *testing.T) {
 	}
 	defer database.Close()
 
+	valkeyURL, stopValkey := testvalkey.Start(t)
+	defer stopValkey()
+	valkeyStore, err := session.NewValkeyStore(valkeyURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer valkeyStore.Close()
+
 	gin.SetMode(gin.TestMode)
 	handler := &API{
 		DB:       database,
-		Sessions: session.NewSignedCookieStore("test-session-secret"),
+		Sessions: valkeyStore,
 		OAuth:    cfg,
 	}
 	router := gin.New()

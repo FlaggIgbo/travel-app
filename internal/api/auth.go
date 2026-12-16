@@ -111,7 +111,7 @@ func (a *API) oauthStart(c *gin.Context, provider string) {
 
 // oauthCallback handles GET /api/auth/{google|github}/callback.
 // Verifies CSRF state, exchanges the authorization code, upserts the user via oauth_accounts,
-// starts a Memcached session, and sets the HttpOnly travel_session cookie.
+// starts a Valkey session, and sets the HttpOnly travel_session cookie.
 func (a *API) oauthCallback(c *gin.Context, provider string) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if provider != "google" && provider != "github" {
