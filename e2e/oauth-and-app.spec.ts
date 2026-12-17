@@ -418,17 +418,12 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
   }) => {
     // Build a minimal valid PDF 1.4 in memory with generic synthetic confirmation text (zero PII)
     const buildMinimalPDF = (lines: string[]): Buffer => {
-      const contentLines = ['BT', '/F1 12 Tf'];
+      const contentLines: string[] = [];
       lines.forEach((line, idx) => {
         const escaped = line.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
-        if (idx === 0) {
-          contentLines.push('50 750 Td');
-        } else {
-          contentLines.push('0 -18 Td');
-        }
-        contentLines.push(`(${escaped}) Tj`);
+        const y = 750 - idx * 24;
+        contentLines.push(`BT /F1 12 Tf 1 0 0 1 50 ${y} Tm (${escaped} ) Tj ET`);
       });
-      contentLines.push('ET');
       const stream = contentLines.join('\n');
 
       const objects = [
