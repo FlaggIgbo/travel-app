@@ -1176,9 +1176,9 @@
               <span class="badge-source demo">Live Fares Unavailable</span>
             {/if}
             <span class="route-badge">
-              {searchResponse.queryIntent.origin}{#if (searchResponse.queryIntent.originAirports?.length ?? 0) > 1} ({searchResponse.queryIntent.originAirports?.join(', ')}){/if}
+              {searchResponse.queryIntent.origin}{#if (searchResponse.queryIntent.originAirports?.length ?? 0) > 1}{' '}({searchResponse.queryIntent.originAirports?.join(', ')}){/if}
               ➔
-              {searchResponse.queryIntent.destination}{#if (searchResponse.queryIntent.destinationAirports?.length ?? 0) > 1} ({searchResponse.queryIntent.destinationAirports?.join(', ')}){/if}
+              {searchResponse.queryIntent.destination}{#if (searchResponse.queryIntent.destinationAirports?.length ?? 0) > 1}{' '}({searchResponse.queryIntent.destinationAirports?.join(', ')}){/if}
               ({searchResponse.queryIntent.cabinClass})
             </span>
           </div>

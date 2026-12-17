@@ -343,4 +343,182 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(rtCard.locator('.card-details')).toContainText('Chase UR pts');
     await expect(rtCard.locator('.card-details')).toContainText('Avios');
   });
+
+  test('KAYAK-style airport typeahead groups metro airports (Mumbai BOM/NMI, NYC) and route directory links to KAYAK', async ({
+    page,
+    request,
+  }) => {
+    // 1. Verify global airport search API returns Mumbai metro with both BOM and NMI
+    const mumbaiRes = await request.get('/api/airports/search?q=mumbai');
+    expect(mumbaiRes.ok()).toBeTruthy();
+    const mumbaiData = await mumbaiRes.json();
+    expect(mumbaiData.groups.length).toBeGreaterThan(0);
+    const mumbaiGroup = mumbaiData.groups[0];
+    expect(mumbaiGroup.code).toBe('BOM');
+    expect(mumbaiGroup.isMetro).toBe(true);
+    const mumbaiCodes = mumbaiGroup.airports.map((a: { code: string }) => a.code);
+    expect(mumbaiCodes).toContain('BOM');
+    expect(mumbaiCodes).toContain('NMI');
+
+    // 2. Empty FROM / TO inputs must not open a dropdown on focus
+    await page.goto('/');
+    await page.locator('#flight-origin').click();
+    await expect(page.locator('.airport-dropdown')).toHaveCount(0);
+
+    // 3. Typing "NYC" opens grouped metro dropdown and selecting it keeps "NYC"
+    await page.locator('#flight-origin').fill('NYC');
+    await expect(page.locator('.origin-segment .airport-dropdown')).toBeVisible();
+    await expect(page.locator('.origin-segment .airport-option.metro-option').first()).toContainText('All airports');
+    await page.locator('.origin-segment .airport-option.metro-option').first().dispatchEvent('mousedown');
+    await expect(page.locator('#flight-origin')).toHaveValue('NYC');
+
+    // 4. Typing "Mumbai" in TO shows BOM and NMI under Mumbai metro
+    await page.locator('#flight-destination').fill('Mumbai');
+    await expect(page.locator('.dest-segment .airport-dropdown')).toBeVisible();
+    await expect(page.locator('.dest-segment .airport-option.metro-option').first()).toContainText('BOM');
+    await expect(page.locator('.dest-segment .airport-option.metro-option').first()).toContainText('NMI');
+
+    // 5. Switch TO to CHI and search without FlightClaw -> operating routes + KAYAK fs= links
+    await page.locator('#flight-destination').fill('CHI');
+    await page.locator('#flight-depart').fill('2026-12-19');
+    await page.locator('.search-submit-btn').click();
+
+    await expect(page.locator('.badge-source')).toContainText('Operating Routes');
+    await expect(page.locator('.route-badge')).toContainText('NYC (JFK, LGA, EWR)');
+    await expect(page.locator('.route-badge')).toContainText('CHI (ORD, MDW)');
+    await expect(page.locator('.flight-card').first()).toBeVisible();
+    await expect(page.locator('.flight-card .price-unpriced').first()).toContainText('Live price on KAYAK');
+
+    const kayakHref = await page.locator('.flight-card .save-booking-btn').first().getAttribute('href');
+    expect(kayakHref).toMatch(/^https:\/\/www\.kayak\.com\/flights\/[A-Z]{3}-[A-Z]{3}\/2026-12-19\?sort=bestflight_a&fs=airlines%3D~[A-Z0-9]{2}/);
+  });
+
+  test('FlightClaw OAuth status endpoint and forged callback CSRF rejection work cleanly', async ({
+    page,
+    request,
+  }) => {
+    const statusRes = await request.get('/api/auth/flightclaw/status');
+    expect(statusRes.ok()).toBeTruthy();
+    const statusData = await statusRes.json();
+    expect(statusData.connected).toBe(false);
+
+    await page.goto('/');
+    await expect(page.locator('.fc-connect-btn', { hasText: 'Connect FlightClaw' })).toBeVisible();
+
+    // Forged CSRF state on FlightClaw callback redirects with error banner and cleans query param
+    await page.goto('/api/auth/flightclaw/callback?code=fake-code&state=forged-csrf-state');
+    await page.waitForURL((url) => url.pathname === '/');
+    await expect(page.locator('.error-banner')).toContainText('FlightClaw sign-in session expired');
+    expect(page.url()).not.toContain('flightclaw_error=');
+  });
+
+  test('Confirmation PDF upload autofills Manage Bookings modal and stores retrievable PDF', async ({
+    page,
+    request,
+  }) => {
+    // Build a minimal valid PDF 1.4 in memory with generic synthetic confirmation text (zero PII)
+    const buildMinimalPDF = (lines: string[]): Buffer => {
+      const contentLines: string[] = [];
+      lines.forEach((line, idx) => {
+        const escaped = line.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+        const y = 750 - idx * 24;
+        contentLines.push(`BT /F1 12 Tf 1 0 0 1 50 ${y} Tm (${escaped} ) Tj ET`);
+      });
+      const stream = contentLines.join('\n');
+
+      const objects = [
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+        '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+        '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+        `5 0 obj\n<< /Length ${Buffer.byteLength(stream, 'utf8')} >>\nstream\n${stream}\nendstream\nendobj\n`,
+      ];
+
+      let pdf = '%PDF-1.4\n';
+      const offsets: number[] = [0];
+      for (const obj of objects) {
+        offsets.push(Buffer.byteLength(pdf, 'utf8'));
+        pdf += obj;
+      }
+      const xrefOffset = Buffer.byteLength(pdf, 'utf8');
+      pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+      for (let i = 1; i < offsets.length; i++) {
+        pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+      }
+      pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+      return Buffer.from(pdf, 'utf8');
+    };
+
+    const samplePDF = buildMinimalPDF([
+      'Alex Rivera <alex.rivera@example.com>',
+      'Your trip confirmation (JFK - ORD)',
+      'Confirmation code: PDF991',
+      'Monday, June 15, 2026',
+      'JFK',
+      '9:30 AM',
+      'AA 100',
+      'ORD',
+      '11:25 AM',
+      'Seat: 14C',
+      'Class: Economy (Q)',
+      'Your purchase',
+      'Alex Rivera',
+      'Ticket #: 0010000000001',
+      'Total cost $249.50',
+    ]);
+
+    // 1. Unauthenticated upload is rejected with 401
+    const unauthUpload = await request.post('/api/bookings/parse-confirmation', {
+      multipart: {
+        file: { name: 'trip.pdf', mimeType: 'application/pdf', buffer: samplePDF },
+      },
+    });
+    expect(unauthUpload.status()).toBe(401);
+
+    // 2. Sign in via Mock Google OAuth as an isolated user
+    await page.goto('/bookings');
+    await page.locator('.auth-gate-actions button', { hasText: 'Continue with Google' }).click();
+    await page.waitForURL('**/api/auth/mock/google/authorize**');
+    const uniqueEmail = `pdfuser.${Date.now()}@example.com`;
+    await page.fill('#f-name', 'Alex Rivera');
+    await page.fill('#f-email', uniqueEmail);
+    await page.fill('#f-id', `google-pdf-${Date.now()}`);
+    await page.check('#f-verified');
+    await page.locator('button.btn-approve').click();
+    await page.waitForURL('**/bookings');
+
+    // 3. Open Add Reservation modal and upload synthetic PDF for Parse & Autofill
+    await page.locator('.empty-state button', { hasText: '+ Add First Reservation' }).click();
+    await expect(page.locator('.pdf-import-box')).toBeVisible();
+
+    await page.locator('.pdf-file-input').setInputFiles({
+      name: 'trip-confirmation.pdf',
+      mimeType: 'application/pdf',
+      buffer: samplePDF,
+    });
+    await page.locator('.btn-pdf-autofill').click();
+
+    await expect(page.locator('.pdf-status-ok')).toContainText('Autofilled from trip-confirmation.pdf');
+    await expect(page.locator('.modal-form input[placeholder*="DL-88912"]')).toHaveValue('PDF991');
+    await expect(page.locator('.modal-form input[placeholder*="Delta"]')).toHaveValue('American Airlines');
+    await expect(page.locator('.modal-form input[placeholder*="JFK, NYP"]')).toHaveValue('JFK');
+    await expect(page.locator('.modal-form input[placeholder*="LHR, WAS"]')).toHaveValue('ORD');
+
+    // 4. Save reservation, expand card, and verify stored confirmation PDF link downloads a PDF
+    await page.locator('.modal-form button[type="submit"]').click();
+    const card = page.locator('.booking-card', { hasText: 'PDF991' }).first();
+    await expect(card).toBeVisible();
+    await card.locator('.card-summary').click();
+
+    const pdfLink = card.locator('a[href*="/confirmation-pdf"]');
+    await expect(pdfLink).toBeVisible();
+    const pdfHref = await pdfLink.getAttribute('href');
+    expect(pdfHref).toBeTruthy();
+
+    const downloadRes = await page.request.get(pdfHref!);
+    expect(downloadRes.status()).toBe(200);
+    expect(downloadRes.headers()['content-type']).toContain('application/pdf');
+    const body = await downloadRes.body();
+    expect(body.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+  });
 });
