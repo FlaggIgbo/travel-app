@@ -12,7 +12,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"travel-app/internal/api"
 	"travel-app/internal/db"
+	"travel-app/internal/flightclaw"
 	"travel-app/internal/session"
+	"travel-app/internal/storage"
 )
 
 // Run starts the Travel App backend web server.
@@ -61,20 +63,29 @@ func Run() {
 	router := gin.Default()
 
 	// Setup API endpoints
+	fcClient := flightclaw.NewClient(os.Getenv("FLIGHTCLAW_MCP_URL"), nil)
+	objectStore := storage.NewClient(storage.ConfigFromEnv("."))
 	apiHandler := &api.API{
-		DB:       database,
-		Sessions: sessionStore,
-		OAuth:    oauthConfig,
+		DB:         database,
+		Sessions:   sessionStore,
+		OAuth:      oauthConfig,
+		FlightClaw: fcClient,
+		Storage:    objectStore,
 	}
 
 	// Public endpoints (Flight Search, Travel Data Lookup & OAuth Auth)
 	router.POST("/api/llm/flights/search", apiHandler.LLMFlightSearch)
 	router.GET("/api/flights/lookup", apiHandler.LookupFlight)
+	router.GET("/api/airports/search", apiHandler.SearchAirports)
 	router.GET("/api/airports/city/:code", apiHandler.CityAirports)
 	router.GET("/api/auth/google", apiHandler.OAuthStartProvider("google"))
 	router.GET("/api/auth/google/callback", apiHandler.OAuthCallbackProvider("google"))
 	router.GET("/api/auth/github", apiHandler.OAuthStartProvider("github"))
 	router.GET("/api/auth/github/callback", apiHandler.OAuthCallbackProvider("github"))
+	router.GET("/api/auth/flightclaw", apiHandler.FlightClawStart)
+	router.GET("/api/auth/flightclaw/callback", apiHandler.FlightClawCallback)
+	router.GET("/api/auth/flightclaw/status", apiHandler.FlightClawStatus)
+	router.POST("/api/auth/flightclaw/disconnect", apiHandler.FlightClawDisconnect)
 	if oauthConfig.Mock != nil {
 		router.GET("/api/auth/mock/google/authorize", apiHandler.MockOAuthAuthorize("google"))
 		router.POST("/api/auth/mock/google/approve", apiHandler.MockOAuthApprove("google"))
@@ -100,6 +111,8 @@ func Run() {
 	bookingsGroup := router.Group("/api/bookings", apiHandler.RequireAuth())
 	bookingsGroup.GET("", apiHandler.ListBookings)
 	bookingsGroup.GET("/benefits", apiHandler.PreviewBookingBenefits)
+	bookingsGroup.POST("/parse-confirmation", apiHandler.ParseConfirmationPDF)
+	bookingsGroup.GET("/:id/confirmation-pdf", apiHandler.GetBookingConfirmationPDF)
 	bookingsGroup.GET("/:id", apiHandler.GetBooking)
 	bookingsGroup.POST("", apiHandler.CreateBooking)
 	bookingsGroup.PUT("/:id", apiHandler.UpdateBooking)

@@ -37,16 +37,19 @@ type FlightResult struct {
 
 // FlightSearchIntent captures structured criteria extracted from natural language prompts.
 type FlightSearchIntent struct {
-	Origin            string   `json:"origin"`
-	OriginCity        string   `json:"originCity,omitempty"`
-	Destination       string   `json:"destination"`
-	DestinationCity   string   `json:"destinationCity,omitempty"`
-	DepartureDate     string   `json:"departureDate"`
+	Origin              string   `json:"origin"`
+	OriginCity          string   `json:"originCity,omitempty"`
+	OriginAirports      []string `json:"originAirports,omitempty"`
+	Destination         string   `json:"destination"`
+	DestinationCity     string   `json:"destinationCity,omitempty"`
+	DestinationAirports []string `json:"destinationAirports,omitempty"`
+	DepartureDate       string   `json:"departureDate"`
 	ReturnDate        string   `json:"returnDate,omitempty"`
 	CabinClass        string   `json:"cabinClass"`
 	TripType          string   `json:"tripType"` // "roundtrip", "oneway"
 	MaxPrice          float64  `json:"maxPrice,omitempty"`
 	DirectOnly        bool     `json:"directOnly"`
+	Passengers        int      `json:"passengers,omitempty"`
 	PreferredAirlines []string `json:"preferredAirlines,omitempty"`
 	MaxStops          int      `json:"maxStops,omitempty"`
 	FlexibleDates     bool     `json:"flexibleDates"`
@@ -63,6 +66,7 @@ type LLMSearchRequest struct {
 	CabinClass    string  `json:"cabinClass,omitempty"`
 	MaxPrice      float64 `json:"maxPrice,omitempty"`
 	DirectOnly    bool    `json:"directOnly,omitempty"`
+	Passengers    int     `json:"passengers,omitempty"`
 }
 
 // LLMSearchResponse contains structured results, LLM reasoning, and suggested follow-ups.
@@ -72,6 +76,14 @@ type LLMSearchResponse struct {
 	Summary            string             `json:"summary"`
 	Reasoning          string             `json:"reasoning"`
 	SuggestedFollowUps []string           `json:"suggestedFollowUps"`
+	Source             string             `json:"source,omitempty"`
+	SourceNote         string             `json:"sourceNote,omitempty"`
+	PartnerURL         string             `json:"partnerUrl,omitempty"`
+}
+
+// FlightSearcher fetches live flight candidates for a parsed search intent.
+type FlightSearcher interface {
+	Search(ctx context.Context, intent *FlightSearchIntent) ([]FlightResult, error)
 }
 
 // ----------------------------------------------------------------------
@@ -178,10 +190,27 @@ func RankAndExplainWithLLM(ctx context.Context, intent *FlightSearchIntent, flig
 		intent.Origin, intent.Destination, intent.DepartureDate, len(flights),
 	)
 
-	reasoning := fmt.Sprintf(
-		"The top recommendation balances price and convenience with a direct connection on %s, saving approximately 3 hours compared to connecting options.",
-		flights[0].Airline,
-	)
+	reasoning := "No matching flights were returned for these dates and filters. Try flexible dates or nearby airports."
+	if len(flights) > 0 {
+		if flights[0].Price > 0 {
+			if flights[0].Stops == 0 {
+				reasoning = fmt.Sprintf(
+					"The top recommendation balances price and convenience with a nonstop option on %s starting at %.0f %s.",
+					flights[0].Airline, flights[0].Price, flights[0].Currency,
+				)
+			} else {
+				reasoning = fmt.Sprintf(
+					"The top recommendation on %s starts at %.0f %s with %d stop(s).",
+					flights[0].Airline, flights[0].Price, flights[0].Currency, flights[0].Stops,
+				)
+			}
+		} else {
+			reasoning = fmt.Sprintf(
+				"Showing %d real operating airline route(s) for %s → %s (without synthetic prices). Connect FlightClaw for live bookable fares or click any route to check live prices on KAYAK.",
+				len(flights), intent.Origin, intent.Destination,
+			)
+		}
+	}
 
 	followUps := []string{
 		fmt.Sprintf("Would you like to explore flying out ±1 day from %s to see lower fares?", intent.DepartureDate),
@@ -198,9 +227,13 @@ func RankAndExplainWithLLM(ctx context.Context, intent *FlightSearchIntent, flig
 	}, nil
 }
 
-// ExecuteLLMFlightSearch orchestrates the entire AI flight search lifecycle:
-// prompt parsing -> aggregator querying -> LLM ranking & explanation.
+// ExecuteLLMFlightSearch orchestrates the entire AI flight search lifecycle using the default mock aggregator.
 func ExecuteLLMFlightSearch(ctx context.Context, req LLMSearchRequest) (*LLMSearchResponse, error) {
+	return ExecuteLLMFlightSearchWithSearcher(ctx, req, nil)
+}
+
+// ExecuteLLMFlightSearchWithSearcher orchestrates prompt parsing -> live searcher (with mock fallback) -> ranking.
+func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchRequest, searcher FlightSearcher) (*LLMSearchResponse, error) {
 	var intent *FlightSearchIntent
 	var err error
 
@@ -218,21 +251,30 @@ func ExecuteLLMFlightSearch(ctx context.Context, req LLMSearchRequest) (*LLMSear
 			CabinClass:    req.CabinClass,
 			MaxPrice:      req.MaxPrice,
 			DirectOnly:    req.DirectOnly,
+			Passengers:    req.Passengers,
 			TripType:      "roundtrip",
+		}
+		if strings.TrimSpace(req.ReturnDate) == "" {
+			intent.TripType = "oneway"
 		}
 	}
 
 	if req.Origin != "" {
-		intent.Origin = strings.ToUpper(req.Origin)
+		code, aps := traveldata.ResolveSearchCode(req.Origin)
+		intent.Origin = code
+		intent.OriginAirports = airportCodes(aps)
 	}
 	if req.Destination != "" {
-		intent.Destination = strings.ToUpper(req.Destination)
+		code, aps := traveldata.ResolveSearchCode(req.Destination)
+		intent.Destination = code
+		intent.DestinationAirports = airportCodes(aps)
 	}
 	if req.DepartureDate != "" {
 		intent.DepartureDate = req.DepartureDate
 	}
 	if req.ReturnDate != "" {
 		intent.ReturnDate = req.ReturnDate
+		intent.TripType = "roundtrip"
 	}
 	if req.CabinClass != "" {
 		intent.CabinClass = req.CabinClass
@@ -243,12 +285,28 @@ func ExecuteLLMFlightSearch(ctx context.Context, req LLMSearchRequest) (*LLMSear
 	if req.DirectOnly {
 		intent.DirectOnly = true
 	}
+	if req.Passengers > 0 {
+		intent.Passengers = req.Passengers
+	}
+	if intent.Passengers <= 0 {
+		intent.Passengers = 1
+	}
 
 	if intent.Origin == "" {
-		intent.Origin = "JFK"
+		intent.Origin = "NYC"
+	}
+	if len(intent.OriginAirports) == 0 {
+		code, aps := traveldata.ResolveSearchCode(intent.Origin)
+		intent.Origin = code
+		intent.OriginAirports = airportCodes(aps)
 	}
 	if intent.Destination == "" {
 		intent.Destination = "SFO"
+	}
+	if len(intent.DestinationAirports) == 0 {
+		code, aps := traveldata.ResolveSearchCode(intent.Destination)
+		intent.Destination = code
+		intent.DestinationAirports = airportCodes(aps)
 	}
 	if intent.DepartureDate == "" {
 		intent.DepartureDate = time.Now().AddDate(0, 1, 0).Format("2006-01-02")
@@ -257,29 +315,213 @@ func ExecuteLLMFlightSearch(ctx context.Context, req LLMSearchRequest) (*LLMSear
 		intent.CabinClass = "Economy"
 	}
 
-	candidates, err := SearchAirlineAggregators(ctx, intent)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch flight candidates: %w", err)
+	kayakURL := BuildKayakSearchURLWithOptions(KayakSearchOptions{
+		Origin:        intent.Origin,
+		Destination:   intent.Destination,
+		DepartureDate: intent.DepartureDate,
+		ReturnDate:    intent.ReturnDate,
+		CabinClass:    intent.CabinClass,
+		Passengers:    intent.Passengers,
+		NonstopOnly:   intent.DirectOnly,
+	})
+
+	source := "not_connected"
+	sourceNote := "Connect FlightClaw to search live airline schedules and fares across 300+ airlines."
+	var candidates []FlightResult
+
+	if searcher != nil {
+		liveCandidates, searchErr := searcher.Search(ctx, intent)
+		if searchErr == nil && len(liveCandidates) > 0 {
+			candidates = liveCandidates
+			source = "flightclaw"
+			sourceNote = ""
+		} else if searchErr != nil {
+			source = "flightclaw_error"
+			sourceNote = "FlightClaw live search failed (" + searchErr.Error() + "). You can retry or view live fares directly on KAYAK."
+		} else {
+			source = "flightclaw"
+			sourceNote = "FlightClaw returned no live offers for this route and date. Try different dates or check KAYAK."
+		}
 	}
 
-	return RankAndExplainWithLLM(ctx, intent, candidates)
+	if len(candidates) == 0 {
+		routeOpts := traveldata.LookupRouteOptions(intent.OriginAirports, intent.DestinationAirports)
+		if intent.DirectOnly {
+			filtered := routeOpts[:0]
+			for _, opt := range routeOpts {
+				if opt.Stops == 0 {
+					filtered = append(filtered, opt)
+				}
+			}
+			routeOpts = filtered
+		}
+		if len(routeOpts) > 0 {
+			candidates = routeOptionsToFlightResults(routeOpts, intent)
+			if source == "not_connected" {
+				source = "route_directory"
+				sourceNote = "Showing real operating airline routes (no live prices yet). Connect FlightClaw for live fares or click any route to check prices on KAYAK."
+			}
+		}
+	}
+
+	resp, err := RankAndExplainWithLLM(ctx, intent, candidates)
+	if err != nil {
+		return nil, err
+	}
+	resp.Source = source
+	resp.SourceNote = sourceNote
+	resp.PartnerURL = kayakURL
+	if source == "route_directory" {
+		resp.Summary = fmt.Sprintf("Found %d valid operating route(s) for %s → %s on %s.", len(candidates), intent.Origin, intent.Destination, intent.DepartureDate)
+	} else if source == "not_connected" {
+		resp.Summary = fmt.Sprintf("Ready to search %s → %s on %s. Connect FlightClaw to load live fares.", intent.Origin, intent.Destination, intent.DepartureDate)
+		resp.Reasoning = "Live flight results require a connected FlightClaw account so we only show real, bookable flights rather than synthetic estimates."
+	}
+	return resp, nil
+}
+
+func routeOptionsToFlightResults(opts []traveldata.RouteOption, intent *FlightSearchIntent) []FlightResult {
+	out := make([]FlightResult, 0, len(opts))
+	for _, opt := range opts {
+		origCity := opt.Origin
+		if ap, ok := traveldata.GetAirport(opt.Origin); ok && ap.City != "" {
+			origCity = ap.City
+		}
+		destCity := opt.Destination
+		if ap, ok := traveldata.GetAirport(opt.Destination); ok && ap.City != "" {
+			destCity = ap.City
+		}
+		kayakURL := BuildKayakSearchURLWithOptions(KayakSearchOptions{
+			Origin:        opt.Origin,
+			Destination:   opt.Destination,
+			DepartureDate: intent.DepartureDate,
+			ReturnDate:    intent.ReturnDate,
+			CabinClass:    intent.CabinClass,
+			Passengers:    intent.Passengers,
+			AirlineCode:   opt.AirlineCode,
+			NonstopOnly:   opt.Stops == 0,
+		})
+
+		tags := []string{"Route Directory"}
+		if opt.Stops == 0 {
+			tags = append(tags, "Nonstop")
+		} else {
+			tags = append(tags, fmt.Sprintf("%d Stop", opt.Stops))
+		}
+
+		reason := fmt.Sprintf("%s operates nonstop service between %s and %s (%s). Check live fares on KAYAK or connect FlightClaw.", opt.AirlineName, opt.Origin, opt.Destination, opt.Duration)
+		if opt.Stops > 0 && len(opt.StopAirports) > 0 {
+			reason = fmt.Sprintf("%s serves %s → %s with 1 stop via %s. Check live fares on KAYAK or connect FlightClaw.", opt.AirlineName, opt.Origin, opt.Destination, opt.StopAirports[0])
+		}
+
+		out = append(out, FlightResult{
+			ID:                      fmt.Sprintf("route-%s-%s-%s", strings.ToLower(opt.AirlineCode), opt.Origin, opt.Destination),
+			Airline:                 opt.AirlineName,
+			AirlineCode:             opt.AirlineCode,
+			FlightNumber:            opt.Frequency,
+			Origin:                  opt.Origin,
+			OriginCity:              origCity,
+			Destination:             opt.Destination,
+			DestinationCity:         destCity,
+			DepartureTime:           "",
+			ArrivalTime:             "",
+			Duration:                opt.Duration,
+			Stops:                   opt.Stops,
+			StopAirports:            opt.StopAirports,
+			Price:                   0,
+			Currency:                "",
+			CabinClass:              intent.CabinClass,
+			BookingLink:             kayakURL,
+			PartnerURL:              kayakURL,
+			LLMRecommendationReason: reason,
+			Tags:                    tags,
+		})
+	}
+	return out
+}
+
+// KayakSearchOptions configures path segments and fs= filter parameters for KAYAK flight URLs.
+type KayakSearchOptions struct {
+	Origin        string
+	Destination   string
+	DepartureDate string
+	ReturnDate    string
+	CabinClass    string
+	Passengers    int
+	AirlineCode   string // Single IATA airline code (e.g. "AA") -> fs=airlines=~AA
+	NonstopOnly   bool   // Adds stops=0 to fs= filter string
+	Sort          string // Defaults to "bestflight_a"
+}
+
+// BuildKayakSearchURLWithOptions builds a KAYAK flight search deep link with optional airline & stops filters.
+// Example: https://www.kayak.com/flights/LGA-ORD/2026-12-19?sort=bestflight_a&fs=airlines%3D~AA%3Bstops%3D0
+func BuildKayakSearchURLWithOptions(opts KayakSearchOptions) string {
+	orig := strings.ToUpper(strings.TrimSpace(opts.Origin))
+	dst := strings.ToUpper(strings.TrimSpace(opts.Destination))
+	path := fmt.Sprintf("https://www.kayak.com/flights/%s-%s/%s", orig, dst, strings.TrimSpace(opts.DepartureDate))
+	if ret := strings.TrimSpace(opts.ReturnDate); ret != "" {
+		path += "/" + ret
+	}
+	switch strings.ToLower(strings.TrimSpace(opts.CabinClass)) {
+	case "premium economy", "premium_economy", "premium":
+		path += "/premium"
+	case "business":
+		path += "/business"
+	case "first", "first class":
+		path += "/first"
+	}
+	if opts.Passengers > 1 {
+		path += fmt.Sprintf("/%dadults", opts.Passengers)
+	}
+
+	sortVal := strings.TrimSpace(opts.Sort)
+	if sortVal == "" {
+		sortVal = "bestflight_a"
+	}
+
+	var filters []string
+	if airline := strings.ToUpper(strings.TrimSpace(opts.AirlineCode)); airline != "" {
+		filters = append(filters, "airlines=~"+airline)
+	}
+	if opts.NonstopOnly {
+		filters = append(filters, "stops=0")
+	}
+
+	rawQuery := "sort=" + url.QueryEscape(sortVal)
+	if len(filters) > 0 {
+		rawQuery += "&fs=" + url.QueryEscape(strings.Join(filters, ";"))
+	}
+	return path + "?" + rawQuery
+}
+
+// BuildKayakSearchURL builds a clean KAYAK flight search deep link for the given route and dates.
+func BuildKayakSearchURL(origin, dest, depDate, retDate, cabin string, passengers int) string {
+	return BuildKayakSearchURLWithOptions(KayakSearchOptions{
+		Origin:        origin,
+		Destination:   dest,
+		DepartureDate: depDate,
+		ReturnDate:    retDate,
+		CabinClass:    cabin,
+		Passengers:    passengers,
+	})
 }
 
 // Helper: build direct partner search URL for user convenience
 func buildPartnerSearchURL(origin, dest, depDate, retDate, cabin string) string {
-	base := fmt.Sprintf("https://www.google.com/travel/flights?q=flights+from+%s+to+%s+on+%s", origin, dest, depDate)
-	if retDate != "" {
-		base += "+returning+" + retDate
+	return BuildKayakSearchURL(origin, dest, depDate, retDate, cabin, 1)
+}
+
+func airportCodes(aps []traveldata.Airport) []string {
+	if len(aps) == 0 {
+		return nil
 	}
-	v := url.Values{}
-	if strings.EqualFold(cabin, "business") {
-		v.Set("cabin", "business")
-	} else if strings.EqualFold(cabin, "first") {
-		v.Set("cabin", "first")
-	} else if strings.EqualFold(cabin, "premium economy") {
-		v.Set("cabin", "premium")
+	codes := make([]string, 0, len(aps))
+	for _, ap := range aps {
+		if ap.Code != "" {
+			codes = append(codes, ap.Code)
+		}
 	}
-	return base
+	return codes
 }
 
 // generateRealisticMockFlights produces realistic candidate flights

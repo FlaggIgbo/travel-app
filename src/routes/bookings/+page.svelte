@@ -167,9 +167,99 @@
   let formPrice = $state(150);
   let formStatus = $state<'confirmed' | 'upcoming' | 'completed' | 'cancelled'>('upcoming');
   let formNotes = $state('');
+  let formConfirmationPdfKey = $state('');
+  let formConfirmationPdfName = $state('');
+  let pdfSelectedFile = $state<File | null>(null);
+  let pdfParsing = $state(false);
+  let pdfStatus = $state<string | null>(null);
+  let pdfError = $state<string | null>(null);
   let flightLookupLoading = $state(false);
   let flightLookupStatus = $state<string | null>(null);
   let flightLookupError = $state<string | null>(null);
+
+  function handlePDFFileChange(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    pdfSelectedFile = input.files?.[0] ?? null;
+    pdfError = null;
+    pdfStatus = null;
+  }
+
+  async function handleParseConfirmationPDF(autoCreate: boolean) {
+    if (!pdfSelectedFile) {
+      pdfError = 'Choose a confirmation PDF file first.';
+      return;
+    }
+    pdfParsing = true;
+    pdfError = null;
+    pdfStatus = null;
+    try {
+      const formData = new FormData();
+      formData.append('file', pdfSelectedFile);
+      if (autoCreate) {
+        formData.append('autoCreate', 'true');
+      }
+
+      const res = await fetch('/api/bookings/parse-confirmation', {
+        method: 'POST',
+        credentials: 'same-origin',
+        body: formData,
+      });
+
+      if (res.status === 401) {
+        clearSessionUser();
+        showModal = false;
+        return;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        pdfError = data.error || `PDF parsing failed (HTTP ${res.status})`;
+        return;
+      }
+
+      const p = data.parsed;
+      if (p) {
+        if (p.type) formType = p.type;
+        if (p.tripType) formTripType = p.tripType;
+        if (p.confirmationCode) formConfirmation = p.confirmationCode;
+        if (p.carrier) formCarrier = p.carrier;
+        if (p.vehicleNumber) formVehicleNumber = p.vehicleNumber;
+        if (p.origin) formOrigin = p.origin;
+        if (p.originName) formOriginName = p.originName;
+        if (p.destination) formDestination = p.destination;
+        if (p.destinationName) formDestinationName = p.destinationName;
+        if (p.departureTime) {
+          formDepartureTime = toDateTimeLocal(p.departureTime);
+          formLookupDate = p.departureTime.slice(0, 10);
+        }
+        if (p.arrivalTime) formArrivalTime = toDateTimeLocal(p.arrivalTime);
+        if (p.seat) formSeat = p.seat;
+        if (p.cabinClass) formCabinClass = p.cabinClass;
+        if (p.bookingClass) formBookingClass = p.bookingClass;
+        if (p.passengerName) formPassengerName = p.passengerName;
+        if (typeof p.price === 'number' && p.price > 0) formPrice = p.price;
+        if (p.status) formStatus = p.status;
+        if (p.notes) formNotes = p.notes;
+      }
+      if (data.confirmationPdfKey) formConfirmationPdfKey = data.confirmationPdfKey;
+      if (data.confirmationPdfName) formConfirmationPdfName = data.confirmationPdfName;
+
+      if (autoCreate && data.booking) {
+        showModal = false;
+        showToast(`Imported & saved ${data.booking.confirmationCode || 'reservation'} from PDF!`);
+        await loadBookings();
+        return;
+      }
+
+      const engine = data.parserEngine ? ` (${data.parserEngine})` : '';
+      const storageInfo = data.storageBucket ? ` · Saved to ${data.storageProvider}/${data.storageBucket}` : '';
+      pdfStatus = `Autofilled from ${data.confirmationPdfName || pdfSelectedFile.name}${engine}${storageInfo}`;
+    } catch {
+      pdfError = 'Could not upload or parse confirmation PDF.';
+    } finally {
+      pdfParsing = false;
+    }
+  }
 
   /** Convert stored "YYYY-MM-DD HH:MM" (or ISO) string to HTML datetime-local "YYYY-MM-DDTHH:MM". */
   function toDateTimeLocal(value: string): string {
@@ -369,7 +459,9 @@
         price: Number(formPrice) || 120,
         currency: 'USD',
         status: formStatus,
-        notes: formNotes
+        notes: formNotes,
+        confirmationPdfKey: formConfirmationPdfKey,
+        confirmationPdfName: formConfirmationPdfName
       };
 
       if (modalMode === 'create') {
@@ -532,6 +624,11 @@
     formPrice = 120;
     formStatus = 'upcoming';
     formNotes = '';
+    formConfirmationPdfKey = '';
+    formConfirmationPdfName = '';
+    pdfSelectedFile = null;
+    pdfStatus = null;
+    pdfError = null;
     flightLookupStatus = null;
     flightLookupError = null;
     showModal = true;
@@ -583,6 +680,11 @@
     formPrice = booking.price;
     formStatus = booking.status;
     formNotes = booking.notes;
+    formConfirmationPdfKey = booking.confirmationPdfKey || '';
+    formConfirmationPdfName = booking.confirmationPdfName || '';
+    pdfSelectedFile = null;
+    pdfStatus = null;
+    pdfError = null;
     flightLookupStatus = null;
     flightLookupError = null;
     showModal = true;
@@ -1119,6 +1221,18 @@
                           Manage Booking ↗
                         </a>
                       {/if}
+                      {#if b.confirmationPdfKey}
+                        <a
+                          href={`/api/bookings/${b.id}/confirmation-pdf`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="btn-subtle"
+                          style="text-decoration: none;"
+                          title={b.confirmationPdfName || 'View confirmation PDF'}
+                        >
+                          📄 Confirmation PDF ↗
+                        </a>
+                      {/if}
                       <button class="btn-subtle" onclick={() => openEditModal(b)}>
                         Edit
                       </button>
@@ -1151,6 +1265,49 @@
         </div>
 
         <form class="modal-form" onsubmit={(e) => { e.preventDefault(); handleSaveBooking(); }}>
+          <!-- Confirmation PDF Import Box (LLM / Built-in Parser + R2/MinIO Storage) -->
+          <div class="pdf-import-box">
+            <div class="pdf-import-header">
+              <span class="label-text">📄 Import from Confirmation PDF</span>
+              <span class="lookup-hint">Upload an airline/hotel confirmation PDF to auto-fill or create the trip</span>
+            </div>
+            <div class="pdf-import-controls">
+              <input
+                type="file"
+                accept="application/pdf,.pdf"
+                onchange={handlePDFFileChange}
+                class="pdf-file-input"
+                aria-label="Upload confirmation PDF"
+              />
+              <div class="pdf-import-buttons">
+                <button
+                  type="button"
+                  class="btn-pdf-autofill"
+                  disabled={!pdfSelectedFile || pdfParsing}
+                  onclick={() => handleParseConfirmationPDF(false)}
+                >
+                  {pdfParsing ? 'Parsing…' : '✨ Parse & Autofill'}
+                </button>
+                {#if modalMode === 'create'}
+                  <button
+                    type="button"
+                    class="btn-pdf-create"
+                    disabled={!pdfSelectedFile || pdfParsing}
+                    onclick={() => handleParseConfirmationPDF(true)}
+                  >
+                    {pdfParsing ? 'Saving…' : 'Quick Create'}
+                  </button>
+                {/if}
+              </div>
+            </div>
+            {#if pdfStatus}
+              <p class="pdf-status-ok">✓ {pdfStatus}</p>
+            {/if}
+            {#if pdfError}
+              <p class="pdf-status-err">⚠️ {pdfError}</p>
+            {/if}
+          </div>
+
           <div class="form-row">
             <label class="form-group">
               <span class="label-text">Travel / Lodging Mode</span>
@@ -2248,6 +2405,86 @@
     display: flex;
     flex-direction: column;
     gap: 1rem;
+  }
+
+  .pdf-import-box {
+    padding: 0.9rem 1rem;
+    border-radius: 10px;
+    border: 1px dashed var(--border);
+    background-color: var(--surface-alt);
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+
+  .pdf-import-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .pdf-import-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+
+  .pdf-file-input {
+    font-size: 0.82rem;
+    color: var(--text-main);
+    max-width: 100%;
+  }
+
+  .pdf-import-buttons {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .btn-pdf-autofill,
+  .btn-pdf-create {
+    border: none;
+    border-radius: 8px;
+    padding: 0.45rem 0.85rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 0.15s ease;
+  }
+
+  .btn-pdf-autofill {
+    background-color: var(--brand-primary);
+    color: #ffffff;
+  }
+
+  .btn-pdf-create {
+    background-color: var(--surface);
+    color: var(--text-main);
+    border: 1px solid var(--border);
+  }
+
+  .btn-pdf-autofill:disabled,
+  .btn-pdf-create:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .pdf-status-ok {
+    margin: 0;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: #059669;
+  }
+
+  .pdf-status-err {
+    margin: 0;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: #dc2626;
   }
 
   .form-row {

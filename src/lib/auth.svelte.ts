@@ -29,6 +29,7 @@ export const authState = $state<{
     github: boolean;
   };
   demoLoginEnabled: boolean;
+  flightclawConnected: boolean;
 }>({
   user: null,
   loading: true,
@@ -41,6 +42,7 @@ export const authState = $state<{
     github: false,
   },
   demoLoginEnabled: false,
+  flightclawConnected: false,
 });
 
 // Holds an in-flight /api/auth/me request so concurrent calls share it.
@@ -68,6 +70,7 @@ export async function initAuth(force = false): Promise<void> {
           };
         }
         authState.demoLoginEnabled = Boolean(data.demoLoginEnabled);
+        authState.flightclawConnected = Boolean(data.flightclawConnected);
       } else {
         authState.user = null;
       }
@@ -151,4 +154,22 @@ export async function logout(): Promise<void> {
 
 export function clearSessionUser(): void {
   authState.user = null;
+}
+
+export function connectFlightClaw(nextPath?: string): void {
+  if (typeof window === 'undefined') return;
+  const targetNext = nextPath || window.location.pathname || '/';
+  const safeNext = targetNext.startsWith('/') && !targetNext.startsWith('//') ? targetNext : '/';
+  window.location.href = `/api/auth/flightclaw?next=${encodeURIComponent(safeNext)}`;
+}
+
+export async function disconnectFlightClaw(): Promise<void> {
+  try {
+    await fetch('/api/auth/flightclaw/disconnect', {
+      method: 'POST',
+      credentials: 'same-origin',
+    });
+  } finally {
+    authState.flightclawConnected = false;
+  }
 }

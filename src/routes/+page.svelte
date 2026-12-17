@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { authState, openAuthModal } from '$lib/auth.svelte';
+  import { onMount } from 'svelte';
+  import { authState, openAuthModal, connectFlightClaw, disconnectFlightClaw } from '$lib/auth.svelte';
 
   // Types
   interface FlightResult {
@@ -27,7 +28,9 @@
 
   interface FlightSearchIntent {
     origin: string;
+    originAirports?: string[];
     destination: string;
+    destinationAirports?: string[];
     departureDate: string;
     returnDate?: string;
     cabinClass: string;
@@ -42,6 +45,9 @@
     summary: string;
     reasoning: string;
     suggestedFollowUps: string[];
+    source?: string;
+    sourceNote?: string;
+    partnerUrl?: string;
   }
 
   // Search form state
@@ -65,34 +71,150 @@
   let bookingSuccessMessage = $state<string | null>(null);
   let searchMode = $state<'structured' | 'ai'>('structured');
   let searchCollapsed = $state(false);
+  let flightclawNotice = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
+  let disconnectingFlightClaw = $state(false);
 
-  const AIRPORTS = [
-    { code: 'JFK', label: 'New York John F. Kennedy, US' },
-    { code: 'LGA', label: 'New York LaGuardia, US' },
-    { code: 'EWR', label: 'Newark Liberty, US' },
-    { code: 'LHR', label: 'London Heathrow, UK' },
-    { code: 'LGW', label: 'London Gatwick, UK' },
-    { code: 'STN', label: 'London Stansted, UK' },
-    { code: 'LAX', label: 'Los Angeles, US' },
-    { code: 'SFO', label: 'San Francisco, US' },
-    { code: 'ORD', label: 'Chicago O\'Hare, US' },
-    { code: 'BOS', label: 'Boston Logan, US' },
-    { code: 'MIA', label: 'Miami, US' },
-    { code: 'ATL', label: 'Atlanta, US' },
-    { code: 'SEA', label: 'Seattle-Tacoma, US' },
-    { code: 'HND', label: 'Tokyo Haneda, JP' },
-    { code: 'NRT', label: 'Tokyo Narita, JP' },
-    { code: 'CDG', label: 'Paris Charles de Gaulle, FR' },
-    { code: 'FCO', label: 'Rome Fiumicino, IT' },
-    { code: 'AMS', label: 'Amsterdam Schiphol, NL' },
-    { code: 'FRA', label: 'Frankfurt, DE' },
-    { code: 'MAD', label: 'Madrid Barajas, ES' },
-    { code: 'DXB', label: 'Dubai, AE' },
-    { code: 'SIN', label: 'Singapore Changi, SG' },
-    { code: 'YYZ', label: 'Toronto Pearson, CA' },
-    { code: 'YVR', label: 'Vancouver, CA' },
-    { code: 'SYD', label: 'Sydney, AU' }
-  ];
+  const FLIGHTCLAW_ERROR_MESSAGES: Record<string, string> = {
+    access_denied: 'FlightClaw connection was cancelled.',
+    invalid_state: 'FlightClaw sign-in session expired. Please try connecting again.',
+    discovery_failed: 'Could not reach FlightClaw OAuth discovery endpoint. Please try again.',
+    token_exchange_failed: 'FlightClaw sign-in succeeded, but token exchange failed. Please retry.',
+    not_configured: 'FlightClaw is not configured on this server.',
+    oauth_failed: 'Could not connect FlightClaw. Please try again.'
+  };
+
+  onMount(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    const fcStatus = url.searchParams.get('flightclaw');
+    const fcErr = url.searchParams.get('flightclaw_error');
+    if (fcStatus === 'connected') {
+      authState.flightclawConnected = true;
+      flightclawNotice = {
+        kind: 'success',
+        text: 'FlightClaw connected — searches now query live fares across 300+ airlines.'
+      };
+      url.searchParams.delete('flightclaw');
+      window.history.replaceState({}, '', url.pathname + (url.searchParams.toString() ? `?${url.searchParams.toString()}` : '') + url.hash);
+    } else if (fcErr) {
+      flightclawNotice = {
+        kind: 'error',
+        text: FLIGHTCLAW_ERROR_MESSAGES[fcErr] || 'Could not connect FlightClaw. Please try again.'
+      };
+      url.searchParams.delete('flightclaw_error');
+      window.history.replaceState({}, '', url.pathname + (url.searchParams.toString() ? `?${url.searchParams.toString()}` : '') + url.hash);
+    }
+  });
+
+  async function handleDisconnectFlightClaw() {
+    disconnectingFlightClaw = true;
+    try {
+      await disconnectFlightClaw();
+      flightclawNotice = {
+        kind: 'success',
+        text: 'FlightClaw disconnected. Searches will use demo fares until reconnected.'
+      };
+    } finally {
+      disconnectingFlightClaw = false;
+    }
+  }
+
+  interface AirportEntry {
+    code: string;
+    name: string;
+    city: string;
+    cityCode: string;
+    country: string;
+  }
+
+  interface AirportSearchGroup {
+    code: string;
+    city: string;
+    country: string;
+    isMetro: boolean;
+    airports: AirportEntry[];
+  }
+
+  // Typeahead dropdown state for FROM and TO inputs (powered by GET /api/airports/search)
+  let originGroups = $state<AirportSearchGroup[]>([]);
+  let destGroups = $state<AirportSearchGroup[]>([]);
+  let originDropdownOpen = $state(false);
+  let destDropdownOpen = $state(false);
+  let originDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let destDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let originAbort: AbortController | null = null;
+  let destAbort: AbortController | null = null;
+
+  async function fetchAirportSuggestions(field: 'origin' | 'destination', query: string) {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      if (field === 'origin') {
+        originGroups = [];
+        originDropdownOpen = false;
+      } else {
+        destGroups = [];
+        destDropdownOpen = false;
+      }
+      return;
+    }
+
+    if (field === 'origin') {
+      originAbort?.abort();
+      originAbort = new AbortController();
+    } else {
+      destAbort?.abort();
+      destAbort = new AbortController();
+    }
+    const signal = field === 'origin' ? originAbort!.signal : destAbort!.signal;
+
+    try {
+      const res = await fetch(`/api/airports/search?q=${encodeURIComponent(trimmed)}`, { signal });
+      if (!res.ok) return;
+      const data = await res.json();
+      const groups: AirportSearchGroup[] = Array.isArray(data.groups) ? data.groups : [];
+      if (field === 'origin') {
+        originGroups = groups;
+        originDropdownOpen = groups.length > 0;
+      } else {
+        destGroups = groups;
+        destDropdownOpen = groups.length > 0;
+      }
+    } catch {
+      // Ignore aborted or transient fetch errors during typing
+    }
+  }
+
+  function handleAirportInput(field: 'origin' | 'destination', value: string) {
+    if (field === 'origin') {
+      if (originDebounceTimer) clearTimeout(originDebounceTimer);
+      if (!value.trim()) {
+        originGroups = [];
+        originDropdownOpen = false;
+        return;
+      }
+      originDebounceTimer = setTimeout(() => fetchAirportSuggestions('origin', value), 120);
+    } else {
+      if (destDebounceTimer) clearTimeout(destDebounceTimer);
+      if (!value.trim()) {
+        destGroups = [];
+        destDropdownOpen = false;
+        return;
+      }
+      destDebounceTimer = setTimeout(() => fetchAirportSuggestions('destination', value), 120);
+    }
+  }
+
+  function selectAirportOption(field: 'origin' | 'destination', code: string) {
+    if (field === 'origin') {
+      origin = code.toUpperCase();
+      originDropdownOpen = false;
+      originGroups = [];
+    } else {
+      destination = code.toUpperCase();
+      destDropdownOpen = false;
+      destGroups = [];
+    }
+  }
 
   function offsetDateISO(daysFromToday: number): string {
     const d = new Date();
@@ -102,10 +224,58 @@
 
   const todayISO = offsetDateISO(0);
 
+  const CITY_TO_IATA: Record<string, string> = {
+    'new york': 'NYC',
+    'new york city': 'NYC',
+    nyc: 'NYC',
+    london: 'LON',
+    lon: 'LON',
+    'los angeles': 'LAX',
+    'san francisco': 'SFO',
+    chicago: 'CHI',
+    chi: 'CHI',
+    boston: 'BOS',
+    miami: 'MIA',
+    atlanta: 'ATL',
+    seattle: 'SEA',
+    tokyo: 'TYO',
+    tyo: 'TYO',
+    paris: 'PAR',
+    par: 'PAR',
+    rome: 'FCO',
+    amsterdam: 'AMS',
+    frankfurt: 'FRA',
+    madrid: 'MAD',
+    dubai: 'DXB',
+    singapore: 'SIN',
+    toronto: 'YYZ',
+    vancouver: 'YVR',
+    sydney: 'SYD',
+    washington: 'WAS',
+    'washington dc': 'WAS',
+    was: 'WAS',
+    dallas: 'DFW',
+    houston: 'IAH',
+    denver: 'DEN',
+    'las vegas': 'LAS',
+    phoenix: 'PHX'
+  };
+
   function normalizeIATA(value: string): string {
     const trimmed = value.trim();
-    const match = trimmed.match(/^([A-Za-z]{3})\b/);
-    return match ? match[1].toUpperCase() : trimmed.toUpperCase();
+    if (!trimmed) return '';
+    if (/^[A-Za-z]{3}$/.test(trimmed)) {
+      return trimmed.toUpperCase();
+    }
+    const datalistMatch = trimmed.match(/^([A-Za-z]{3})\s*[—-]/);
+    if (datalistMatch) {
+      return datalistMatch[1].toUpperCase();
+    }
+    const lower = trimmed.toLowerCase();
+    if (CITY_TO_IATA[lower]) {
+      return CITY_TO_IATA[lower];
+    }
+    return trimmed;
   }
 
   function parseDurationMinutes(duration: string): number {
@@ -147,7 +317,7 @@
   });
 
   let priceBounds = $derived.by(() => {
-    const list = searchResponse?.results ?? [];
+    const list = (searchResponse?.results ?? []).filter((f) => f.price > 0);
     if (list.length === 0) return { min: 100, max: 2500 };
     const prices = list.map((f) => f.price);
     const min = Math.floor(Math.min(...prices) / 25) * 25;
@@ -156,7 +326,7 @@
   });
 
   let lowestPrice = $derived.by(() => {
-    const list = searchResponse?.results ?? [];
+    const list = (searchResponse?.results ?? []).filter((f) => f.price > 0);
     if (list.length === 0) return null;
     return Math.min(...list.map((f) => f.price));
   });
@@ -166,7 +336,7 @@
     return list.filter((flight) => {
       if (stopsFilter === 'nonstop' && flight.stops !== 0) return false;
       if (stopsFilter === '1stop' && flight.stops > 1) return false;
-      if (flight.price > maxPriceFilter) return false;
+      if (flight.price > 0 && flight.price > maxPriceFilter) return false;
       if (selectedAirlines.length > 0 && !selectedAirlines.includes(flight.airline)) return false;
 
       if (departureWindow !== 'any') {
@@ -222,6 +392,7 @@
   }
 
   function getDealBadges(flight: FlightResult, index: number): { label: string; kind: 'best' | 'cheapest' | 'free-cancel' }[] {
+    if (flight.price <= 0) return [];
     const badges: { label: string; kind: 'best' | 'cheapest' | 'free-cancel' }[] = [];
     const tagText = flight.tags.join(' ').toLowerCase();
     if (index === 0 || tagText.includes('best') || tagText.includes('ai pick')) {
@@ -343,13 +514,15 @@
       const res = await fetch('/api/llm/flights/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify({
           prompt: queryPrompt,
           origin: cleanOrigin,
           destination: cleanDest,
           departureDate,
           returnDate: tripType === 'roundtrip' ? returnDate : undefined,
-          cabinClass
+          cabinClass,
+          passengers
         })
       });
 
@@ -359,8 +532,17 @@
       }
 
       searchResponse = await res.json();
+      if (searchResponse?.queryIntent?.origin) {
+        origin = searchResponse.queryIntent.origin;
+      }
+      if (searchResponse?.queryIntent?.destination) {
+        destination = searchResponse.queryIntent.destination;
+      }
       if (searchResponse?.results?.length) {
-        maxPriceFilter = Math.ceil(Math.max(...searchResponse.results.map((r) => r.price)) / 25) * 25;
+        const priced = searchResponse.results.filter((r) => r.price > 0);
+        if (priced.length > 0) {
+          maxPriceFilter = Math.ceil(Math.max(...priced.map((r) => r.price)) / 25) * 25;
+        }
       }
       selectedAirlines = [];
       searchCollapsed = true;
@@ -580,49 +762,132 @@
             </select>
           </div>
 
-          <div class="mode-toggle" role="group" aria-label="Search mode">
-            <button
-              type="button"
-              class="mode-btn"
-              class:active={searchMode === 'structured'}
-              onclick={() => (searchMode = 'structured')}
-            >
-              Standard Search
-            </button>
-            <button
-              type="button"
-              class="mode-btn"
-              class:active={searchMode === 'ai'}
-              onclick={() => (searchMode = 'ai')}
-            >
-              ✨ AI Search
-            </button>
+          <div class="toolbar-right">
+            {#if authState.flightclawConnected}
+              <div class="fc-status-pill connected" title="Searching live fares via FlightClaw MCP">
+                <span class="fc-dot" aria-hidden="true"></span>
+                <span>FlightClaw Live</span>
+                <button
+                  type="button"
+                  class="fc-disconnect-btn"
+                  disabled={disconnectingFlightClaw}
+                  onclick={handleDisconnectFlightClaw}
+                >
+                  {disconnectingFlightClaw ? '…' : 'Disconnect'}
+                </button>
+              </div>
+            {:else}
+              <button
+                type="button"
+                class="fc-connect-btn"
+                onclick={() => connectFlightClaw('/')}
+                title="Connect your FlightClaw account via OAuth 2.1 for live airline fares"
+              >
+                Connect FlightClaw
+              </button>
+            {/if}
+
+            <div class="mode-toggle" role="group" aria-label="Search mode">
+              <button
+                type="button"
+                class="mode-btn"
+                class:active={searchMode === 'structured'}
+                onclick={() => (searchMode = 'structured')}
+              >
+                Standard Search
+              </button>
+              <button
+                type="button"
+                class="mode-btn"
+                class:active={searchMode === 'ai'}
+                onclick={() => (searchMode = 'ai')}
+              >
+                ✨ AI Search
+              </button>
+            </div>
           </div>
         </div>
-
-        <datalist id="airport-options">
-          {#each AIRPORTS as ap}
-            <option value={ap.code}>{ap.code} — {ap.label}</option>
-          {/each}
-        </datalist>
 
         {#if searchMode === 'structured'}
           <!-- Unified Horizontal Search Bar -->
           <div class="unified-search-bar" class:oneway-bar={tripType === 'oneway'}>
-            <div class="input-segment origin-segment">
+            <div class="input-segment origin-segment airport-autocomplete">
               <label for="flight-origin" class="card-label">
                 {activeVertical === 'stays' ? 'CITY OR HOTEL' : activeVertical === 'cars' ? 'PICK-UP' : 'FROM'}
               </label>
               <input
                 id="flight-origin"
                 type="text"
-                list="airport-options"
+                autocomplete="off"
                 bind:value={origin}
-                onblur={() => (origin = normalizeIATA(origin))}
-                placeholder={activeVertical === 'stays' ? 'London, UK' : 'City or IATA (e.g. JFK)'}
-                maxlength="24"
+                oninput={(e) => handleAirportInput('origin', (e.currentTarget as HTMLInputElement).value)}
+                onfocus={() => { if (origin.trim()) fetchAirportSuggestions('origin', origin); }}
+                onblur={() => { originDropdownOpen = false; origin = normalizeIATA(origin); }}
+                placeholder={activeVertical === 'stays' ? 'London, UK' : 'City or IATA (e.g. NYC, JFK)'}
+                maxlength="32"
                 class="airport-input"
               />
+              {#if originDropdownOpen && originGroups.length > 0}
+                <div class="airport-dropdown" role="listbox" aria-label="Origin airport suggestions">
+                  {#each originGroups as group (group.code)}
+                    {#if group.isMetro}
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={origin.toUpperCase() === group.code}
+                        class="airport-option metro-option"
+                        onmousedown={(e) => { e.preventDefault(); selectAirportOption('origin', group.code); }}
+                      >
+                        <span class="airport-icon-tile" aria-hidden="true">✈</span>
+                        <span class="airport-option-text">
+                          <span class="airport-option-title">
+                            <strong>{group.city}, {group.country}</strong>
+                            <span class="airport-option-code">{group.code}</span>
+                          </span>
+                          <span class="airport-option-sub">All airports ({group.airports.map((a) => a.code).join(', ')})</span>
+                        </span>
+                      </button>
+                      {#each group.airports as ap (ap.code)}
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={origin.toUpperCase() === ap.code}
+                          class="airport-option child-option"
+                          onmousedown={(e) => { e.preventDefault(); selectAirportOption('origin', ap.code); }}
+                        >
+                          <span class="child-branch" aria-hidden="true">↳</span>
+                          <span class="airport-icon-tile" aria-hidden="true">✈</span>
+                          <span class="airport-option-text">
+                            <span class="airport-option-title">
+                              <strong>{ap.name}</strong>
+                              <span class="airport-option-code">{ap.code}</span>
+                            </span>
+                            <span class="airport-option-sub">{ap.city}, {ap.country}</span>
+                          </span>
+                        </button>
+                      {/each}
+                    {:else if group.airports[0]}
+                      {@const ap = group.airports[0]}
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={origin.toUpperCase() === ap.code}
+                        class="airport-option"
+                        onmousedown={(e) => { e.preventDefault(); selectAirportOption('origin', ap.code); }}
+                      >
+                        <span class="airport-icon-tile" aria-hidden="true">✈</span>
+                        <span class="airport-option-text">
+                          <span class="airport-option-title">
+                            <strong>{ap.name}</strong>
+                            <span class="airport-option-code">{ap.code}</span>
+                          </span>
+                          <span class="airport-option-sub">{ap.city}, {ap.country}</span>
+                        </span>
+                      </button>
+                    {/if}
+                  {/each}
+                </div>
+              {/if}
             </div>
 
             <div class="swap-cell">
@@ -637,20 +902,83 @@
               </button>
             </div>
 
-            <div class="input-segment dest-segment">
+            <div class="input-segment dest-segment airport-autocomplete">
               <label for="flight-destination" class="card-label">
                 {activeVertical === 'cars' ? 'DROP-OFF' : 'TO'}
               </label>
               <input
                 id="flight-destination"
                 type="text"
-                list="airport-options"
+                autocomplete="off"
                 bind:value={destination}
-                onblur={() => (destination = normalizeIATA(destination))}
-                placeholder="City or IATA (e.g. LHR)"
-                maxlength="24"
+                oninput={(e) => handleAirportInput('destination', (e.currentTarget as HTMLInputElement).value)}
+                onfocus={() => { if (destination.trim()) fetchAirportSuggestions('destination', destination); }}
+                onblur={() => { destDropdownOpen = false; destination = normalizeIATA(destination); }}
+                placeholder="City or IATA (e.g. Mumbai, LON)"
+                maxlength="32"
                 class="airport-input"
               />
+              {#if destDropdownOpen && destGroups.length > 0}
+                <div class="airport-dropdown" role="listbox" aria-label="Destination airport suggestions">
+                  {#each destGroups as group (group.code)}
+                    {#if group.isMetro}
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={destination.toUpperCase() === group.code}
+                        class="airport-option metro-option"
+                        onmousedown={(e) => { e.preventDefault(); selectAirportOption('destination', group.code); }}
+                      >
+                        <span class="airport-icon-tile" aria-hidden="true">✈</span>
+                        <span class="airport-option-text">
+                          <span class="airport-option-title">
+                            <strong>{group.city}, {group.country}</strong>
+                            <span class="airport-option-code">{group.code}</span>
+                          </span>
+                          <span class="airport-option-sub">All airports ({group.airports.map((a) => a.code).join(', ')})</span>
+                        </span>
+                      </button>
+                      {#each group.airports as ap (ap.code)}
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={destination.toUpperCase() === ap.code}
+                          class="airport-option child-option"
+                          onmousedown={(e) => { e.preventDefault(); selectAirportOption('destination', ap.code); }}
+                        >
+                          <span class="child-branch" aria-hidden="true">↳</span>
+                          <span class="airport-icon-tile" aria-hidden="true">✈</span>
+                          <span class="airport-option-text">
+                            <span class="airport-option-title">
+                              <strong>{ap.name}</strong>
+                              <span class="airport-option-code">{ap.code}</span>
+                            </span>
+                            <span class="airport-option-sub">{ap.city}, {ap.country}</span>
+                          </span>
+                        </button>
+                      {/each}
+                    {:else if group.airports[0]}
+                      {@const ap = group.airports[0]}
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={destination.toUpperCase() === ap.code}
+                        class="airport-option"
+                        onmousedown={(e) => { e.preventDefault(); selectAirportOption('destination', ap.code); }}
+                      >
+                        <span class="airport-icon-tile" aria-hidden="true">✈</span>
+                        <span class="airport-option-text">
+                          <span class="airport-option-title">
+                            <strong>{ap.name}</strong>
+                            <span class="airport-option-code">{ap.code}</span>
+                          </span>
+                          <span class="airport-option-sub">{ap.city}, {ap.country}</span>
+                        </span>
+                      </button>
+                    {/if}
+                  {/each}
+                </div>
+              {/if}
             </div>
 
             <div class="input-segment date-segment">
@@ -761,6 +1089,19 @@
   <!-- Search Results Area -->
   <section class="results-section" aria-live="polite">
     <div class="results-container">
+      {#if flightclawNotice}
+        <div
+          class={flightclawNotice.kind === 'success' ? 'toast-success' : 'error-banner'}
+          role={flightclawNotice.kind === 'success' ? 'status' : 'alert'}
+          aria-live="polite"
+        >
+          <span>{flightclawNotice.kind === 'success' ? '✓' : '⚠️'} {flightclawNotice.text}</span>
+          <button type="button" class="retry-btn" onclick={() => (flightclawNotice = null)}>
+            Dismiss
+          </button>
+        </div>
+      {/if}
+
       {#if bookingSuccessMessage}
         <div class="toast-success" role="status" aria-live="polite">
           <span>✓ {bookingSuccessMessage}</span>
@@ -825,8 +1166,47 @@
         <div class="ai-summary-card">
           <div class="summary-header">
             <span class="badge-ai">AI Flight Analysis</span>
-            <span class="route-badge">{searchResponse.queryIntent.origin} ➔ {searchResponse.queryIntent.destination} ({searchResponse.queryIntent.cabinClass})</span>
+            {#if searchResponse.source === 'flightclaw'}
+              <span class="badge-source live">Live via FlightClaw</span>
+            {:else if searchResponse.source === 'route_directory'}
+              <span class="badge-source demo">Operating Routes · No Live Prices</span>
+            {:else if searchResponse.source === 'not_connected'}
+              <span class="badge-source demo">Connect FlightClaw for Live Fares</span>
+            {:else}
+              <span class="badge-source demo">Live Fares Unavailable</span>
+            {/if}
+            <span class="route-badge">
+              {searchResponse.queryIntent.origin}{#if (searchResponse.queryIntent.originAirports?.length ?? 0) > 1} ({searchResponse.queryIntent.originAirports?.join(', ')}){/if}
+              ➔
+              {searchResponse.queryIntent.destination}{#if (searchResponse.queryIntent.destinationAirports?.length ?? 0) > 1} ({searchResponse.queryIntent.destinationAirports?.join(', ')}){/if}
+              ({searchResponse.queryIntent.cabinClass})
+            </span>
           </div>
+          {#if searchResponse.sourceNote}
+            <div class="source-note-row">
+              <p class="source-note">{searchResponse.sourceNote}</p>
+              {#if searchResponse.source === 'route_directory'}
+                <div class="source-note-actions">
+                  {#if !authState.flightclawConnected}
+                    <button type="button" class="fc-connect-btn" onclick={() => connectFlightClaw('/')}>
+                      Connect FlightClaw
+                    </button>
+                  {/if}
+                  {#if searchResponse.partnerUrl}
+                    <a
+                      href={searchResponse.partnerUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="fc-connect-btn"
+                      style="text-decoration: none;"
+                    >
+                      Compare All on KAYAK ↗
+                    </a>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/if}
           <p class="summary-text">{searchResponse.summary}</p>
           <p class="reasoning-text">💡 <strong>Why this recommendation:</strong> {searchResponse.reasoning}</p>
 
@@ -844,7 +1224,43 @@
           {/if}
         </div>
 
-        <!-- Two-Column Results Layout -->
+        <!-- Two-Column Results Layout (or Connect / Empty Card when 0 live results) -->
+        {#if searchResponse.results.length === 0}
+          <div class="empty-filter-state connect-empty-card">
+            <div class="empty-icon" aria-hidden="true">✈️</div>
+            <h3>
+              {searchResponse.source === 'not_connected'
+                ? `Connect FlightClaw to search live flights for ${searchResponse.queryIntent.origin} → ${searchResponse.queryIntent.destination}`
+                : `No live flights found for ${searchResponse.queryIntent.origin} → ${searchResponse.queryIntent.destination}`}
+            </h3>
+            <p>
+              {searchResponse.source === 'not_connected'
+                ? 'We only display real, bookable itineraries. Connect your FlightClaw account via OAuth 2.1 to search 300+ airlines live, or jump straight to KAYAK.'
+                : searchResponse.sourceNote || 'Try adjusting your dates or check live availability directly on KAYAK.'}
+            </p>
+            <div class="empty-actions-row">
+              {#if !authState.flightclawConnected}
+                <button
+                  type="button"
+                  class="reset-cta-btn"
+                  onclick={() => connectFlightClaw('/')}
+                >
+                  Connect FlightClaw
+                </button>
+              {/if}
+              {#if searchResponse.partnerUrl}
+                <a
+                  href={searchResponse.partnerUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="kayak-cta-btn"
+                >
+                  View Deal on KAYAK ↗
+                </a>
+              {/if}
+            </div>
+          </div>
+        {:else}
         <div class="results-layout">
           <!-- Sticky Left Filter Sidebar -->
           <aside class="filter-sidebar" aria-label="Search filters">
@@ -1080,8 +1496,13 @@
                       <!-- Center Zone: Visual Route Timeline -->
                       <div class="zone-center">
                         <div class="schedule-endpoint">
-                          <span class="flight-time tabular-nums">{flight.departureTime}</span>
-                          <span class="airport-code">{flight.origin}</span>
+                          {#if flight.departureTime}
+                            <span class="flight-time tabular-nums">{flight.departureTime}</span>
+                            <span class="airport-code">{flight.origin}</span>
+                          {:else}
+                            <span class="flight-time tabular-nums">{flight.origin}</span>
+                            <span class="airport-code">{flight.originCity}</span>
+                          {/if}
                           {#if departureDate || searchResponse?.queryIntent?.departureDate}
                             <span class="flight-date-sub tabular-nums">{departureDate || searchResponse?.queryIntent?.departureDate}</span>
                           {/if}
@@ -1103,44 +1524,66 @@
                         </div>
 
                         <div class="schedule-endpoint align-end">
-                          <span class="flight-time tabular-nums">
-                            {flight.arrivalTime}
-                            {#if isOvernightFlight(flight.departureTime, flight.arrivalTime)}
-                              <sup class="next-day-badge" title="Arrives next day">+1 day</sup>
-                            {/if}
-                          </span>
-                          <span class="airport-code">{flight.destination}</span>
+                          {#if flight.arrivalTime}
+                            <span class="flight-time tabular-nums">
+                              {flight.arrivalTime}
+                              {#if isOvernightFlight(flight.departureTime, flight.arrivalTime)}
+                                <sup class="next-day-badge" title="Arrives next day">+1 day</sup>
+                              {/if}
+                            </span>
+                            <span class="airport-code">{flight.destination}</span>
+                          {:else}
+                            <span class="flight-time tabular-nums">{flight.destination}</span>
+                            <span class="airport-code">{flight.destinationCity}</span>
+                          {/if}
                         </div>
                       </div>
 
                       <!-- Right Zone: Provider Summary, Tabular Price & Save / View Deal CTAs -->
                       <div class="zone-right">
-                        <span class="provider-summary">{flight.airline} · Direct fare</span>
-                        <div class="price-display tabular-nums">
-                          <span class="currency-symbol">$</span>
-                          <span class="price-amount">{flight.price.toFixed(0)}</span>
-                        </div>
+                        {#if flight.price > 0}
+                          <span class="provider-summary">{flight.airline} · Direct fare</span>
+                          <div class="price-display tabular-nums">
+                            <span class="currency-symbol">$</span>
+                            <span class="price-amount">{flight.price.toFixed(0)}</span>
+                          </div>
 
-                        <div class="actions-group">
-                          <button
-                            type="button"
-                            class="view-deal-btn"
-                            onclick={() => handleBookFlight(flight)}
-                            title="Save flight to your trips"
-                          >
-                            Save to trips
-                          </button>
-                          {#if flight.partnerUrl || flight.bookingLink}
-                            <a
-                              href={flight.partnerUrl || flight.bookingLink}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              class="save-booking-btn"
+                          <div class="actions-group">
+                            <button
+                              type="button"
+                              class="view-deal-btn"
+                              onclick={() => handleBookFlight(flight)}
+                              title="Save flight to your trips"
                             >
-                              View Deal ↗
-                            </a>
-                          {/if}
-                        </div>
+                              Save to trips
+                            </button>
+                            {#if flight.partnerUrl || flight.bookingLink}
+                              <a
+                                href={flight.partnerUrl || flight.bookingLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                class="save-booking-btn"
+                              >
+                                View Deal ↗
+                              </a>
+                            {/if}
+                          </div>
+                        {:else}
+                          <span class="provider-summary">{flight.airline} · Route info</span>
+                          <div class="price-unpriced">Live price on KAYAK</div>
+                          <div class="actions-group">
+                            {#if flight.partnerUrl || flight.bookingLink}
+                              <a
+                                href={flight.partnerUrl || flight.bookingLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                class="save-booking-btn"
+                              >
+                                Check Price on KAYAK ↗
+                              </a>
+                            {/if}
+                          </div>
+                        {/if}
                       </div>
                     </div>
 
@@ -1156,6 +1599,7 @@
             {/if}
           </div>
         </div>
+        {/if}
       {/if}
 
       <!--
@@ -1392,6 +1836,66 @@
     color: var(--text-muted);
     letter-spacing: 0.04em;
     text-transform: uppercase;
+  }
+
+  .toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+  }
+
+  .fc-connect-btn {
+    border: 1px solid var(--border);
+    background-color: var(--surface-alt);
+    color: var(--text-main);
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 0.35rem 0.75rem;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .fc-connect-btn:hover {
+    border-color: var(--brand-primary);
+    color: var(--brand-primary);
+  }
+
+  .fc-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    background-color: rgba(16, 185, 129, 0.12);
+    color: #059669;
+    border: 1px solid rgba(16, 185, 129, 0.3);
+  }
+
+  .fc-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background-color: #10b981;
+  }
+
+  .fc-disconnect-btn {
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-size: 0.74rem;
+    font-weight: 600;
+    text-decoration: underline;
+    cursor: pointer;
+    padding: 0 0.15rem;
+    opacity: 0.85;
+  }
+
+  .fc-disconnect-btn:hover {
+    opacity: 1;
   }
 
   .mode-toggle {
@@ -1772,6 +2276,189 @@
     padding: 2px 8px;
     border-radius: 4px;
     letter-spacing: 0.5px;
+  }
+
+  .badge-source {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    letter-spacing: 0.02em;
+  }
+
+  .badge-source.live {
+    background-color: rgba(16, 185, 129, 0.14);
+    color: #059669;
+    border: 1px solid rgba(16, 185, 129, 0.35);
+  }
+
+  .badge-source.demo {
+    background-color: var(--surface-alt);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+  }
+
+  .source-note-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+
+  .source-note-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .source-note {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    margin: 0;
+  }
+
+  .price-unpriced {
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    margin: 0.2rem 0 0.35rem;
+  }
+
+  .airport-autocomplete {
+    position: relative;
+  }
+
+  .airport-dropdown {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    min-width: 340px;
+    max-width: min(440px, 90vw);
+    max-height: 360px;
+    overflow-y: auto;
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-lg, 0 12px 32px rgba(15, 23, 42, 0.16));
+    padding: 0.4rem;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+
+  .airport-option {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: var(--text-main);
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.55rem 0.65rem;
+    border-radius: 8px;
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 0.12s ease;
+  }
+
+  .airport-option:hover {
+    background-color: var(--surface-alt);
+  }
+
+  .airport-option.child-option {
+    padding-left: 1.35rem;
+  }
+
+  .child-branch {
+    color: var(--text-muted);
+    font-size: 0.9rem;
+    flex-shrink: 0;
+  }
+
+  .airport-icon-tile {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background-color: var(--surface-alt);
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.95rem;
+    flex-shrink: 0;
+  }
+
+  .airport-option-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 0.1rem;
+  }
+
+  .airport-option-title {
+    display: flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    font-size: 0.9rem;
+    line-height: 1.25;
+  }
+
+  .airport-option-title strong {
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .airport-option-code {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .airport-option-sub {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .connect-empty-card {
+    margin-top: 1rem;
+  }
+
+  .empty-actions-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-top: 0.75rem;
+  }
+
+  .kayak-cta-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.65rem 1.25rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background-color: var(--surface);
+    color: var(--text-main);
+    font-weight: 700;
+    font-size: 0.9rem;
+    text-decoration: none;
+    transition: all 0.15s ease;
+  }
+
+  .kayak-cta-btn:hover {
+    border-color: var(--brand-primary);
+    color: var(--brand-primary);
   }
 
   .route-badge {

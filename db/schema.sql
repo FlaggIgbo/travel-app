@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS bookings (
     currency TEXT DEFAULT 'USD',
     status TEXT NOT NULL, -- 'confirmed', 'upcoming', 'completed', 'cancelled'
     notes TEXT,
+    confirmation_pdf_key TEXT DEFAULT '',
+    confirmation_pdf_name TEXT DEFAULT '',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

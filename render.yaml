@@ -36,3 +36,15 @@ services:
         sync: false
       - key: ENABLE_DEMO_LOGIN
         value: "false"
+      - key: STORAGE_PROVIDER
+        value: r2
+      - key: STORAGE_BUCKET
+        value: travel-app-confirmations
+      - key: CLOUDFLARE_ACCOUNT_ID
+        value: e1a9e4e85b017c89fe63a98aced25201
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

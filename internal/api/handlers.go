@@ -8,8 +8,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"travel-app/internal/db"
+	"travel-app/internal/flightclaw"
 	"travel-app/internal/llm"
 	"travel-app/internal/session"
+	"travel-app/internal/storage"
 	"travel-app/internal/traveldata"
 )
 
@@ -86,9 +88,11 @@ func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.Loy
 
 // API holds database and service dependencies for travel routes.
 type API struct {
-	DB       *db.DB
-	Sessions session.Store
-	OAuth    *OAuthConfig
+	DB         *db.DB
+	Sessions   session.Store
+	OAuth      *OAuthConfig
+	FlightClaw *flightclaw.Client
+	Storage    storage.Store
 }
 
 // ----------------------------------------------------------------------
@@ -112,8 +116,8 @@ func (a *API) LLMFlightSearch(c *gin.Context) {
 		return
 	}
 
-	// STUB: Call LLM flight pipeline
-	resp, err := llm.ExecuteLLMFlightSearch(c.Request.Context(), req)
+	searcher := a.flightClawSearcherForRequest(c)
+	resp, err := llm.ExecuteLLMFlightSearchWithSearcher(c.Request.Context(), req, searcher)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "LLM search failed: " + err.Error()})
 		return

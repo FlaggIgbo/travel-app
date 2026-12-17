@@ -1,4 +1,8 @@
-.PHONY: build build-frontend build-server dev server serve test test-unit test-e2e screenshots install-hooks
+.PHONY: build build-frontend build-server dev server serve test test-unit test-e2e screenshots install-hooks sync-airports
+
+# Refresh embedded OpenTravelData + OurAirports global airport dataset
+sync-airports:
+	go run ./scripts/sync_airports.go
 
 # Build frontend + Go binary
 build: build-frontend build-server
