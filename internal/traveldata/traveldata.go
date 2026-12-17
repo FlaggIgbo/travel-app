@@ -85,6 +85,7 @@ var cityAirports = map[string][]string{
 
 var cityAliases = map[string]string{
 	"new york":      "NYC",
+	"new york city": "NYC",
 	"nyc":           "NYC",
 	"chicago":       "CHI",
 	"chi":           "CHI",
@@ -95,6 +96,7 @@ var cityAliases = map[string]string{
 	"paris":         "PAR",
 	"par":           "PAR",
 	"washington":    "WAS",
+	"washington dc": "WAS",
 	"was":           "WAS",
 	"san francisco": "SFO",
 	"los angeles":   "LAX",
@@ -200,6 +202,7 @@ var airlines = map[string]Airline{
 	"LX": {Code: "LX", Name: "SWISS", Hubs: []string{"ZRH"}, Targets: []string{"JFK", "EWR", "ORD", "SFO", "LAX", "BOS", "LHR"}},
 	"EI": {Code: "EI", Name: "Aer Lingus", Hubs: []string{"DUB"}, Targets: []string{"JFK", "EWR", "BOS", "ORD", "SFO", "LAX", "LHR"}},
 	"TP": {Code: "TP", Name: "TAP Air Portugal", Hubs: []string{"LIS"}, Targets: []string{"JFK", "EWR", "BOS", "MIA", "ORD", "SFO", "GRU"}},
+	"AI": {Code: "AI", Name: "Air India", Hubs: []string{"DEL", "BOM"}, Targets: []string{"JFK", "EWR", "ORD", "SFO", "LHR", "DXB", "SIN"}},
 }
 
 // Well-known flight numbers (flightsfrom.com / OpenFlights route schedules).
@@ -248,6 +251,14 @@ func ResolveCityAirports(cityOrCode string) []Airport {
 	if ap, ok := airports[upper]; ok {
 		return []Airport{ap}
 	}
+	if _, list := globalResolveCity(q); len(list) > 0 {
+		return list
+	}
+	for _, ap := range airports {
+		if strings.EqualFold(ap.City, q) {
+			return []Airport{ap}
+		}
+	}
 	return nil
 }
 
@@ -260,10 +271,48 @@ func PrimaryAirportForCity(cityOrCode string) string {
 	return strings.ToUpper(strings.TrimSpace(cityOrCode))
 }
 
+// ResolveSearchCode resolves a city name, metro code, or airport code into:
+//   - code: the canonical 3-letter IATA metro code (e.g. "NYC", "CHI", "BOM") when a multi-airport
+//     city/metro was requested, or the exact 3-letter airport IATA code (e.g. "JFK", "ORD", "NMI").
+//   - list: all constituent airports to search under the hood.
+func ResolveSearchCode(cityOrCode string) (string, []Airport) {
+	q := strings.TrimSpace(cityOrCode)
+	if q == "" {
+		return "", nil
+	}
+	upper := strings.ToUpper(q)
+	if codes, ok := cityAirports[upper]; ok {
+		return upper, airportsForCodes(codes)
+	}
+	if mapped, ok := cityAliases[strings.ToLower(q)]; ok {
+		if codes, ok := cityAirports[mapped]; ok {
+			return mapped, airportsForCodes(codes)
+		}
+	}
+	if ap, ok := airports[upper]; ok {
+		return ap.Code, []Airport{ap}
+	}
+	if code, list := globalResolveCity(q); len(list) > 0 {
+		return code, list
+	}
+	for _, ap := range airports {
+		if strings.EqualFold(ap.City, q) {
+			if codes, ok := cityAirports[ap.CityCode]; ok && len(codes) > 1 {
+				return ap.CityCode, airportsForCodes(codes)
+			}
+			return ap.Code, []Airport{ap}
+		}
+	}
+	return upper, nil
+}
+
 // GetAirport returns airport metadata for an IATA code.
 func GetAirport(code string) (Airport, bool) {
-	ap, ok := airports[strings.ToUpper(strings.TrimSpace(code))]
-	return ap, ok
+	upper := strings.ToUpper(strings.TrimSpace(code))
+	if ap, ok := airports[upper]; ok {
+		return ap, true
+	}
+	return globalGetAirport(upper)
 }
 
 // LookupFlight infers airline, origin/destination airports & cities, and departure/arrival times

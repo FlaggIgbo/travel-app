@@ -43,6 +43,22 @@ func (a *API) CityAirports(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"cityCode": strings.ToUpper(code),
 		"airports": airports,
-		"source":   "OpenTravelData / OpenFlights",
+		"source":   "OpenTravelData / OurAirports",
+	})
+}
+
+// SearchAirports handles GET /api/airports/search?q=mumbai
+// Returns KAYAK-style grouped metro and airport autocomplete matches from the embedded
+// OpenTravelData + OurAirports global dataset.
+func (a *API) SearchAirports(c *gin.Context) {
+	q := strings.TrimSpace(c.Query("q"))
+	if q == "" {
+		c.JSON(http.StatusOK, gin.H{"groups": []traveldata.AirportSearchGroup{}})
+		return
+	}
+	groups := traveldata.SearchAirports(q, 6)
+	c.JSON(http.StatusOK, gin.H{
+		"query":  q,
+		"groups": groups,
 	})
 }

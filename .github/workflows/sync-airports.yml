@@ -1,0 +1,53 @@
+name: Sync Global Airports Dataset
+
+on:
+  schedule:
+    # Run on the 1st of every month at 06:00 UTC
+    - cron: "0 6 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-airports:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Sync OpenTravelData + OurAirports dataset
+        run: go run ./scripts/sync_airports.go
+
+      - name: Validate traveldata tests
+        run: go test -v ./internal/traveldata/...
+
+      - name: Check for dataset changes
+        id: diff
+        run: |
+          if git diff --quiet internal/traveldata/data/airports.json.gz; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create Pull Request
+        if: steps.diff.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          commit-message: "chore(traveldata): refresh OpenTravelData + OurAirports dataset"
+          title: "chore(traveldata): refresh global airports dataset"
+          body: |
+            Automated monthly refresh of `internal/traveldata/data/airports.json.gz` from:
+            - OpenTravelData (`optd_por_public_all.csv`)
+            - OurAirports (`airports.csv`)
+
+            `go test -v ./internal/traveldata/...` passed.
+          branch: chore/sync-airports-dataset
+          delete-branch: true

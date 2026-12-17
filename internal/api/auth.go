@@ -284,23 +284,26 @@ func (a *API) authCapabilities() gin.H {
 // Me handles GET /api/auth/me
 func (a *API) Me(c *gin.Context) {
 	caps := a.authCapabilities()
+	fcConnected := a.isFlightClawConnected(c)
 	user, err := a.resolveSessionUser(c)
 	if err != nil || user == nil {
 		setSessionCookie(c, "", -1)
 		c.JSON(http.StatusOK, gin.H{
-			"authenticated":    false,
-			"user":             nil,
-			"providers":        caps["providers"],
-			"demoLoginEnabled": caps["demoLoginEnabled"],
+			"authenticated":       false,
+			"user":                nil,
+			"providers":           caps["providers"],
+			"demoLoginEnabled":    caps["demoLoginEnabled"],
+			"flightclawConnected": fcConnected,
 		})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"authenticated":    true,
-		"user":             user,
-		"providers":        caps["providers"],
-		"demoLoginEnabled": caps["demoLoginEnabled"],
+		"authenticated":       true,
+		"user":                user,
+		"providers":           caps["providers"],
+		"demoLoginEnabled":    caps["demoLoginEnabled"],
+		"flightclawConnected": fcConnected,
 	})
 }
 

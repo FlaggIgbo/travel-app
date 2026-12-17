@@ -191,6 +191,8 @@ export interface Booking {
   currency: string;
   status: 'confirmed' | 'upcoming' | 'completed' | 'cancelled';
   notes: string;
+  confirmationPdfKey?: string;
+  confirmationPdfName?: string;
   createdAt?: string;
   updatedAt?: string;
 }

@@ -24,6 +24,13 @@ type Store interface {
 	Delete(sessionID string) error
 }
 
+// KVStore defines generic key-value persistence with TTL (e.g. OAuth tokens & caches).
+type KVStore interface {
+	GetValue(key string) (string, error)
+	SetValue(key, value string, ttl time.Duration) error
+	DeleteValue(key string) error
+}
+
 // ValkeyStore persists user sessions in Valkey (e.g. Aiven for Valkey) with TTL expiration.
 type ValkeyStore struct {
 	client valkey.Client
@@ -144,6 +151,59 @@ func (v *ValkeyStore) Delete(sessionID string) error {
 	defer cancel()
 
 	cmd := v.client.B().Del().Key(keyPrefix + sessionID).Build()
+	if err := v.client.Do(ctx, cmd).Error(); err != nil {
+		return fmt.Errorf("valkey delete failed: %w", err)
+	}
+	return nil
+}
+
+// SetValue stores an arbitrary string value in Valkey with a TTL.
+func (v *ValkeyStore) SetValue(key, value string, ttl time.Duration) error {
+	if strings.TrimSpace(key) == "" {
+		return errors.New("key is required")
+	}
+	ttlSeconds := int64(ttl.Seconds())
+	if ttlSeconds <= 0 {
+		ttlSeconds = 3600
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), valkeyTimeout)
+	defer cancel()
+
+	cmd := v.client.B().Set().Key(key).Value(value).ExSeconds(ttlSeconds).Build()
+	if err := v.client.Do(ctx, cmd).Error(); err != nil {
+		return fmt.Errorf("valkey set failed: %w", err)
+	}
+	return nil
+}
+
+// GetValue retrieves an arbitrary string value from Valkey, returning "" if missing.
+func (v *ValkeyStore) GetValue(key string) (string, error) {
+	if strings.TrimSpace(key) == "" {
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), valkeyTimeout)
+	defer cancel()
+
+	cmd := v.client.B().Get().Key(key).Build()
+	val, err := v.client.Do(ctx, cmd).ToString()
+	if valkey.IsValkeyNil(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("valkey get failed: %w", err)
+	}
+	return val, nil
+}
+
+// DeleteValue removes an arbitrary key from Valkey.
+func (v *ValkeyStore) DeleteValue(key string) error {
+	if strings.TrimSpace(key) == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), valkeyTimeout)
+	defer cancel()
+
+	cmd := v.client.B().Del().Key(key).Build()
 	if err := v.client.Do(ctx, cmd).Error(); err != nil {
 		return fmt.Errorf("valkey delete failed: %w", err)
 	}

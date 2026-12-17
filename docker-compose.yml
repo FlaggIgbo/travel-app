@@ -15,6 +15,30 @@ services:
       - "6379:6379"
     restart: unless-stopped
 
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio_data:/data
+    restart: unless-stopped
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      until /usr/bin/mc alias set local http://minio:9000 minioadmin minioadmin; do sleep 1; done;
+      /usr/bin/mc mb --ignore-existing local/travel-app-confirmations;
+      exit 0;
+      "
+
   app:
     build: .
     ports:
@@ -25,6 +49,11 @@ services:
       - VALKEY_URL=${VALKEY_URL:-valkey://valkey:6379}
       - TURSO_DATABASE_URL=${TURSO_DATABASE_URL:-http://turso:8080}
       - TURSO_AUTH_TOKEN=${TURSO_AUTH_TOKEN:-}
+      - STORAGE_PROVIDER=${STORAGE_PROVIDER:-minio}
+      - STORAGE_BUCKET=${STORAGE_BUCKET:-travel-app-confirmations}
+      - S3_ENDPOINT=${S3_ENDPOINT:-http://minio:9000}
+      - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY:-minioadmin}
+      - MINIO_SECRET_KEY=${MINIO_SECRET_KEY:-minioadmin}
       - APP_BASE_URL=${APP_BASE_URL:-http://localhost:8080}
       - ENABLE_MOCK_OAUTH=${ENABLE_MOCK_OAUTH:-true}
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
@@ -35,6 +64,10 @@ services:
     depends_on:
       - turso
       - valkey
+      - minio
     volumes:
       - ./db:/app/db
     restart: unless-stopped
+
+volumes:
+  minio_data:
