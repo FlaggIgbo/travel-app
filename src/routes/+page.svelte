@@ -1572,6 +1572,14 @@
                           <span class="provider-summary">{flight.airline} · Route info</span>
                           <div class="price-unpriced">Live price on KAYAK</div>
                           <div class="actions-group">
+                            <button
+                              type="button"
+                              class="view-deal-btn"
+                              onclick={() => handleBookFlight(flight)}
+                              title="Save route to your trips"
+                            >
+                              Save to trips
+                            </button>
                             {#if flight.partnerUrl || flight.bookingLink}
                               <a
                                 href={flight.partnerUrl || flight.bookingLink}
