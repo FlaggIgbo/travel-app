@@ -522,7 +522,9 @@
           departureDate,
           returnDate: tripType === 'roundtrip' ? returnDate : undefined,
           cabinClass,
-          passengers
+          passengers,
+          carryOnBags: 1,
+          checkedBags: bags === '2checked' ? 2 : bags === '1checked' ? 1 : 0
         })
       });
 

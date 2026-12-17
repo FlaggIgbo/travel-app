@@ -189,3 +189,23 @@ func TestSearchFlightsMCPStreamableHTTP(t *testing.T) {
 		t.Fatalf("unexpected offer: %+v", o)
 	}
 }
+
+func TestMapCabinClass(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", "ECONOMY"},
+		{"Economy", "ECONOMY"},
+		{"Premium Economy", "PREMIUM_ECONOMY"},
+		{"premium_economy", "PREMIUM_ECONOMY"},
+		{"Business", "BUSINESS"},
+		{"First", "FIRST"},
+		{"First Class", "FIRST"},
+	}
+	for _, tc := range cases {
+		if got := mapCabinClass(tc.in); got != tc.want {
+			t.Fatalf("mapCabinClass(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

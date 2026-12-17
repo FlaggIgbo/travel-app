@@ -286,15 +286,15 @@ func parseSSEResponse(body []byte) (*jsonRPCResponse, error) {
 func mapCabinClass(cabin string) string {
 	switch strings.ToLower(strings.TrimSpace(cabin)) {
 	case "premium economy", "premium_economy", "premium":
-		return "premium_economy"
+		return "PREMIUM_ECONOMY"
 	case "business":
-		return "business"
+		return "BUSINESS"
 	case "first", "first class":
-		return "first"
+		return "FIRST"
 	case "economy", "":
-		return "economy"
+		return "ECONOMY"
 	default:
-		return "economy"
+		return "ECONOMY"
 	}
 }
 

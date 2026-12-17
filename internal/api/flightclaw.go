@@ -345,7 +345,7 @@ func (a *API) flightClawSearcherForRequest(c *gin.Context) llm.FlightSearcher {
 }
 
 func flightSearchCacheKey(intent *llm.FlightSearchIntent) string {
-	raw := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v",
+	raw := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v|%d|%d",
 		strings.ToUpper(intent.Origin),
 		strings.ToUpper(intent.Destination),
 		intent.DepartureDate,
@@ -353,6 +353,8 @@ func flightSearchCacheKey(intent *llm.FlightSearchIntent) string {
 		strings.ToLower(intent.CabinClass),
 		intent.Passengers,
 		intent.DirectOnly,
+		intent.CarryOnBags,
+		intent.CheckedBags,
 	)
 	sum := sha256.Sum256([]byte(raw))
 	return flightClawCacheKeyPrefix + hex.EncodeToString(sum[:12])
@@ -553,6 +555,8 @@ func offersToFlightResults(offers []flightclaw.FlightOffer, intent *llm.FlightSe
 			Passengers:    intent.Passengers,
 			AirlineCode:   o.AirlineCode,
 			NonstopOnly:   o.Stops == 0,
+			CarryOnBags:   intent.CarryOnBags,
+			CheckedBags:   intent.CheckedBags,
 		})
 		bookingLink := o.BookingLink
 		if bookingLink == "" {

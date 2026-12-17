@@ -50,6 +50,8 @@ type FlightSearchIntent struct {
 	MaxPrice          float64  `json:"maxPrice,omitempty"`
 	DirectOnly        bool     `json:"directOnly"`
 	Passengers        int      `json:"passengers,omitempty"`
+	CarryOnBags       int      `json:"carryOnBags,omitempty"`
+	CheckedBags       int      `json:"checkedBags,omitempty"`
 	PreferredAirlines []string `json:"preferredAirlines,omitempty"`
 	MaxStops          int      `json:"maxStops,omitempty"`
 	FlexibleDates     bool     `json:"flexibleDates"`
@@ -67,6 +69,8 @@ type LLMSearchRequest struct {
 	MaxPrice      float64 `json:"maxPrice,omitempty"`
 	DirectOnly    bool    `json:"directOnly,omitempty"`
 	Passengers    int     `json:"passengers,omitempty"`
+	CarryOnBags   int     `json:"carryOnBags,omitempty"`
+	CheckedBags   int     `json:"checkedBags,omitempty"`
 }
 
 // LLMSearchResponse contains structured results, LLM reasoning, and suggested follow-ups.
@@ -252,6 +256,8 @@ func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchReques
 			MaxPrice:      req.MaxPrice,
 			DirectOnly:    req.DirectOnly,
 			Passengers:    req.Passengers,
+			CarryOnBags:   req.CarryOnBags,
+			CheckedBags:   req.CheckedBags,
 			TripType:      "roundtrip",
 		}
 		if strings.TrimSpace(req.ReturnDate) == "" {
@@ -288,6 +294,12 @@ func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchReques
 	if req.Passengers > 0 {
 		intent.Passengers = req.Passengers
 	}
+	if req.CarryOnBags > 0 {
+		intent.CarryOnBags = req.CarryOnBags
+	}
+	if req.CheckedBags > 0 {
+		intent.CheckedBags = req.CheckedBags
+	}
 	if intent.Passengers <= 0 {
 		intent.Passengers = 1
 	}
@@ -323,6 +335,8 @@ func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchReques
 		CabinClass:    intent.CabinClass,
 		Passengers:    intent.Passengers,
 		NonstopOnly:   intent.DirectOnly,
+		CarryOnBags:   intent.CarryOnBags,
+		CheckedBags:   intent.CheckedBags,
 	})
 
 	source := "not_connected"
@@ -400,6 +414,8 @@ func routeOptionsToFlightResults(opts []traveldata.RouteOption, intent *FlightSe
 			Passengers:    intent.Passengers,
 			AirlineCode:   opt.AirlineCode,
 			NonstopOnly:   opt.Stops == 0,
+			CarryOnBags:   intent.CarryOnBags,
+			CheckedBags:   intent.CheckedBags,
 		})
 
 		tags := []string{"Route Directory"}
@@ -450,6 +466,8 @@ type KayakSearchOptions struct {
 	Passengers    int
 	AirlineCode   string // Single IATA airline code (e.g. "AA") -> fs=airlines=~AA
 	NonstopOnly   bool   // Adds stops=0 to fs= filter string
+	CarryOnBags   int    // Adds cfc=<n> to fs= filter string
+	CheckedBags   int    // Adds bfc=<n> to fs= filter string
 	Sort          string // Defaults to "bestflight_a"
 }
 
@@ -485,6 +503,12 @@ func BuildKayakSearchURLWithOptions(opts KayakSearchOptions) string {
 	}
 	if opts.NonstopOnly {
 		filters = append(filters, "stops=0")
+	}
+	if opts.CheckedBags > 0 {
+		filters = append(filters, fmt.Sprintf("bfc=%d", opts.CheckedBags))
+	}
+	if opts.CarryOnBags > 0 {
+		filters = append(filters, fmt.Sprintf("cfc=%d", opts.CarryOnBags))
 	}
 
 	rawQuery := "sort=" + url.QueryEscape(sortVal)
