@@ -45,23 +45,40 @@ type ParsedConfirmation struct {
 
 // ParseConfirmationPDF extracts travel booking details from a PDF confirmation.
 // Resolution order:
-//  1. Gemini multimodal API (if GEMINI_API_KEY is set) — reads raw PDF bytes directly.
-//  2. OpenAI API (if OPENAI_API_KEY is set) — sends extracted PDF text.
-//  3. Pure-Go PDF text extractor + deterministic confirmation parser (offline fallback).
+//   - Production (ENV=production):
+//     1. Gemini multimodal API (if GEMINI_API_KEY is set) — reads raw PDF bytes directly.
+//     2. OpenAI API (if OPENAI_API_KEY is set) — sends extracted PDF text.
+//     3. Pure-Go PDF text extractor + deterministic confirmation parser (offline fallback).
+//   - Local development & lower environments (ENV!=production):
+//     1. Ollama API (/api/chat) — uses Ollama Cloud (gemma4) when OLLAMA_API_KEY is set,
+//     or local Docker Ollama (lfm3) otherwise.
+//     2. OpenAI API (if OPENAI_API_KEY is set) — sends extracted PDF text.
+//     3. Pure-Go PDF text extractor + deterministic confirmation parser (offline fallback).
 func ParseConfirmationPDF(ctx context.Context, pdfBytes []byte, filename string) (*ParsedConfirmation, error) {
 	if len(pdfBytes) == 0 {
 		return nil, errors.New("empty PDF payload")
 	}
 
-	if geminiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); geminiKey != "" {
-		if parsed, err := parseWithGeminiPDF(ctx, geminiKey, pdfBytes); err == nil && parsed != nil {
-			normalizeParsedConfirmation(parsed)
-			parsed.ParserEngine = "gemini-2.5-flash"
-			return parsed, nil
+	isProduction := strings.EqualFold(strings.TrimSpace(os.Getenv("ENV")), "production")
+	if isProduction {
+		if geminiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); geminiKey != "" {
+			if parsed, err := parseWithGeminiPDF(ctx, geminiKey, pdfBytes); err == nil && parsed != nil {
+				normalizeParsedConfirmation(parsed)
+				parsed.ParserEngine = "gemini-2.5-flash"
+				return parsed, nil
+			}
 		}
 	}
 
 	extractedText := ExtractPDFText(pdfBytes)
+
+	if !isProduction && strings.TrimSpace(extractedText) != "" {
+		if parsed, model, err := parseWithOllamaText(ctx, extractedText); err == nil && parsed != nil {
+			normalizeParsedConfirmation(parsed)
+			parsed.ParserEngine = "ollama-" + model
+			return parsed, nil
+		}
+	}
 
 	if openaiKey := strings.TrimSpace(os.Getenv("OPENAI_API_KEY")); openaiKey != "" && strings.TrimSpace(extractedText) != "" {
 		if parsed, err := parseWithOpenAIText(ctx, openaiKey, extractedText); err == nil && parsed != nil {
@@ -176,6 +193,110 @@ func parseWithGeminiPDF(ctx context.Context, apiKey string, pdfBytes []byte) (*P
 		return nil, err
 	}
 	return &out, nil
+}
+
+type ollamaConfig struct {
+	baseURL string
+	apiKey  string
+	model   string
+}
+
+func resolveOllamaConfig() ollamaConfig {
+	apiKey := strings.TrimSpace(os.Getenv("OLLAMA_API_KEY"))
+	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("OLLAMA_BASE_URL")), "/")
+	model := strings.TrimSpace(os.Getenv("OLLAMA_MODEL"))
+
+	if apiKey != "" {
+		if baseURL == "" {
+			baseURL = "https://ollama.com"
+		}
+		if model == "" {
+			model = "gemma4"
+		}
+	} else {
+		if baseURL == "" {
+			baseURL = "http://localhost:11434"
+		}
+		if model == "" {
+			model = "lfm3"
+		}
+	}
+
+	return ollamaConfig{
+		baseURL: baseURL,
+		apiKey:  apiKey,
+		model:   model,
+	}
+}
+
+func parseWithOllamaText(ctx context.Context, text string) (*ParsedConfirmation, string, error) {
+	cfg := resolveOllamaConfig()
+	if len(text) > 8000 {
+		text = text[:8000]
+	}
+
+	reqBody := map[string]any{
+		"model":  cfg.model,
+		"stream": false,
+		"think":  false,
+		"format": "json",
+		"options": map[string]any{
+			"temperature": 0.1,
+			"num_ctx":     8192,
+			"num_predict": 512,
+		},
+		"messages": []map[string]string{
+			{"role": "system", "content": confirmationSystemPrompt},
+			{"role": "user", "content": text},
+		},
+	}
+	raw, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, cfg.model, err
+	}
+
+	httpClient := &http.Client{Timeout: 90 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.baseURL+"/api/chat", bytes.NewReader(raw))
+	if err != nil {
+		return nil, cfg.model, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if cfg.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.apiKey)
+	}
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, cfg.model, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, cfg.model, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, cfg.model, fmt.Errorf("Ollama HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var ollamaResp struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(body, &ollamaResp); err != nil {
+		return nil, cfg.model, err
+	}
+	if strings.TrimSpace(ollamaResp.Message.Content) == "" {
+		return nil, cfg.model, errors.New("empty Ollama response")
+	}
+
+	jsonText := stripJSONFences(ollamaResp.Message.Content)
+	var out ParsedConfirmation
+	if err := json.Unmarshal([]byte(jsonText), &out); err != nil {
+		return nil, cfg.model, err
+	}
+	return &out, cfg.model, nil
 }
 
 func parseWithOpenAIText(ctx context.Context, apiKey, text string) (*ParsedConfirmation, error) {

@@ -16,7 +16,7 @@ services:
     restart: unless-stopped
 
   minio:
-    image: minio/minio:latest
+    image: pgsty/minio:latest
     command: server /data --console-address ":9001"
     ports:
       - "9000:9000"
@@ -29,13 +29,39 @@ services:
     restart: unless-stopped
 
   minio-init:
-    image: minio/mc:latest
+    image: pgsty/mc:latest
     depends_on:
       - minio
+    volumes:
+      - ./db/fixtures:/fixtures:ro
     entrypoint: >
       /bin/sh -c "
       until /usr/bin/mc alias set local http://minio:9000 minioadmin minioadmin; do sleep 1; done;
       /usr/bin/mc mb --ignore-existing local/travel-app-confirmations;
+      if [ -f /fixtures/lga-ord-confirmation.pdf ]; then
+        /usr/bin/mc cp /fixtures/lga-ord-confirmation.pdf local/travel-app-confirmations/testing/lga-ord-confirmation.pdf;
+      fi;
+      exit 0;
+      "
+
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+
+  ollama-init:
+    image: ollama/ollama:latest
+    depends_on:
+      - ollama
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+    entrypoint: >
+      /bin/sh -c "
+      until ollama list >/dev/null 2>&1; do sleep 2; done;
+      ollama pull lfm3;
       exit 0;
       "
 
@@ -61,13 +87,18 @@ services:
       - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID:-}
       - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET:-}
       - ENABLE_DEMO_LOGIN=${ENABLE_DEMO_LOGIN:-false}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-lfm3}
+      - OLLAMA_API_KEY=${OLLAMA_API_KEY:-}
     depends_on:
       - turso
       - valkey
       - minio
+      - ollama
     volumes:
       - ./db:/app/db
     restart: unless-stopped
 
 volumes:
   minio_data:
+  ollama_data:

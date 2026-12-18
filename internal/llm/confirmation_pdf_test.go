@@ -2,6 +2,9 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -56,5 +59,68 @@ Total cost $249.50`
 func TestParseConfirmationPDFEmptyRejected(t *testing.T) {
 	if _, err := ParseConfirmationPDF(context.Background(), nil, "empty.pdf"); err == nil {
 		t.Fatal("expected error for empty PDF payload")
+	}
+}
+
+func TestResolveOllamaConfig(t *testing.T) {
+	t.Setenv("OLLAMA_API_KEY", "")
+	t.Setenv("OLLAMA_BASE_URL", "")
+	t.Setenv("OLLAMA_MODEL", "")
+
+	localCfg := resolveOllamaConfig()
+	if localCfg.baseURL != "http://localhost:11434" || localCfg.model != "lfm3" || localCfg.apiKey != "" {
+		t.Fatalf("unexpected local config: %+v", localCfg)
+	}
+
+	t.Setenv("OLLAMA_API_KEY", "test-ollama-key")
+	cloudCfg := resolveOllamaConfig()
+	if cloudCfg.baseURL != "https://ollama.com" || cloudCfg.model != "gemma4" || cloudCfg.apiKey != "test-ollama-key" {
+		t.Fatalf("unexpected cloud config: %+v", cloudCfg)
+	}
+
+	t.Setenv("OLLAMA_MODEL", "gemma4:12b")
+	t.Setenv("OLLAMA_BASE_URL", "https://custom.ollama.example/")
+	customCfg := resolveOllamaConfig()
+	if customCfg.baseURL != "https://custom.ollama.example" || customCfg.model != "gemma4:12b" {
+		t.Fatalf("unexpected custom config: %+v", customCfg)
+	}
+}
+
+func TestParseWithOllamaText(t *testing.T) {
+	var capturedAuth string
+	var capturedModel string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/chat" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		capturedAuth = r.Header.Get("Authorization")
+		var req struct {
+			Model string `json:"model"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		capturedModel = req.Model
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message":{"content":"{\"type\":\"flight\",\"confirmationCode\":\"XYZ789\",\"carrier\":\"Delta\",\"origin\":\"JFK\",\"destination\":\"LAX\"}"}}`))
+	}))
+	defer srv.Close()
+
+	t.Setenv("OLLAMA_BASE_URL", srv.URL)
+	t.Setenv("OLLAMA_API_KEY", "test-key")
+	t.Setenv("OLLAMA_MODEL", "")
+
+	parsed, model, err := parseWithOllamaText(context.Background(), "Flight JFK to LAX confirmation XYZ789")
+	if err != nil {
+		t.Fatalf("parseWithOllamaText failed: %v", err)
+	}
+	if model != "gemma4" || capturedModel != "gemma4" {
+		t.Fatalf("expected gemma4 model, got model=%q captured=%q", model, capturedModel)
+	}
+	if capturedAuth != "Bearer test-key" {
+		t.Fatalf("expected Bearer auth header, got %q", capturedAuth)
+	}
+	if parsed.ConfirmationCode != "XYZ789" || parsed.Origin != "JFK" || parsed.Destination != "LAX" {
+		t.Fatalf("unexpected parsed result: %+v", parsed)
 	}
 }
