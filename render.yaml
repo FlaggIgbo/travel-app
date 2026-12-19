@@ -55,4 +55,6 @@ services:
       - key: AXIOM_TOKEN
         sync: false
       - key: AXIOM_DATASET
-        value: travel-app
+        value: travel-app-logs
+      - key: AXIOM_BASE_URL
+        value: https://us-east-1.aws.edge.axiom.co
