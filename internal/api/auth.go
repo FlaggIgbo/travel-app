@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"travel-app/internal/db"
+	"travel-app/internal/telemetry"
 )
 
 const (
@@ -32,6 +33,18 @@ func setSessionCookie(c *gin.Context, sessionID string, maxAge int) {
 func setOAuthStateCookie(c *gin.Context, value string, maxAge int) {
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(OAuthStateCookieName, value, maxAge, "/api/auth", "", isSecureRequest(c), true)
+}
+
+func logOAuthError(provider, stage, code string, err error) {
+	fields := map[string]any{
+		"provider": provider,
+		"stage":    stage,
+		"code":     code,
+	}
+	if err != nil {
+		fields["error"] = err.Error()
+	}
+	telemetry.Log("error", "oauth.error", fields)
 }
 
 func redirectWithAuthError(c *gin.Context, nextPath, errCode string) {
@@ -75,12 +88,14 @@ func (a *API) oauthStart(c *gin.Context, provider string) {
 
 	providerCfg := a.OAuth.providerConfig(provider)
 	if providerCfg == nil {
+		logOAuthError(provider, "start", "provider_not_configured", nil)
 		redirectWithAuthError(c, nextPath, "provider_not_configured")
 		return
 	}
 
 	state, err := generateRandomHex(32)
 	if err != nil {
+		logOAuthError(provider, "start", "oauth_failed", err)
 		redirectWithAuthError(c, nextPath, "oauth_failed")
 		return
 	}
@@ -89,6 +104,7 @@ func (a *API) oauthStart(c *gin.Context, provider string) {
 	if providerCfg.UsePKCE {
 		verifier, err = generatePKCEVerifier()
 		if err != nil {
+			logOAuthError(provider, "start", "oauth_failed", err)
 			redirectWithAuthError(c, nextPath, "oauth_failed")
 			return
 		}
@@ -100,6 +116,7 @@ func (a *API) oauthStart(c *gin.Context, provider string) {
 		Next:     nextPath,
 	})
 	if err != nil {
+		logOAuthError(provider, "start", "oauth_failed", err)
 		redirectWithAuthError(c, nextPath, "oauth_failed")
 		return
 	}
@@ -135,10 +152,13 @@ func (a *API) oauthCallback(c *gin.Context, provider string) {
 	if providerErr := strings.TrimSpace(c.Query("error")); providerErr != "" {
 		switch providerErr {
 		case "access_denied":
+			logOAuthError(provider, "callback", "access_denied", nil)
 			redirectWithAuthError(c, nextPath, "access_denied")
 		case "invalid_client", "unauthorized_client", "invalid_grant":
+			logOAuthError(provider, "callback", "oauth_credentials_error", errors.New(providerErr))
 			redirectWithAuthError(c, nextPath, "oauth_credentials_error")
 		default:
+			logOAuthError(provider, "callback", "oauth_failed", errors.New(providerErr))
 			redirectWithAuthError(c, nextPath, "oauth_failed")
 		}
 		return
@@ -147,12 +167,14 @@ func (a *API) oauthCallback(c *gin.Context, provider string) {
 	queryState := strings.TrimSpace(c.Query("state"))
 	code := strings.TrimSpace(c.Query("code"))
 	if statePayload == nil || !constantTimeEqual(statePayload.State, queryState) || code == "" {
+		logOAuthError(provider, "callback", "invalid_state", cookieErr)
 		redirectWithAuthError(c, nextPath, "invalid_state")
 		return
 	}
 
 	providerCfg := a.OAuth.providerConfig(provider)
 	if providerCfg == nil {
+		logOAuthError(provider, "callback", "provider_not_configured", nil)
 		redirectWithAuthError(c, nextPath, "provider_not_configured")
 		return
 	}
@@ -169,9 +191,11 @@ func (a *API) oauthCallback(c *gin.Context, provider string) {
 	)
 	if err != nil {
 		if errors.Is(err, ErrOAuthCredentials) {
+			logOAuthError(provider, "token_exchange", "oauth_credentials_error", err)
 			redirectWithAuthError(c, nextPath, "oauth_credentials_error")
 			return
 		}
+		logOAuthError(provider, "token_exchange", "oauth_failed", err)
 		redirectWithAuthError(c, nextPath, "oauth_failed")
 		return
 	}
@@ -185,9 +209,11 @@ func (a *API) oauthCallback(c *gin.Context, provider string) {
 	}
 	if err != nil {
 		if errors.Is(err, ErrOAuthCredentials) {
+			logOAuthError(provider, "userinfo", "oauth_credentials_error", err)
 			redirectWithAuthError(c, nextPath, "oauth_credentials_error")
 			return
 		}
+		logOAuthError(provider, "userinfo", "oauth_failed", err)
 		redirectWithAuthError(c, nextPath, "oauth_failed")
 		return
 	}
@@ -195,19 +221,23 @@ func (a *API) oauthCallback(c *gin.Context, provider string) {
 	user, err := a.DB.UpsertOAuthUser(identity)
 	if err != nil {
 		if errors.Is(err, db.ErrUnverifiedEmail) {
+			logOAuthError(provider, "upsert_user", "email_unverified", err)
 			redirectWithAuthError(c, nextPath, "email_unverified")
 			return
 		}
 		if errors.Is(err, db.ErrMissingEmail) {
+			logOAuthError(provider, "upsert_user", "missing_email", err)
 			redirectWithAuthError(c, nextPath, "missing_email")
 			return
 		}
+		logOAuthError(provider, "upsert_user", "oauth_failed", err)
 		redirectWithAuthError(c, nextPath, "oauth_failed")
 		return
 	}
 
 	sessionID, err := a.Sessions.Create(user.ID, sessionTTL)
 	if err != nil {
+		logOAuthError(provider, "session_create", "session_failed", err)
 		redirectWithAuthError(c, nextPath, "session_failed")
 		return
 	}
@@ -226,12 +256,18 @@ func (a *API) DemoLogin(c *gin.Context) {
 
 	user, err := a.DB.EnsureDemoUser()
 	if err != nil || user == nil {
+		if err != nil {
+			_ = c.Error(err)
+		} else {
+			_ = c.Error(errors.New("demo user lookup returned nil"))
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load demo account"})
 		return
 	}
 
 	sessionID, err := a.Sessions.Create(user.ID, sessionTTL)
 	if err != nil {
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create session"})
 		return
 	}
@@ -312,6 +348,7 @@ func (a *API) RequireAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		user, err := a.resolveSessionUser(c)
 		if err != nil {
+			_ = c.Error(err)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to verify session"})
 			return
 		}

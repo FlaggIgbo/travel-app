@@ -29,6 +29,7 @@ func (a *API) ListUserLoyalty(c *gin.Context) {
 
 	statuses, err := a.DB.ListLoyaltyStatuses(user.ID)
 	if err != nil {
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load loyalty statuses: " + err.Error()})
 		return
 	}
@@ -70,6 +71,7 @@ func (a *API) UpsertUserLoyalty(c *gin.Context) {
 		MemberNumber: strings.TrimSpace(req.MemberNumber),
 	})
 	if err != nil {
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save loyalty status: " + err.Error()})
 		return
 	}
@@ -91,6 +93,7 @@ func (a *API) DeleteUserLoyalty(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Loyalty status not found"})
 			return
 		}
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete loyalty status: " + err.Error()})
 		return
 	}
@@ -110,6 +113,7 @@ func (a *API) PreviewBookingBenefits(c *gin.Context) {
 
 	statuses, err := a.DB.ListLoyaltyStatuses(user.ID)
 	if err != nil {
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load loyalty statuses: " + err.Error()})
 		return
 	}

@@ -209,3 +209,62 @@ func TestMapCabinClass(t *testing.T) {
 		}
 	}
 }
+
+func TestParseOffersJSON_SparseOfferDoesNotFabricateAIOrNonstop(t *testing.T) {
+	raw := []byte(`{"offers":[{"id":"nto_abc_0","price":178.5,"currency":"GBP","duration":"15h 59m"}, {"id":"empty_offer"}]}`)
+	offers := parseOffersJSON(raw, SearchParams{Origin: "NYC", Destination: "ORD", DepartureDate: "2026-12-19"})
+	if len(offers) != 1 {
+		t.Fatalf("expected 1 meaningful offer (empty dropped), got %d: %+v", len(offers), offers)
+	}
+	o := offers[0]
+	if o.Airline != "Airline" {
+		t.Fatalf("expected fallback airline 'Airline', got %q", o.Airline)
+	}
+	if o.AirlineCode != "" {
+		t.Fatalf("expected empty AirlineCode (not fabricated 'AI'), got %q", o.AirlineCode)
+	}
+	if o.FlightNumber != "" {
+		t.Fatalf("expected empty FlightNumber, got %q", o.FlightNumber)
+	}
+	if o.Stops != -1 {
+		t.Fatalf("expected unknown stops (-1), got %d", o.Stops)
+	}
+	if o.Currency != "GBP" || o.Price != 178.5 {
+		t.Fatalf("unexpected price/currency: %.2f %s", o.Price, o.Currency)
+	}
+}
+
+func TestParseOffersJSON_NestedPriceCarrierAndOutboundLeg(t *testing.T) {
+	raw := []byte(`{
+		"currency": "GBP",
+		"results": [{
+			"id": "nto_nested_1",
+			"price": {"amount": "210.25"},
+			"carrier": {"name": "United Airlines", "code": "UA"},
+			"outbound": {
+				"duration_minutes": 183,
+				"segments": [
+					{"origin": {"code": "EWR"}, "destination": {"code": "DTW"}, "departure_at": "2026-12-19T08:15:00", "arrival_at": "2026-12-19T10:00:00", "flight_number": "1234"},
+					{"origin": {"code": "DTW"}, "destination": {"code": "ORD"}, "departure_at": "2026-12-19T11:00:00", "arrival_at": "2026-12-19T11:18:00", "flight_number": "567"}
+				]
+			}
+		}]
+	}`)
+	offers := parseOffersJSON(raw, SearchParams{Origin: "NYC", Destination: "ORD", DepartureDate: "2026-12-19"})
+	if len(offers) != 1 {
+		t.Fatalf("expected 1 offer, got %d", len(offers))
+	}
+	o := offers[0]
+	if o.Price != 210.25 || o.Currency != "GBP" {
+		t.Fatalf("unexpected price/currency: %.2f %s", o.Price, o.Currency)
+	}
+	if o.Airline != "United Airlines" || o.AirlineCode != "UA" || o.FlightNumber != "UA 1234" {
+		t.Fatalf("unexpected carrier: %+v", o)
+	}
+	if o.Origin != "EWR" || o.Destination != "ORD" || o.DepartureTime != "08:15" || o.ArrivalTime != "11:18" {
+		t.Fatalf("unexpected route/times: %+v", o)
+	}
+	if o.Duration != "3h 3m" || o.Stops != 1 || len(o.StopAirports) != 1 || o.StopAirports[0] != "DTW" {
+		t.Fatalf("unexpected duration/stops: %+v", o)
+	}
+}

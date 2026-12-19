@@ -65,6 +65,7 @@ type LLMSearchRequest struct {
 	Destination   string  `json:"destination,omitempty"`
 	DepartureDate string  `json:"departureDate,omitempty"`
 	ReturnDate    string  `json:"returnDate,omitempty"`
+	TripType      string  `json:"tripType,omitempty"`
 	CabinClass    string  `json:"cabinClass,omitempty"`
 	MaxPrice      float64 `json:"maxPrice,omitempty"`
 	DirectOnly    bool    `json:"directOnly,omitempty"`
@@ -131,7 +132,7 @@ func ParseNaturalLanguagePrompt(ctx context.Context, prompt string) (*FlightSear
 		intent.DirectOnly = true
 	}
 
-	if strings.Contains(lower, "one-way") || strings.Contains(lower, "oneway") {
+	if strings.Contains(lower, "one-way") || strings.Contains(lower, "one way") || strings.Contains(lower, "oneway") {
 		intent.TripType = "oneway"
 		intent.ReturnDate = ""
 	}
@@ -197,16 +198,43 @@ func RankAndExplainWithLLM(ctx context.Context, intent *FlightSearchIntent, flig
 	reasoning := "No matching flights were returned for these dates and filters. Try flexible dates or nearby airports."
 	if len(flights) > 0 {
 		if flights[0].Price > 0 {
+			hasKnownAirline := flights[0].Airline != "" && !strings.EqualFold(flights[0].Airline, "Airline")
 			if flights[0].Stops == 0 {
-				reasoning = fmt.Sprintf(
-					"The top recommendation balances price and convenience with a nonstop option on %s starting at %.0f %s.",
-					flights[0].Airline, flights[0].Price, flights[0].Currency,
-				)
+				if hasKnownAirline {
+					reasoning = fmt.Sprintf(
+						"The top recommendation balances price and convenience with a nonstop option on %s starting at %.0f %s.",
+						flights[0].Airline, flights[0].Price, flights[0].Currency,
+					)
+				} else {
+					reasoning = fmt.Sprintf(
+						"The top recommendation balances price and convenience with a nonstop option starting at %.0f %s.",
+						flights[0].Price, flights[0].Currency,
+					)
+				}
+			} else if flights[0].Stops > 0 {
+				if hasKnownAirline {
+					reasoning = fmt.Sprintf(
+						"The top recommendation on %s starts at %.0f %s with %d stop(s).",
+						flights[0].Airline, flights[0].Price, flights[0].Currency, flights[0].Stops,
+					)
+				} else {
+					reasoning = fmt.Sprintf(
+						"The top recommendation starts at %.0f %s with %d stop(s).",
+						flights[0].Price, flights[0].Currency, flights[0].Stops,
+					)
+				}
 			} else {
-				reasoning = fmt.Sprintf(
-					"The top recommendation on %s starts at %.0f %s with %d stop(s).",
-					flights[0].Airline, flights[0].Price, flights[0].Currency, flights[0].Stops,
-				)
+				if hasKnownAirline {
+					reasoning = fmt.Sprintf(
+						"The top recommendation on %s starts at %.0f %s.",
+						flights[0].Airline, flights[0].Price, flights[0].Currency,
+					)
+				} else {
+					reasoning = fmt.Sprintf(
+						"The top recommendation starts at %.0f %s.",
+						flights[0].Price, flights[0].Currency,
+					)
+				}
 			}
 		} else {
 			reasoning = fmt.Sprintf(
@@ -278,9 +306,21 @@ func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchReques
 	if req.DepartureDate != "" {
 		intent.DepartureDate = req.DepartureDate
 	}
-	if req.ReturnDate != "" {
+	lowerPrompt := strings.ToLower(req.Prompt)
+	promptMentionsRoundTrip := strings.Contains(lowerPrompt, "roundtrip") ||
+		strings.Contains(lowerPrompt, "round-trip") ||
+		strings.Contains(lowerPrompt, "round trip") ||
+		strings.Contains(lowerPrompt, "return")
+	if strings.EqualFold(strings.TrimSpace(req.TripType), "oneway") {
+		intent.TripType = "oneway"
+		intent.ReturnDate = ""
+	} else if req.ReturnDate != "" {
 		intent.ReturnDate = req.ReturnDate
 		intent.TripType = "roundtrip"
+	} else if req.DepartureDate != "" && !promptMentionsRoundTrip {
+		// Respect structured form leaving return date empty unless prompt explicitly asks for round-trip.
+		intent.TripType = "oneway"
+		intent.ReturnDate = ""
 	}
 	if req.CabinClass != "" {
 		intent.CabinClass = req.CabinClass

@@ -74,7 +74,7 @@ func TestResolveOllamaConfig(t *testing.T) {
 
 	t.Setenv("OLLAMA_API_KEY", "test-ollama-key")
 	cloudCfg := resolveOllamaConfig()
-	if cloudCfg.baseURL != "https://ollama.com" || cloudCfg.model != "gemma4" || cloudCfg.apiKey != "test-ollama-key" {
+	if cloudCfg.baseURL != "https://ollama.com" || cloudCfg.model != "gemma4:31b" || cloudCfg.apiKey != "test-ollama-key" {
 		t.Fatalf("unexpected cloud config: %+v", cloudCfg)
 	}
 
@@ -114,13 +114,25 @@ func TestParseWithOllamaText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseWithOllamaText failed: %v", err)
 	}
-	if model != "gemma4" || capturedModel != "gemma4" {
-		t.Fatalf("expected gemma4 model, got model=%q captured=%q", model, capturedModel)
+	if model != "gemma4:31b" || capturedModel != "gemma4:31b" {
+		t.Fatalf("expected gemma4:31b model, got model=%q captured=%q", model, capturedModel)
 	}
 	if capturedAuth != "Bearer test-key" {
 		t.Fatalf("expected Bearer auth header, got %q", capturedAuth)
 	}
 	if parsed.ConfirmationCode != "XYZ789" || parsed.Origin != "JFK" || parsed.Destination != "LAX" {
 		t.Fatalf("unexpected parsed result: %+v", parsed)
+	}
+}
+
+func TestResolveGeminiModel(t *testing.T) {
+	t.Setenv("GEMINI_MODEL", "")
+	if got := resolveGeminiModel(); got != "gemini-3.5-flash-lite" {
+		t.Fatalf("expected default gemini-3.5-flash-lite, got %q", got)
+	}
+
+	t.Setenv("GEMINI_MODEL", "gemini-3.5-flash")
+	if got := resolveGeminiModel(); got != "gemini-3.5-flash" {
+		t.Fatalf("expected override gemini-3.5-flash, got %q", got)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -19,6 +20,7 @@ import (
 	"travel-app/internal/flightclaw"
 	"travel-app/internal/llm"
 	"travel-app/internal/session"
+	"travel-app/internal/telemetry"
 )
 
 const (
@@ -27,6 +29,7 @@ const (
 	flightClawTokenTTL        = 30 * 24 * time.Hour
 	flightClawAnonTokenTTL    = 7 * 24 * time.Hour
 	flightClawSearchCacheTTL  = 5 * time.Minute
+	flightClawSearchTimeout   = 35 * time.Second
 	flightClawTokenKeyPrefix  = "flightclaw_token:"
 	flightClawCacheKeyPrefix  = "flightclaw_search:"
 )
@@ -183,6 +186,17 @@ func (a *API) isFlightClawConnected(c *gin.Context) bool {
 // FlightClawStart handles GET /api/auth/flightclaw.
 // Performs OAuth 2.1 metadata discovery + dynamic client registration + PKCE S256
 // and redirects the browser to FlightClaw's sign-in page.
+func logFlightClawOAuthError(stage, code string, err error) {
+	fields := map[string]any{
+		"stage": stage,
+		"code":  code,
+	}
+	if err != nil {
+		fields["error"] = err.Error()
+	}
+	telemetry.Log("error", "flightclaw.oauth_error", fields)
+}
+
 func (a *API) FlightClawStart(c *gin.Context) {
 	nextPath := strings.TrimSpace(c.Query("next"))
 	if nextPath == "" {
@@ -192,17 +206,20 @@ func (a *API) FlightClawStart(c *gin.Context) {
 
 	fc := a.flightClawClient()
 	if fc == nil {
+		logFlightClawOAuthError("start", "not_configured", nil)
 		redirectWithFlightClawParam(c, nextPath, "flightclaw_error", "not_configured")
 		return
 	}
 
 	state, err := generateRandomHex(32)
 	if err != nil {
+		logFlightClawOAuthError("start", "oauth_failed", err)
 		redirectWithFlightClawParam(c, nextPath, "flightclaw_error", "oauth_failed")
 		return
 	}
 	verifier, err := flightclaw.GeneratePKCEVerifier()
 	if err != nil {
+		logFlightClawOAuthError("start", "oauth_failed", err)
 		redirectWithFlightClawParam(c, nextPath, "flightclaw_error", "oauth_failed")
 		return
 	}
@@ -210,6 +227,7 @@ func (a *API) FlightClawStart(c *gin.Context) {
 	redirectURI := a.flightClawRedirectURI(c)
 	authURL, reg, err := fc.BuildAuthorizeURL(c.Request.Context(), redirectURI, state, verifier)
 	if err != nil {
+		logFlightClawOAuthError("start", "discovery_failed", err)
 		redirectWithFlightClawParam(c, nextPath, "flightclaw_error", "discovery_failed")
 		return
 	}
@@ -223,6 +241,7 @@ func (a *API) FlightClawStart(c *gin.Context) {
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
+		logFlightClawOAuthError("start", "oauth_failed", err)
 		redirectWithFlightClawParam(c, nextPath, "flightclaw_error", "oauth_failed")
 		return
 	}
@@ -254,9 +273,11 @@ func (a *API) FlightClawCallback(c *gin.Context) {
 
 	if providerErr := strings.TrimSpace(c.Query("error")); providerErr != "" {
 		if providerErr == "access_denied" {
+			logFlightClawOAuthError("callback", "access_denied", nil)
 			redirectWithFlightClawParam(c, nextPath, "flightclaw_error", "access_denied")
 			return
 		}
+		logFlightClawOAuthError("callback", "oauth_failed", fmt.Errorf("provider error: %s", providerErr))
 		redirectWithFlightClawParam(c, nextPath, "flightclaw_error", "oauth_failed")
 		return
 	}
@@ -264,12 +285,14 @@ func (a *API) FlightClawCallback(c *gin.Context) {
 	queryState := strings.TrimSpace(c.Query("state"))
 	code := strings.TrimSpace(c.Query("code"))
 	if st == nil || !constantTimeEqual(st.State, queryState) || code == "" {
+		logFlightClawOAuthError("callback", "invalid_state", cookieErr)
 		redirectWithFlightClawParam(c, nextPath, "flightclaw_error", "invalid_state")
 		return
 	}
 
 	fc := a.flightClawClient()
 	if fc == nil {
+		logFlightClawOAuthError("callback", "not_configured", nil)
 		redirectWithFlightClawParam(c, nextPath, "flightclaw_error", "not_configured")
 		return
 	}
@@ -277,16 +300,19 @@ func (a *API) FlightClawCallback(c *gin.Context) {
 	redirectURI := a.flightClawRedirectURI(c)
 	tok, err := fc.ExchangeCode(c.Request.Context(), redirectURI, code, st.Verifier, st.ClientID, st.ClientSecret)
 	if err != nil {
+		logFlightClawOAuthError("callback", "token_exchange_failed", err)
 		redirectWithFlightClawParam(c, nextPath, "flightclaw_error", "token_exchange_failed")
 		return
 	}
 
 	key, ttl := a.flightClawTokenKey(c, true)
 	if key == "" {
+		logFlightClawOAuthError("callback", "storage_failed", errors.New("failed to resolve token storage key"))
 		redirectWithFlightClawParam(c, nextPath, "flightclaw_error", "storage_failed")
 		return
 	}
 	if err := a.saveFlightClawToken(key, tok, ttl); err != nil {
+		logFlightClawOAuthError("callback", "storage_failed", err)
 		redirectWithFlightClawParam(c, nextPath, "flightclaw_error", "storage_failed")
 		return
 	}
@@ -394,18 +420,54 @@ func (s *flightClawRequestSearcher) Search(ctx context.Context, intent *llm.Flig
 		params.MaxConnections = &zero
 	}
 
-	offers, err := s.searchWithRefresh(ctx, fc, tok, params)
-	if (err != nil || len(offers) == 0) && (len(intent.OriginAirports) > 1 || len(intent.DestinationAirports) > 1) {
+	searchStart := time.Now()
+	searchCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		searchCtx, cancel = context.WithTimeout(ctx, flightClawSearchTimeout)
+		defer cancel()
+	}
+
+	offers, err := s.searchWithRefresh(searchCtx, fc, tok, params)
+	isTimeout := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+	if !isTimeout && (err != nil || len(offers) == 0) && (len(intent.OriginAirports) > 1 || len(intent.DestinationAirports) > 1) {
 		// If FlightClaw rejected a metro code (e.g. NYC/CHI) or returned 0 offers,
-		// fan out across constituent airports (e.g. JFK/LGA/EWR x ORD/MDW) in parallel.
-		if fanOffers, fanErr := s.searchConstituentAirports(ctx, fc, s.tok, intent, params); fanErr == nil && len(fanOffers) > 0 {
+		// fan out across constituent airports (e.g. JFK/LGA/EWR x ORD/MDW) in parallel
+		// only if we did not already time out against FlightClaw.
+		if fanOffers, fanErr := s.searchConstituentAirports(searchCtx, fc, s.tok, intent, params); fanErr == nil && len(fanOffers) > 0 {
 			offers = fanOffers
 			err = nil
+		} else if fanErr != nil {
+			elapsed := time.Since(searchStart)
+			log.Printf("flightclaw: constituent fan-out %s->%s failed after %s: %v", intent.Origin, intent.Destination, elapsed.Round(time.Millisecond), fanErr)
+			telemetry.Log("error", "flightclaw.fanout_failed", map[string]any{
+				"origin":      intent.Origin,
+				"destination": intent.Destination,
+				"duration_ms": float64(elapsed.Microseconds()) / 1000.0,
+				"error":       fanErr.Error(),
+			})
 		}
 	}
 	if err != nil {
+		elapsed := time.Since(searchStart)
+		log.Printf("flightclaw: search %s->%s failed after %s: %v", intent.Origin, intent.Destination, elapsed.Round(time.Millisecond), err)
+		telemetry.Log("error", "flightclaw.search_failed", map[string]any{
+			"origin":      intent.Origin,
+			"destination": intent.Destination,
+			"is_timeout":  isTimeout,
+			"duration_ms": float64(elapsed.Microseconds()) / 1000.0,
+			"error":       err.Error(),
+		})
 		return nil, err
 	}
+	elapsed := time.Since(searchStart)
+	log.Printf("flightclaw: search %s->%s completed with %d offer(s) in %s", intent.Origin, intent.Destination, len(offers), elapsed.Round(time.Millisecond))
+	telemetry.Log("info", "flightclaw.search_completed", map[string]any{
+		"origin":      intent.Origin,
+		"destination": intent.Destination,
+		"offer_count": len(offers),
+		"duration_ms": float64(elapsed.Microseconds()) / 1000.0,
+	})
 
 	results := offersToFlightResults(offers, intent)
 	if len(results) > 0 {
@@ -537,15 +599,35 @@ func offersToFlightResults(offers []flightclaw.FlightOffer, intent *llm.FlightSe
 		if o.Stops == 0 {
 			tags = append(tags, "Nonstop")
 		}
+		airlineLabel := o.Airline
+		hasKnownAirline := airlineLabel != "" && !strings.EqualFold(airlineLabel, "Airline")
 		reason := o.Notes
 		if reason == "" {
 			if o.Stops == 0 {
-				reason = fmt.Sprintf("Live nonstop fare on %s via FlightClaw.", o.Airline)
+				if hasKnownAirline {
+					reason = fmt.Sprintf("Live nonstop fare on %s via FlightClaw.", airlineLabel)
+				} else {
+					reason = "Live nonstop fare via FlightClaw."
+				}
+			} else if o.Stops > 0 {
+				if hasKnownAirline {
+					reason = fmt.Sprintf("Live %d-stop itinerary on %s via FlightClaw.", o.Stops, airlineLabel)
+				} else {
+					reason = fmt.Sprintf("Live %d-stop itinerary via FlightClaw.", o.Stops)
+				}
 			} else {
-				reason = fmt.Sprintf("Live %d-stop itinerary on %s via FlightClaw.", o.Stops, o.Airline)
+				if hasKnownAirline {
+					reason = fmt.Sprintf("Live fare on %s via FlightClaw.", airlineLabel)
+				} else {
+					reason = "Live fare via FlightClaw."
+				}
 			}
 		}
 
+		kayakAirline := ""
+		if hasKnownAirline && len(o.AirlineCode) == 2 {
+			kayakAirline = o.AirlineCode
+		}
 		kayakURL := llm.BuildKayakSearchURLWithOptions(llm.KayakSearchOptions{
 			Origin:        o.Origin,
 			Destination:   o.Destination,
@@ -553,7 +635,7 @@ func offersToFlightResults(offers []flightclaw.FlightOffer, intent *llm.FlightSe
 			ReturnDate:    intent.ReturnDate,
 			CabinClass:    o.CabinClass,
 			Passengers:    intent.Passengers,
-			AirlineCode:   o.AirlineCode,
+			AirlineCode:   kayakAirline,
 			NonstopOnly:   o.Stops == 0,
 			CarryOnBags:   intent.CarryOnBags,
 			CheckedBags:   intent.CheckedBags,

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	_ "github.com/tursodatabase/libsql-client-go/libsql"
+	"travel-app/internal/telemetry"
 )
 
 // BookingType defines the enumerated categories for travel reservations.
@@ -160,6 +161,9 @@ func New(dataDir string) (*DB, error) {
 	if err := wrapped.initSchemaAndSeed(dbDir); err != nil {
 		// Log warning but proceed if schema is already ready
 		fmt.Printf("Notice: DB schema init: %v\n", err)
+		telemetry.Log("warn", "db.schema_init", map[string]any{
+			"error": err.Error(),
+		})
 	}
 
 	return wrapped, nil

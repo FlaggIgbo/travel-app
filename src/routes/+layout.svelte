@@ -12,6 +12,7 @@
     demoLogin,
     logout,
   } from '$lib/auth.svelte';
+  import { installGlobalErrorHandlers } from '$lib/telemetry';
 
   let { children } = $props();
 
@@ -26,6 +27,7 @@
   onMount(() => {
     initAuth();
     consumeAuthErrorFromURL();
+    return installGlobalErrorHandlers();
   });
 
   $effect(() => {

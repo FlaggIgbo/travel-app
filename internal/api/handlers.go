@@ -119,6 +119,7 @@ func (a *API) LLMFlightSearch(c *gin.Context) {
 	searcher := a.flightClawSearcherForRequest(c)
 	resp, err := llm.ExecuteLLMFlightSearchWithSearcher(c.Request.Context(), req, searcher)
 	if err != nil {
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "LLM search failed: " + err.Error()})
 		return
 	}
@@ -151,6 +152,7 @@ func (a *API) ListBookings(c *gin.Context) {
 
 	bookings, err := a.DB.ListBookings(user.ID, typeFilter, statusFilter, search)
 	if err != nil {
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch bookings: " + err.Error()})
 		return
 	}
@@ -181,6 +183,7 @@ func (a *API) GetBooking(c *gin.Context) {
 	id := c.Param("id")
 	booking, err := a.DB.GetBooking(user.ID, id)
 	if err != nil {
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Database error: " + err.Error()})
 		return
 	}
@@ -222,6 +225,7 @@ func (a *API) CreateBooking(c *gin.Context) {
 
 	created, err := a.DB.CreateBooking(user.ID, newBooking)
 	if err != nil {
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create booking: " + err.Error()})
 		return
 	}
@@ -257,6 +261,7 @@ func (a *API) UpdateBooking(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Booking not found"})
 			return
 		}
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update booking: " + err.Error()})
 		return
 	}
@@ -280,6 +285,7 @@ func (a *API) DeleteBooking(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Booking not found"})
 			return
 		}
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete booking: " + err.Error()})
 		return
 	}

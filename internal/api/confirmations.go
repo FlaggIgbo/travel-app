@@ -86,6 +86,7 @@ func (a *API) ParseConfirmationPDF(c *gin.Context) {
 	storageBucket := ""
 	if a.Storage != nil {
 		if err := a.Storage.PutObject(c.Request.Context(), objectKey, "application/pdf", pdfBytes); err != nil {
+			_ = c.Error(err)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store confirmation PDF: " + err.Error()})
 			return
 		}
@@ -97,6 +98,7 @@ func (a *API) ParseConfirmationPDF(c *gin.Context) {
 
 	parsed, err := llm.ParseConfirmationPDF(c.Request.Context(), pdfBytes, originalName)
 	if err != nil {
+		_ = c.Error(err)
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "Failed to parse confirmation PDF: " + err.Error()})
 		return
 	}
@@ -149,6 +151,7 @@ func (a *API) ParseConfirmationPDF(c *gin.Context) {
 		}
 		created, err := a.DB.CreateBooking(user.ID, newBooking)
 		if err != nil {
+			_ = c.Error(err)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Parsed PDF but failed to save booking: " + err.Error()})
 			return
 		}
@@ -176,6 +179,7 @@ func (a *API) GetBookingConfirmationPDF(c *gin.Context) {
 	id := c.Param("id")
 	booking, err := a.DB.GetBooking(user.ID, id)
 	if err != nil {
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Database error: " + err.Error()})
 		return
 	}
@@ -186,6 +190,7 @@ func (a *API) GetBookingConfirmationPDF(c *gin.Context) {
 
 	data, contentType, err := a.Storage.GetObject(c.Request.Context(), booking.ConfirmationPDFKey)
 	if err != nil {
+		_ = c.Error(err)
 		c.JSON(http.StatusNotFound, gin.H{"error": "Stored confirmation PDF could not be retrieved"})
 		return
 	}

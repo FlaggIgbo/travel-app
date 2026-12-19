@@ -205,3 +205,41 @@ func TestFlightClawInAppOAuthAndLiveSearchFlow(t *testing.T) {
 		t.Fatalf("expected KAYAK partner URL, got %q", fallbackResp.PartnerURL)
 	}
 }
+
+func TestOffersToFlightResults_SkipsBogusAirlineAndUnknownStopsOnKayak(t *testing.T) {
+	intent := &llm.FlightSearchIntent{
+		Origin:        "NYC",
+		Destination:   "ORD",
+		DepartureDate: "2026-12-19",
+		Passengers:    1,
+		CarryOnBags:   1,
+	}
+	offers := []flightclaw.FlightOffer{{
+		ID:          "nto_1",
+		Airline:     "Airline",
+		AirlineCode: "",
+		Origin:      "NYC",
+		Destination: "ORD",
+		Duration:    "15h 59m",
+		Stops:       -1,
+		Price:       178.5,
+		Currency:    "GBP",
+		CabinClass:  "Economy",
+	}}
+	results := offersToFlightResults(offers, intent)
+	if len(results) != 1 {
+		t.Fatalf("expected 1 result, got %d", len(results))
+	}
+	r := results[0]
+	if strings.Contains(r.PartnerURL, "airlines%3D~") || strings.Contains(r.PartnerURL, "stops%3D0") {
+		t.Fatalf("expected no bogus airline/stops filter on KAYAK URL, got %q", r.PartnerURL)
+	}
+	for _, tag := range r.Tags {
+		if tag == "Nonstop" {
+			t.Fatalf("did not expect Nonstop tag for unknown stops, got tags=%v", r.Tags)
+		}
+	}
+	if strings.Contains(r.LLMRecommendationReason, "-1") || strings.Contains(r.LLMRecommendationReason, "on Airline") {
+		t.Fatalf("unexpected placeholder reasoning: %q", r.LLMRecommendationReason)
+	}
+}
