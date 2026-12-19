@@ -188,3 +188,12 @@ func TestRecordFatalFlushesSynchronously(t *testing.T) {
 		t.Fatalf("unexpected fatal message: %q", msg)
 	}
 }
+
+func TestIngestEndpoint(t *testing.T) {
+	if got := ingestEndpoint("https://us-east-1.aws.edge.axiom.co/", "travel-app-logs"); got != "https://us-east-1.aws.edge.axiom.co/v1/ingest/travel-app-logs" {
+		t.Fatalf("unexpected edge endpoint: %q", got)
+	}
+	if got := ingestEndpoint("https://api.axiom.co", "travel-app"); got != "https://api.axiom.co/v1/datasets/travel-app/ingest" {
+		t.Fatalf("unexpected legacy endpoint: %q", got)
+	}
+}

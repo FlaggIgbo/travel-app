@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	defaultBaseURL       = "https://api.axiom.co"
-	defaultDataset       = "travel-app"
+	defaultBaseURL       = "https://us-east-1.aws.edge.axiom.co"
+	defaultDataset       = "travel-app-logs"
 	defaultService       = "travel-app"
 	defaultBatchSize     = 50
 	defaultFlushInterval = 5 * time.Second
@@ -269,13 +269,21 @@ func (c *Client) run() {
 	}
 }
 
+func ingestEndpoint(baseURL, dataset string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if strings.Contains(strings.ToLower(base), ".edge.axiom.co") {
+		return fmt.Sprintf("%s/v1/ingest/%s", base, dataset)
+	}
+	return fmt.Sprintf("%s/v1/datasets/%s/ingest", base, dataset)
+}
+
 func (c *Client) sendBatch(events []map[string]any) error {
 	raw, err := json.Marshal(events)
 	if err != nil {
 		return err
 	}
 
-	endpoint := fmt.Sprintf("%s/v1/datasets/%s/ingest", c.cfg.BaseURL, c.cfg.Dataset)
+	endpoint := ingestEndpoint(c.cfg.BaseURL, c.cfg.Dataset)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
