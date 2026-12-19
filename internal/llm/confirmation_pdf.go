@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ledongthuc/pdf"
+	"travel-app/internal/telemetry"
 	"travel-app/internal/traveldata"
 )
 
@@ -50,7 +52,7 @@ type ParsedConfirmation struct {
 //     2. OpenAI API (if OPENAI_API_KEY is set) — sends extracted PDF text.
 //     3. Pure-Go PDF text extractor + deterministic confirmation parser (offline fallback).
 //   - Local development & lower environments (ENV!=production):
-//     1. Ollama API (/api/chat) — uses Ollama Cloud (gemma4) when OLLAMA_API_KEY is set,
+//     1. Ollama API (/api/chat) — uses Ollama Cloud (gemma4:31b) when OLLAMA_API_KEY is set,
 //     or local Docker Ollama (lfm3) otherwise.
 //     2. OpenAI API (if OPENAI_API_KEY is set) — sends extracted PDF text.
 //     3. Pure-Go PDF text extractor + deterministic confirmation parser (offline fallback).
@@ -62,10 +64,21 @@ func ParseConfirmationPDF(ctx context.Context, pdfBytes []byte, filename string)
 	isProduction := strings.EqualFold(strings.TrimSpace(os.Getenv("ENV")), "production")
 	if isProduction {
 		if geminiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); geminiKey != "" {
-			if parsed, err := parseWithGeminiPDF(ctx, geminiKey, pdfBytes); err == nil && parsed != nil {
+			if parsed, model, err := parseWithGeminiPDF(ctx, geminiKey, pdfBytes); err == nil && parsed != nil {
 				normalizeParsedConfirmation(parsed)
-				parsed.ParserEngine = "gemini-2.5-flash"
+				parsed.ParserEngine = model
+				telemetry.Log("info", "confirmation_pdf.parsed", map[string]any{
+					"provider":      "gemini",
+					"parser_engine": parsed.ParserEngine,
+				})
 				return parsed, nil
+			} else if err != nil {
+				log.Printf("confirmation_pdf: gemini (model=%s) failed for %q, falling back: %v", model, filename, err)
+				telemetry.Log("error", "confirmation_pdf.llm_fallback", map[string]any{
+					"provider": "gemini",
+					"model":    model,
+					"error":    err.Error(),
+				})
 			}
 		}
 	}
@@ -76,7 +89,18 @@ func ParseConfirmationPDF(ctx context.Context, pdfBytes []byte, filename string)
 		if parsed, model, err := parseWithOllamaText(ctx, extractedText); err == nil && parsed != nil {
 			normalizeParsedConfirmation(parsed)
 			parsed.ParserEngine = "ollama-" + model
+			telemetry.Log("info", "confirmation_pdf.parsed", map[string]any{
+				"provider":      "ollama",
+				"parser_engine": parsed.ParserEngine,
+			})
 			return parsed, nil
+		} else if err != nil {
+			log.Printf("confirmation_pdf: ollama (model=%s) failed for %q, falling back: %v", model, filename, err)
+			telemetry.Log("error", "confirmation_pdf.llm_fallback", map[string]any{
+				"provider": "ollama",
+				"model":    model,
+				"error":    err.Error(),
+			})
 		}
 	}
 
@@ -84,13 +108,28 @@ func ParseConfirmationPDF(ctx context.Context, pdfBytes []byte, filename string)
 		if parsed, err := parseWithOpenAIText(ctx, openaiKey, extractedText); err == nil && parsed != nil {
 			normalizeParsedConfirmation(parsed)
 			parsed.ParserEngine = "openai-gpt-4o-mini"
+			telemetry.Log("info", "confirmation_pdf.parsed", map[string]any{
+				"provider":      "openai",
+				"parser_engine": parsed.ParserEngine,
+			})
 			return parsed, nil
+		} else if err != nil {
+			log.Printf("confirmation_pdf: openai failed for %q, falling back: %v", filename, err)
+			telemetry.Log("error", "confirmation_pdf.llm_fallback", map[string]any{
+				"provider": "openai",
+				"model":    "gpt-4o-mini",
+				"error":    err.Error(),
+			})
 		}
 	}
 
 	parsed := parseConfirmationFromText(extractedText, filename)
 	normalizeParsedConfirmation(parsed)
 	parsed.ParserEngine = "builtin-pdf-parser"
+	telemetry.Log("warn", "confirmation_pdf.parsed", map[string]any{
+		"provider":      "builtin",
+		"parser_engine": parsed.ParserEngine,
+	})
 	return parsed, nil
 }
 
@@ -118,11 +157,16 @@ Return ONLY a valid JSON object with these exact keys (use empty string "" or 0 
   "notes": "ticket number or baggage summary"
 }`
 
-func parseWithGeminiPDF(ctx context.Context, apiKey string, pdfBytes []byte) (*ParsedConfirmation, error) {
+func resolveGeminiModel() string {
 	model := strings.TrimSpace(os.Getenv("GEMINI_MODEL"))
 	if model == "" {
-		model = "gemini-2.5-flash"
+		model = "gemini-3.5-flash-lite"
 	}
+	return model
+}
+
+func parseWithGeminiPDF(ctx context.Context, apiKey string, pdfBytes []byte) (*ParsedConfirmation, string, error) {
+	model := resolveGeminiModel()
 	endpoint := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
 
 	reqBody := map[string]any{
@@ -147,28 +191,28 @@ func parseWithGeminiPDF(ctx context.Context, apiKey string, pdfBytes []byte) (*P
 	}
 	raw, err := json.Marshal(reqBody)
 	if err != nil {
-		return nil, err
+		return nil, model, err
 	}
 
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
 	if err != nil {
-		return nil, err
+		return nil, model, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, model, err
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
-		return nil, err
+		return nil, model, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("Gemini HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, model, fmt.Errorf("Gemini HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	var gemResp struct {
@@ -181,18 +225,18 @@ func parseWithGeminiPDF(ctx context.Context, apiKey string, pdfBytes []byte) (*P
 		} `json:"candidates"`
 	}
 	if err := json.Unmarshal(body, &gemResp); err != nil {
-		return nil, err
+		return nil, model, err
 	}
 	if len(gemResp.Candidates) == 0 || len(gemResp.Candidates[0].Content.Parts) == 0 {
-		return nil, errors.New("empty Gemini response")
+		return nil, model, errors.New("empty Gemini response")
 	}
 
 	jsonText := stripJSONFences(gemResp.Candidates[0].Content.Parts[0].Text)
 	var out ParsedConfirmation
 	if err := json.Unmarshal([]byte(jsonText), &out); err != nil {
-		return nil, err
+		return nil, model, err
 	}
-	return &out, nil
+	return &out, model, nil
 }
 
 type ollamaConfig struct {
@@ -211,7 +255,7 @@ func resolveOllamaConfig() ollamaConfig {
 			baseURL = "https://ollama.com"
 		}
 		if model == "" {
-			model = "gemma4"
+			model = "gemma4:31b"
 		}
 	} else {
 		if baseURL == "" {

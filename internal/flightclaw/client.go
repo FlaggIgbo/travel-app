@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"sort"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"travel-app/internal/telemetry"
 	"travel-app/internal/traveldata"
 )
 
@@ -84,6 +86,7 @@ func (c *Client) SearchFlights(ctx context.Context, accessToken string, params S
 		return nil, ErrUnauthorized
 	}
 
+	start := time.Now()
 	// 1. Initialize MCP session.
 	initReq := jsonRPCRequest{
 		JSONRPC: "2.0",
@@ -100,14 +103,24 @@ func (c *Client) SearchFlights(ctx context.Context, accessToken string, params S
 	}
 	_, sessionID, err := c.doMCPRequest(ctx, accessToken, "", initReq)
 	if err != nil {
+		elapsed := time.Since(start)
+		log.Printf("flightclaw: initialize %s->%s failed after %s: %v", params.Origin, params.Destination, elapsed.Round(time.Millisecond), err)
+		telemetry.Log("error", "flightclaw.initialize_failed", map[string]any{
+			"origin":      params.Origin,
+			"destination": params.Destination,
+			"duration_ms": float64(elapsed.Microseconds()) / 1000.0,
+			"error":       err.Error(),
+		})
 		return nil, fmt.Errorf("MCP initialize failed: %w", err)
 	}
 
-	// 2. Send notifications/initialized (best-effort; MCP servers may return 202/204).
-	_ = c.doMCPNotification(ctx, accessToken, sessionID, jsonRPCRequest{
+	// 2. Send notifications/initialized (best-effort; short timeout so it cannot stall searches).
+	notifCtx, notifCancel := context.WithTimeout(ctx, 5*time.Second)
+	_ = c.doMCPNotification(notifCtx, accessToken, sessionID, jsonRPCRequest{
 		JSONRPC: "2.0",
 		Method:  "notifications/initialized",
 	})
+	notifCancel()
 
 	// 3. Call search_flights tool.
 	args := map[string]any{
@@ -139,9 +152,26 @@ func (c *Client) SearchFlights(ctx context.Context, accessToken string, params S
 	}
 	rpcResp, _, err := c.doMCPRequest(ctx, accessToken, sessionID, callReq)
 	if err != nil {
+		elapsed := time.Since(start)
+		log.Printf("flightclaw: search_flights %s->%s failed after %s: %v", params.Origin, params.Destination, elapsed.Round(time.Millisecond), err)
+		telemetry.Log("error", "flightclaw.search_flights_failed", map[string]any{
+			"origin":      params.Origin,
+			"destination": params.Destination,
+			"duration_ms": float64(elapsed.Microseconds()) / 1000.0,
+			"error":       err.Error(),
+		})
 		return nil, fmt.Errorf("MCP search_flights failed: %w", err)
 	}
 	if rpcResp.Error != nil {
+		elapsed := time.Since(start)
+		log.Printf("flightclaw: search_flights %s->%s tool error (%d) after %s: %s", params.Origin, params.Destination, rpcResp.Error.Code, elapsed.Round(time.Millisecond), rpcResp.Error.Message)
+		telemetry.Log("error", "flightclaw.tool_error", map[string]any{
+			"origin":      params.Origin,
+			"destination": params.Destination,
+			"code":        rpcResp.Error.Code,
+			"duration_ms": float64(elapsed.Microseconds()) / 1000.0,
+			"error":       rpcResp.Error.Message,
+		})
 		return nil, fmt.Errorf("FlightClaw tool error (%d): %s", rpcResp.Error.Code, rpcResp.Error.Message)
 	}
 
@@ -158,6 +188,14 @@ func (c *Client) SearchFlights(ctx context.Context, accessToken string, params S
 	}
 
 	offers := parseToolResult(&toolResult, params)
+	elapsed := time.Since(start)
+	log.Printf("flightclaw: search_flights %s->%s returned %d offer(s) in %s", params.Origin, params.Destination, len(offers), elapsed.Round(time.Millisecond))
+	telemetry.Log("info", "flightclaw.search_flights", map[string]any{
+		"origin":      params.Origin,
+		"destination": params.Destination,
+		"offer_count": len(offers),
+		"duration_ms": float64(elapsed.Microseconds()) / 1000.0,
+	})
 	return offers, nil
 }
 
@@ -355,10 +393,12 @@ func parseOffersJSON(raw []byte, params SearchParams) []FlightOffer {
 	}
 
 	var items []any
+	var defaultCurrency string
 	switch v := top.(type) {
 	case []any:
 		items = v
 	case map[string]any:
+		defaultCurrency = firstString(v, "currency", "total_currency")
 		for _, key := range []string{"offers", "flights", "results", "data", "itineraries"} {
 			if arr, ok := v[key].([]any); ok {
 				items = arr
@@ -375,13 +415,27 @@ func parseOffersJSON(raw []byte, params SearchParams) []FlightOffer {
 	cabin := displayCabinClass(params.CabinClass)
 
 	offers := make([]FlightOffer, 0, len(items))
+	loggedSchema := false
 	for i, item := range items {
 		m, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		offer := normalizeOfferMap(m, i, params, originCity, destCity, cabin)
-		if offer.Price > 0 || offer.Airline != "" || offer.DepartureTime != "" {
+		offer, hasMeaningfulData, missingCore := normalizeOfferMap(m, i, params, originCity, destCity, cabin, defaultCurrency)
+		if missingCore && !loggedSchema {
+			keys := sortedMapKeys(m)
+			log.Printf("flightclaw: offer %q missing core fields (airline=%q dep=%q arr=%q stops=%d price=%.2f); raw keys=%v",
+				offer.ID, offer.Airline, offer.DepartureTime, offer.ArrivalTime, offer.Stops, offer.Price, keys)
+			telemetry.Log("warn", "flightclaw.schema_missing", map[string]any{
+				"offer_id": offer.ID,
+				"airline":  offer.Airline,
+				"stops":    offer.Stops,
+				"price":    offer.Price,
+				"raw_keys": keys,
+			})
+			loggedSchema = true
+		}
+		if hasMeaningfulData {
 			offers = append(offers, offer)
 		}
 	}
@@ -398,95 +452,149 @@ func parseOffersJSON(raw []byte, params SearchParams) []FlightOffer {
 	return offers
 }
 
-func normalizeOfferMap(m map[string]any, idx int, params SearchParams, defaultOriginCity, defaultDestCity, defaultCabin string) FlightOffer {
+func sortedMapKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func normalizeOfferMap(m map[string]any, idx int, params SearchParams, defaultOriginCity, defaultDestCity, defaultCabin, defaultCurrency string) (FlightOffer, bool, bool) {
 	id := firstString(m, "offer_id", "id")
 	if id == "" {
 		id = fmt.Sprintf("fc-%d", idx+1)
 	}
 
-	price := firstFloat(m, "total_amount", "price", "amount", "fare_amount")
+	price := firstFloat(m, "total_amount", "price", "amount", "fare_amount", "total_price", "price_amount", "unit_amount")
 	currency := firstString(m, "total_currency", "currency")
+	// Support nested price/fare/total objects (e.g. {"price": {"amount": 178.5, "currency": "GBP"}}).
+	for _, pk := range []string{"price", "fare", "total", "pricing"} {
+		if po, ok := m[pk].(map[string]any); ok {
+			if price == 0 {
+				price = firstFloat(po, "total_amount", "amount", "total", "value", "price", "fare_amount")
+			}
+			if currency == "" {
+				currency = firstString(po, "currency", "total_currency", "code")
+			}
+		}
+	}
+	if currency == "" {
+		currency = defaultCurrency
+	}
 	if currency == "" {
 		currency = "USD"
 	}
 
-	airline := firstString(m, "airline", "carrier", "airline_name")
-	airlineCode := firstString(m, "airline_code", "carrier_code", "iata_code")
-	if owner, ok := m["owner"].(map[string]any); ok {
-		if airline == "" {
-			airline = firstString(owner, "name")
-		}
-		if airlineCode == "" {
-			airlineCode = firstString(owner, "iata_code")
+	airline, airlineCode := extractCarrier(m)
+	flightNum := firstString(m, "flight_number", "flightNumber", "flight_no")
+	origin := extractAirportCode(m, "origin", "origin_iata", "origin_airport", "departure_airport", "from")
+	dest := extractAirportCode(m, "destination", "destination_iata", "destination_airport", "arrival_airport", "to")
+	depTime := firstString(m, "departure_time", "departing_at", "departure_at", "departure_datetime", "departs_at", "dep_time", "departure")
+	arrTime := firstString(m, "arrival_time", "arriving_at", "arrival_at", "arrival_datetime", "arrives_at", "arr_time", "arrival")
+	duration := firstString(m, "duration", "total_duration", "duration_text")
+	if duration == "" {
+		if mins := firstInt(m, "duration_minutes", "total_duration_minutes"); mins > 0 {
+			duration = formatMinutesDuration(mins)
 		}
 	}
 
-	flightNum := firstString(m, "flight_number", "flightNumber")
-	origin := firstString(m, "origin", "origin_iata")
-	dest := firstString(m, "destination", "destination_iata")
-	depTime := firstString(m, "departure_time", "departing_at", "departure")
-	arrTime := firstString(m, "arrival_time", "arriving_at", "arrival")
-	duration := firstString(m, "duration", "total_duration")
-	stops := firstInt(m, "stops", "connections")
+	stops, hasStops := extractStops(m)
 	var stopAirports []string
+	if sa, ok := m["stop_airports"].([]any); ok {
+		for _, v := range sa {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				stopAirports = append(stopAirports, strings.ToUpper(strings.TrimSpace(s)))
+			}
+		}
+	}
 
-	// Support Duffel-style slices -> segments structure.
+	// Support Duffel-style slices -> segments as well as outbound / legs / itineraries / flights / segments.
+	var firstLeg map[string]any
 	if slices, ok := m["slices"].([]any); ok && len(slices) > 0 {
-		if firstSlice, ok := slices[0].(map[string]any); ok {
-			if duration == "" {
-				duration = formatISODuration(firstString(firstSlice, "duration"))
-			}
-			if origObj, ok := firstSlice["origin"].(map[string]any); ok && origin == "" {
-				origin = firstString(origObj, "iata_code")
-			}
-			if destObj, ok := firstSlice["destination"].(map[string]any); ok && dest == "" {
-				dest = firstString(destObj, "iata_code")
-			}
-			if segs, ok := firstSlice["segments"].([]any); ok && len(segs) > 0 {
-				stops = len(segs) - 1
-				if firstSeg, ok := segs[0].(map[string]any); ok {
-					if depTime == "" {
-						depTime = formatClockTime(firstString(firstSeg, "departing_at"))
-					}
-					if origObj, ok := firstSeg["origin"].(map[string]any); ok && origin == "" {
-						origin = firstString(origObj, "iata_code")
-					}
-					if mc, ok := firstSeg["marketing_carrier"].(map[string]any); ok {
-						if airline == "" {
-							airline = firstString(mc, "name")
-						}
-						if airlineCode == "" {
-							airlineCode = firstString(mc, "iata_code")
-						}
-					}
-					if fn := firstString(firstSeg, "marketing_carrier_flight_number", "operating_carrier_flight_number"); fn != "" && flightNum == "" {
-						if airlineCode != "" {
-							flightNum = airlineCode + " " + fn
-						} else {
-							flightNum = fn
-						}
-					}
-				}
-				if lastSeg, ok := segs[len(segs)-1].(map[string]any); ok {
-					if arrTime == "" {
-						arrTime = formatClockTime(firstString(lastSeg, "arriving_at"))
-					}
-					if destObj, ok := lastSeg["destination"].(map[string]any); ok && dest == "" {
-						dest = firstString(destObj, "iata_code")
-					}
-				}
-				for sIdx := 0; sIdx < len(segs)-1; sIdx++ {
-					if seg, ok := segs[sIdx].(map[string]any); ok {
-						if destObj, ok := seg["destination"].(map[string]any); ok {
-							if code := firstString(destObj, "iata_code"); code != "" {
-								stopAirports = append(stopAirports, code)
-							}
-						}
-					}
+		firstLeg, _ = slices[0].(map[string]any)
+	}
+	if firstLeg == nil {
+		if outbound, ok := m["outbound"].(map[string]any); ok {
+			firstLeg = outbound
+		}
+	}
+	if firstLeg == nil {
+		for _, lk := range []string{"legs", "itineraries", "flights"} {
+			if arr, ok := m[lk].([]any); ok && len(arr) > 0 {
+				firstLeg, _ = arr[0].(map[string]any)
+				if firstLeg != nil {
+					break
 				}
 			}
 		}
 	}
+
+	if firstLeg != nil {
+		if duration == "" {
+			duration = formatISODuration(firstString(firstLeg, "duration", "total_duration", "duration_text"))
+		}
+		if duration == "" {
+			if mins := firstInt(firstLeg, "duration_minutes", "total_duration_minutes"); mins > 0 {
+				duration = formatMinutesDuration(mins)
+			}
+		}
+		if origin == "" {
+			origin = extractAirportCode(firstLeg, "origin", "origin_iata", "origin_airport", "departure_airport", "from")
+		}
+		if dest == "" {
+			dest = extractAirportCode(firstLeg, "destination", "destination_iata", "destination_airport", "arrival_airport", "to")
+		}
+		if depTime == "" {
+			depTime = firstString(firstLeg, "departure_time", "departing_at", "departure_at", "departure_datetime", "departs_at", "dep_time", "departure")
+		}
+		if arrTime == "" {
+			arrTime = firstString(firstLeg, "arrival_time", "arriving_at", "arrival_at", "arrival_datetime", "arrives_at", "arr_time", "arrival")
+		}
+		if airline == "" || airlineCode == "" {
+			legAirline, legCode := extractCarrier(firstLeg)
+			if airline == "" {
+				airline = legAirline
+			}
+			if airlineCode == "" {
+				airlineCode = legCode
+			}
+		}
+		if flightNum == "" {
+			flightNum = firstString(firstLeg, "flight_number", "flightNumber", "flight_no")
+		}
+		if !hasStops {
+			stops, hasStops = extractStops(firstLeg)
+		}
+		if segs, ok := firstLeg["segments"].([]any); ok && len(segs) > 0 {
+			applySegments(segs, &origin, &dest, &depTime, &arrTime, &airline, &airlineCode, &flightNum, &stops, &hasStops, &stopAirports)
+		}
+	}
+	// Also handle top-level segments array directly on the offer.
+	if segs, ok := m["segments"].([]any); ok && len(segs) > 0 {
+		applySegments(segs, &origin, &dest, &depTime, &arrTime, &airline, &airlineCode, &flightNum, &stops, &hasStops, &stopAirports)
+	}
+	if !hasStops {
+		if len(stopAirports) > 0 {
+			stops = len(stopAirports)
+			hasStops = true
+		} else {
+			stops = -1 // unknown
+		}
+	}
+
+	// Extract carrier code from flight number (e.g. "UA 123" or "DL456") when not explicit.
+	if airlineCode == "" && flightNum != "" {
+		if cm := reFlightCarrierPrefix.FindStringSubmatch(strings.ToUpper(strings.TrimSpace(flightNum))); len(cm) == 2 {
+			airlineCode = cm[1]
+		}
+	}
+
+	depTime = formatClockTime(depTime)
+	arrTime = formatClockTime(arrTime)
+	hasMeaningfulData := price > 0 || airline != "" || airlineCode != "" || depTime != ""
+	missingCore := price == 0 || (airline == "" && airlineCode == "") || depTime == "" || !hasStops
 
 	if origin == "" {
 		origin = strings.ToUpper(strings.TrimSpace(params.Origin))
@@ -509,14 +617,9 @@ func normalizeOfferMap(m map[string]any, idx int, params SearchParams, defaultOr
 	if airline == "" {
 		airline = "Airline"
 	}
-	if airlineCode == "" && len(airline) >= 2 {
-		airlineCode = strings.ToUpper(airline[:2])
-	}
-	if flightNum == "" {
+	if flightNum == "" && airlineCode != "" {
 		flightNum = airlineCode
 	}
-	depTime = formatClockTime(depTime)
-	arrTime = formatClockTime(arrTime)
 	duration = formatISODuration(duration)
 	if duration == "" {
 		duration = "—"
@@ -529,7 +632,7 @@ func normalizeOfferMap(m map[string]any, idx int, params SearchParams, defaultOr
 		cabin = displayCabinClass(cabin)
 	}
 
-	bookingLink := firstString(m, "checkout_url", "booking_url", "booking_link")
+	bookingLink := firstString(m, "checkout_url", "booking_url", "booking_link", "url")
 
 	return FlightOffer{
 		ID:              id,
@@ -549,7 +652,178 @@ func normalizeOfferMap(m map[string]any, idx int, params SearchParams, defaultOr
 		Currency:        strings.ToUpper(currency),
 		CabinClass:      cabin,
 		BookingLink:     bookingLink,
+	}, hasMeaningfulData, missingCore
+}
+
+var reFlightCarrierPrefix = regexp.MustCompile(`^([A-Z0-9]{2})\s*\d+`)
+
+func applySegments(segs []any, origin, dest, depTime, arrTime, airline, airlineCode, flightNum *string, stops *int, hasStops *bool, stopAirports *[]string) {
+	if !*hasStops {
+		*stops = len(segs) - 1
+		*hasStops = true
 	}
+	if firstSeg, ok := segs[0].(map[string]any); ok {
+		if *depTime == "" {
+			*depTime = firstString(firstSeg, "departing_at", "departure_time", "departure_at", "departs_at", "dep_time", "departure")
+		}
+		if *origin == "" {
+			*origin = extractAirportCode(firstSeg, "origin", "origin_iata", "origin_airport", "departure_airport", "from")
+		}
+		if *airline == "" || *airlineCode == "" {
+			segAirline, segCode := extractCarrier(firstSeg)
+			if *airline == "" {
+				*airline = segAirline
+			}
+			if *airlineCode == "" {
+				*airlineCode = segCode
+			}
+		}
+		if *flightNum == "" {
+			if fn := firstString(firstSeg, "marketing_carrier_flight_number", "operating_carrier_flight_number", "flight_number", "flightNumber", "number"); fn != "" {
+				if *airlineCode != "" && !strings.HasPrefix(strings.ToUpper(fn), strings.ToUpper(*airlineCode)) {
+					*flightNum = strings.ToUpper(*airlineCode) + " " + fn
+				} else {
+					*flightNum = fn
+				}
+			}
+		}
+	}
+	if lastSeg, ok := segs[len(segs)-1].(map[string]any); ok {
+		if *arrTime == "" {
+			*arrTime = firstString(lastSeg, "arriving_at", "arrival_time", "arrival_at", "arrives_at", "arr_time", "arrival")
+		}
+		if *dest == "" {
+			*dest = extractAirportCode(lastSeg, "destination", "destination_iata", "destination_airport", "arrival_airport", "to")
+		}
+	}
+	if len(*stopAirports) == 0 {
+		for sIdx := 0; sIdx < len(segs)-1; sIdx++ {
+			if seg, ok := segs[sIdx].(map[string]any); ok {
+				if code := extractAirportCode(seg, "destination", "destination_iata", "destination_airport", "arrival_airport", "to"); code != "" {
+					*stopAirports = append(*stopAirports, code)
+				}
+			}
+		}
+	}
+}
+
+func extractCarrier(m map[string]any) (string, string) {
+	name := firstString(m, "airline", "carrier", "airline_name", "carrier_name", "validating_airline")
+	code := firstString(m, "airline_code", "carrier_code", "iata_code", "validating_carrier_code")
+
+	for _, ck := range []string{"owner", "marketing_carrier", "operating_carrier", "validating_carrier", "airline", "carrier"} {
+		if obj, ok := m[ck].(map[string]any); ok {
+			if name == "" {
+				name = firstString(obj, "name", "airline_name", "label")
+			}
+			if code == "" {
+				code = firstString(obj, "iata_code", "code", "iata")
+			}
+		}
+	}
+	if name == "" || code == "" {
+		for _, ak := range []string{"airlines", "carriers"} {
+			if arr, ok := m[ak].([]any); ok && len(arr) > 0 {
+				switch first := arr[0].(type) {
+				case string:
+					s := strings.TrimSpace(first)
+					if len(s) == 2 && code == "" {
+						code = strings.ToUpper(s)
+					} else if name == "" {
+						name = s
+					}
+				case map[string]any:
+					if name == "" {
+						name = firstString(first, "name", "airline_name", "label")
+					}
+					if code == "" {
+						code = firstString(first, "iata_code", "code", "iata")
+					}
+				}
+			}
+		}
+	}
+	// If the string stored in "airline"/"carrier" is actually a 2-letter IATA code, treat it as code too.
+	if code == "" && len(name) == 2 && strings.ToUpper(name) == name {
+		code = name
+	}
+	return name, strings.ToUpper(code)
+}
+
+func extractAirportCode(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch t := v.(type) {
+		case string:
+			if s := strings.TrimSpace(t); s != "" {
+				return strings.ToUpper(s)
+			}
+		case map[string]any:
+			if s := firstString(t, "iata_code", "code", "airport", "iata"); s != "" {
+				return strings.ToUpper(s)
+			}
+		}
+	}
+	return ""
+}
+
+func extractStops(m map[string]any) (int, bool) {
+	for _, k := range []string{"stops", "connections", "num_stops", "stop_count", "number_of_stops"} {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch t := v.(type) {
+		case float64:
+			return int(t), true
+		case int:
+			return t, true
+		case json.Number:
+			if i, err := t.Int64(); err == nil {
+				return int(i), true
+			}
+		case string:
+			s := strings.ToLower(strings.TrimSpace(t))
+			if s == "" {
+				continue
+			}
+			if s == "nonstop" || s == "non-stop" || s == "direct" {
+				return 0, true
+			}
+			if i, err := strconv.Atoi(s); err == nil {
+				return i, true
+			}
+			if sm := reStops.FindStringSubmatch(s); len(sm) == 2 {
+				if i, err := strconv.Atoi(sm[1]); err == nil {
+					return i, true
+				}
+			}
+		case []any:
+			return len(t), true
+		}
+	}
+	if layovers, ok := m["layovers"].([]any); ok {
+		return len(layovers), true
+	}
+	return 0, false
+}
+
+func formatMinutesDuration(mins int) string {
+	if mins <= 0 {
+		return ""
+	}
+	h := mins / 60
+	m := mins % 60
+	if h > 0 && m > 0 {
+		return fmt.Sprintf("%dh %dm", h, m)
+	}
+	if h > 0 {
+		return fmt.Sprintf("%dh", h)
+	}
+	return fmt.Sprintf("%dm", m)
 }
 
 var (

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { authState, openAuthModal, connectFlightClaw, disconnectFlightClaw } from '$lib/auth.svelte';
+  import { reportClientError } from '$lib/telemetry';
 
   // Types
   interface FlightResult {
@@ -331,11 +332,37 @@
     return Math.min(...list.map((f) => f.price));
   });
 
+  function currencySymbol(code?: string): string {
+    const c = (code || '').trim().toUpperCase();
+    if (!c || c === 'USD') return '$';
+    const symbols: Record<string, string> = {
+      GBP: '£',
+      EUR: '€',
+      JPY: '¥',
+      CAD: 'CA$',
+      AUD: 'A$',
+      NZD: 'NZ$',
+      CHF: 'CHF ',
+      SEK: 'kr ',
+      NOK: 'kr ',
+      DKK: 'kr ',
+      INR: '₹',
+      SGD: 'S$',
+      HKD: 'HK$'
+    };
+    return symbols[c] || `${c} `;
+  }
+
+  let resultsCurrency = $derived.by(() => {
+    const priced = (searchResponse?.results ?? []).find((f) => f.price > 0 && f.currency);
+    return priced?.currency || 'USD';
+  });
+
   let filteredResults = $derived.by(() => {
     const list = searchResponse?.results ?? [];
     return list.filter((flight) => {
       if (stopsFilter === 'nonstop' && flight.stops !== 0) return false;
-      if (stopsFilter === '1stop' && flight.stops > 1) return false;
+      if (stopsFilter === '1stop' && (flight.stops < 0 || flight.stops > 1)) return false;
       if (flight.price > 0 && flight.price > maxPriceFilter) return false;
       if (selectedAirlines.length > 0 && !selectedAirlines.includes(flight.airline)) return false;
 
@@ -521,6 +548,7 @@
           destination: cleanDest,
           departureDate,
           returnDate: tripType === 'roundtrip' ? returnDate : undefined,
+          tripType,
           cabinClass,
           passengers,
           carryOnBags: 1,
@@ -550,6 +578,7 @@
       searchCollapsed = true;
     } catch (err) {
       console.error('Flight search failed:', err);
+      reportClientError('client.flight_search_failed', err);
       error = err instanceof Error ? err.message : 'Flight search failed';
     } finally {
       loading = false;
@@ -618,6 +647,7 @@
           cabinClass: flight.cabinClass,
           passengerName: authState.user?.name || 'Traveler',
           price: flight.price,
+          currency: flight.currency || 'USD',
           status: 'confirmed',
           notes: `Saved via Travel App: ${flight.llmRecommendationReason}`
         })
@@ -636,6 +666,7 @@
       bookingSuccessMessage = `Flight ${flight.flightNumber} saved to your trips (${created.confirmationCode}).`;
     } catch (err) {
       console.error('Save trip failed:', err);
+      reportClientError('client.save_trip_failed', err);
       error = err instanceof Error ? err.message : 'Could not save flight to your trips.';
     }
   }
@@ -1298,7 +1329,7 @@
             <div class="filter-group">
               <div class="filter-label-row">
                 <span class="filter-group-title">Max Price</span>
-                <span class="filter-value tabular-nums">${maxPriceFilter}</span>
+                <span class="filter-value tabular-nums">{currencySymbol(resultsCurrency)}{maxPriceFilter}</span>
               </div>
               <input
                 type="range"
@@ -1310,8 +1341,8 @@
                 aria-label="Maximum price"
               />
               <div class="slider-bounds tabular-nums">
-                <span>${priceBounds.min}</span>
-                <span>${priceBounds.max}</span>
+                <span>{currencySymbol(resultsCurrency)}{priceBounds.min}</span>
+                <span>{currencySymbol(resultsCurrency)}{priceBounds.max}</span>
               </div>
             </div>
 
@@ -1487,11 +1518,11 @@
                       <!-- Left Zone: Airline/Carrier Logo & Name -->
                       <div class="zone-left">
                         <div class="carrier-logo-box" aria-hidden="true">
-                          <span>{flight.airlineCode}</span>
+                          <span>{flight.airlineCode || '✈'}</span>
                         </div>
                         <div class="carrier-meta">
                           <span class="carrier-title">{flight.airline}</span>
-                          <span class="flight-num tabular-nums">{flight.flightNumber} · {flight.cabinClass}</span>
+                          <span class="flight-num tabular-nums">{flight.flightNumber ? `${flight.flightNumber} · ` : ''}{flight.cabinClass}</span>
                         </div>
                       </div>
 
@@ -1521,7 +1552,11 @@
                             <span class="dot"></span>
                           </div>
                           <span class="stops-text tabular-nums" class:nonstop={flight.stops === 0}>
-                            {flight.stops === 0 ? 'Nonstop' : `${flight.stops} stop · ${flight.stopAirports?.join(', ') || 'Layover'}`}
+                            {flight.stops < 0
+                              ? 'Stops info on booking site'
+                              : flight.stops === 0
+                                ? 'Nonstop'
+                                : `${flight.stops} stop · ${flight.stopAirports?.join(', ') || 'Layover'}`}
                           </span>
                         </div>
 
@@ -1546,7 +1581,7 @@
                         {#if flight.price > 0}
                           <span class="provider-summary">{flight.airline} · Direct fare</span>
                           <div class="price-display tabular-nums">
-                            <span class="currency-symbol">$</span>
+                            <span class="currency-symbol">{currencySymbol(flight.currency)}</span>
                             <span class="price-amount">{flight.price.toFixed(0)}</span>
                           </div>
 

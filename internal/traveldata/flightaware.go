@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	_ "time/tzdata"
+
+	"travel-app/internal/telemetry"
 )
 
 var iataToICAO = map[string]string{
@@ -115,6 +117,12 @@ func lookupFlightWithDate(ctx context.Context, rawCode, rawDate string, now time
 					}
 					return legToLookupResult(airline, flightNum, leg, shiftDate, "FlightAware (tomorrow schedule)"), true
 				}
+			} else {
+				telemetry.Log("warn", "flightaware.lookup_failed", map[string]any{
+					"flight_code": cleaned,
+					"icao_ident":  icao + flightNum,
+					"error":       err.Error(),
+				})
 			}
 		}
 	}

@@ -1,12 +1,17 @@
 package server
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
@@ -15,11 +20,16 @@ import (
 	"travel-app/internal/flightclaw"
 	"travel-app/internal/session"
 	"travel-app/internal/storage"
+	"travel-app/internal/telemetry"
 )
 
 // Run starts the Travel App backend web server.
 func Run() {
 	loadDotEnv(".env")
+
+	// Initialize Axiom telemetry early so startup fatals are flushed before exit.
+	axiomClient := telemetry.InitFromEnv()
+	defer axiomClient.Close()
 
 	host := flag.String("host", "0.0.0.0", "Server host")
 	port := flag.String("port", "8080", "Server port")
@@ -40,7 +50,7 @@ func Run() {
 	// Connect to SQLite database
 	database, err := db.New(".")
 	if err != nil {
-		log.Fatal("Could not connect to database:", err)
+		telemetry.Fatal("Could not connect to database: ", err)
 	}
 	defer database.Close()
 
@@ -51,7 +61,7 @@ func Run() {
 	}
 	sessionStore, err := session.NewValkeyStore(valkeyURL)
 	if err != nil {
-		log.Fatal("Could not connect to Valkey session store (set VALKEY_URL):", err)
+		telemetry.Fatal("Could not connect to Valkey session store (set VALKEY_URL): ", err)
 	}
 	defer sessionStore.Close()
 
@@ -61,6 +71,7 @@ func Run() {
 	// Initialize Gin router
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.Default()
+	router.Use(axiomClient.GinMiddleware())
 
 	// Setup API endpoints
 	fcClient := flightclaw.NewClient(os.Getenv("FLIGHTCLAW_MCP_URL"), nil)
@@ -74,6 +85,7 @@ func Run() {
 	}
 
 	// Public endpoints (Flight Search, Travel Data Lookup & OAuth Auth)
+	router.POST("/api/telemetry", apiHandler.ClientTelemetry)
 	router.POST("/api/llm/flights/search", apiHandler.LLMFlightSearch)
 	router.GET("/api/flights/lookup", apiHandler.LookupFlight)
 	router.GET("/api/airports/search", apiHandler.SearchAirports)
@@ -132,8 +144,31 @@ func Run() {
 	}
 
 	address := fmt.Sprintf("%s:%s", *host, *port)
-	fmt.Printf("Travel App server running at http://%s\n", address)
-	if err := router.Run(address); err != nil {
-		log.Fatal("Server failed to run:", err)
+	srv := &http.Server{
+		Addr:    address,
+		Handler: router,
+	}
+
+	quitCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		fmt.Printf("Travel App server running at http://%s\n", address)
+		telemetry.Log("info", "server.started", map[string]any{
+			"address": address,
+		})
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			telemetry.Fatal("Server failed to run: ", err)
+		}
+	}()
+
+	<-quitCtx.Done()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Server shutdown error: %v", err)
+		telemetry.Log("error", "server.shutdown_error", map[string]any{
+			"error": err.Error(),
+		})
 	}
 }

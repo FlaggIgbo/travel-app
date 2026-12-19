@@ -9,6 +9,7 @@
     demoLogin,
     clearSessionUser,
   } from '$lib/auth.svelte';
+  import { reportClientError } from '$lib/telemetry';
 
   // State
   let bookings = $state<Booking[]>([]);
@@ -359,6 +360,7 @@
       bookings = data.bookings || [];
     } catch (err) {
       console.error('[STUB] loadBookings failed:', err);
+      reportClientError('client.load_bookings_failed', err);
       error = err instanceof Error ? err.message : 'Failed to fetch bookings';
     } finally {
       loading = false;
@@ -498,6 +500,7 @@
       await loadBookings();
     } catch (err) {
       console.error('[STUB] handleSaveBooking error:', err);
+      reportClientError('client.save_booking_failed', err);
       alert('TODO: Implement reservation validation and error dialog');
     }
   }
@@ -528,6 +531,7 @@
       showToast(`Reservation ${confirmationCode} cancelled.`);
     } catch (err) {
       console.error('[STUB] handleDeleteBooking failed:', err);
+      reportClientError('client.delete_booking_failed', err);
       alert('TODO: Handle deletion failure');
     }
   }
@@ -557,6 +561,7 @@
       showToast(`Booking status changed to ${newStatus}`);
     } catch (err) {
       console.error('[STUB] status update failed:', err);
+      reportClientError('client.update_booking_status_failed', err);
     }
   }
 

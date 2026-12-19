@@ -28,6 +28,7 @@ func (a *API) ListUserCards(c *gin.Context) {
 
 	cards, err := a.DB.ListPaymentCards(user.ID)
 	if err != nil {
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load payment cards: " + err.Error()})
 		return
 	}
@@ -65,6 +66,7 @@ func (a *API) UpsertUserCard(c *gin.Context) {
 		IsDefault: req.IsDefault,
 	})
 	if err != nil {
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save payment card: " + err.Error()})
 		return
 	}
@@ -86,6 +88,7 @@ func (a *API) DeleteUserCard(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Payment card not found"})
 			return
 		}
+		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete payment card: " + err.Error()})
 		return
 	}
