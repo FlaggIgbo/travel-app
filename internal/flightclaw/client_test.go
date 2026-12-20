@@ -268,3 +268,35 @@ func TestParseOffersJSON_NestedPriceCarrierAndOutboundLeg(t *testing.T) {
 		t.Fatalf("unexpected duration/stops: %+v", o)
 	}
 }
+
+func TestCheckConnection(t *testing.T) {
+	const baseURL = "https://mock.flightclaw.test"
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer good-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req jsonRPCRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method != "initialize" {
+			t.Fatalf("expected initialize only, got %q", req.Method)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result":  map[string]any{"protocolVersion": "2025-03-26"},
+		})
+	})
+
+	client := NewClient(baseURL+"/mcp", inMemoryHTTPClient(handler))
+	if err := client.CheckConnection(context.Background(), ""); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for empty token, got %v", err)
+	}
+	if err := client.CheckConnection(context.Background(), "bad-token"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for bad token, got %v", err)
+	}
+	if err := client.CheckConnection(context.Background(), "good-token"); err != nil {
+		t.Fatalf("expected nil for good token, got %v", err)
+	}
+}

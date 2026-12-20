@@ -79,6 +79,43 @@ type mcpToolCallResult struct {
 	IsError           bool            `json:"isError,omitempty"`
 }
 
+// CheckConnection verifies that the FlightClaw MCP endpoint is reachable and accepts
+// the bearer token by running only the MCP initialize handshake with a short timeout.
+func (c *Client) CheckConnection(ctx context.Context, accessToken string) error {
+	if strings.TrimSpace(accessToken) == "" {
+		return ErrUnauthorized
+	}
+
+	probeCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		probeCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+
+	initReq := jsonRPCRequest{
+		JSONRPC: "2.0",
+		ID:      1,
+		Method:  "initialize",
+		Params: map[string]any{
+			"protocolVersion": "2025-03-26",
+			"capabilities":    map[string]any{},
+			"clientInfo": map[string]string{
+				"name":    "travel-app",
+				"version": "1.0.0",
+			},
+		},
+	}
+	rpcResp, _, err := c.doMCPRequest(probeCtx, accessToken, "", initReq)
+	if err != nil {
+		return err
+	}
+	if rpcResp != nil && rpcResp.Error != nil {
+		return fmt.Errorf("FlightClaw initialize error (%d): %s", rpcResp.Error.Code, rpcResp.Error.Message)
+	}
+	return nil
+}
+
 // SearchFlights performs a Streamable HTTP MCP session (initialize -> tools/call search_flights)
 // against FlightClaw using the caller's OAuth 2.1 access token.
 func (c *Client) SearchFlights(ctx context.Context, accessToken string, params SearchParams) ([]FlightOffer, error) {
