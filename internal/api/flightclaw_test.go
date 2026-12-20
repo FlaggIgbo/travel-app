@@ -243,3 +243,81 @@ func TestOffersToFlightResults_SkipsBogusAirlineAndUnknownStopsOnKayak(t *testin
 		t.Fatalf("unexpected placeholder reasoning: %q", r.LLMRecommendationReason)
 	}
 }
+
+func TestFlightClawStatusVerifyProbeStatesAndCaching(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const fcBaseURL = "https://mock.flightclaw.test"
+	mode := "ok"
+	initCalls := 0
+	fcHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		initCalls++
+		switch mode {
+		case "ok":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"result":  map[string]any{"protocolVersion": "2025-03-26"},
+			})
+		case "unauthorized":
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		case "down":
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+		}
+	})
+
+	fcClient := flightclaw.NewClient(fcBaseURL+"/mcp", &http.Client{Transport: handlerRoundTripper{handler: fcHandler}})
+	apiHandler := &API{
+		OAuth:      &OAuthConfig{BaseURL: "http://localhost:8080"},
+		FlightClaw: fcClient,
+	}
+	router := gin.New()
+	router.GET("/api/auth/flightclaw/status", apiHandler.FlightClawStatus)
+
+	sid := "probe-test-sid-1"
+	anonCookie := &http.Cookie{Name: FlightClawAnonCookieName, Value: sid}
+	tokenKey := flightClawTokenKeyPrefix + "sid:" + sid
+	_ = apiHandler.saveFlightClawToken(tokenKey, &flightclaw.Token{AccessToken: "tok-1"}, flightClawAnonTokenTTL)
+	defer apiHandler.clearFlightClawTokenAndStatus(tokenKey)
+
+	callStatus := func(query string) map[string]any {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/auth/flightclaw/status"+query, nil)
+		req.AddCookie(anonCookie)
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out
+	}
+
+	// 1. Verified OK & cached on second call
+	res1 := callStatus("?verify=true")
+	if res1["status"] != "connected" || res1["connected"] != true || initCalls != 1 {
+		t.Fatalf("expected connected (1 call), got %+v (calls=%d)", res1, initCalls)
+	}
+	res2 := callStatus("?verify=true")
+	if res2["status"] != "connected" || initCalls != 1 {
+		t.Fatalf("expected cached connected (still 1 call), got %+v (calls=%d)", res2, initCalls)
+	}
+
+	// 2. Force recheck when upstream is down -> unreachable
+	mode = "down"
+	res3 := callStatus("?verify=true&force=true")
+	if res3["status"] != "unreachable" || res3["connected"] != false {
+		t.Fatalf("expected unreachable, got %+v", res3)
+	}
+
+	// 3. Force recheck when token rejected -> expired and token cleared from store
+	mode = "unauthorized"
+	res4 := callStatus("?verify=true&force=true")
+	if res4["status"] != "expired" || res4["connected"] != false {
+		t.Fatalf("expected expired, got %+v", res4)
+	}
+	if raw, _ := apiHandler.kvStore().GetValue(tokenKey); raw != "" {
+		t.Fatalf("expected dead token to be cleared after 401, still had %q", raw)
+	}
+}

@@ -26,13 +26,33 @@ import (
 const (
 	FlightClawOAuthCookieName = "travel_flightclaw_oauth"
 	FlightClawAnonCookieName  = "travel_flightclaw_sid"
-	flightClawTokenTTL        = 30 * 24 * time.Hour
-	flightClawAnonTokenTTL    = 7 * 24 * time.Hour
-	flightClawSearchCacheTTL  = 5 * time.Minute
-	flightClawSearchTimeout   = 35 * time.Second
-	flightClawTokenKeyPrefix  = "flightclaw_token:"
-	flightClawCacheKeyPrefix  = "flightclaw_search:"
+	flightClawTokenTTL          = 30 * 24 * time.Hour
+	flightClawAnonTokenTTL      = 7 * 24 * time.Hour
+	flightClawSearchCacheTTL    = 5 * time.Minute
+	flightClawStatusCacheTTL    = 60 * time.Second
+	flightClawSearchTimeout     = 35 * time.Second
+	flightClawTokenKeyPrefix    = "flightclaw_token:"
+	flightClawCacheKeyPrefix    = "flightclaw_search:"
+	flightClawStatusKeyPrefix   = "flightclaw_status:"
+	flightClawStatusConnected   = "connected"
+	flightClawStatusExpired     = "expired"
+	flightClawStatusUnreachable = "unreachable"
+	flightClawStatusDisconnected = "disconnected"
 )
+
+type cachedFlightClawStatus struct {
+	Connected bool   `json:"connected"`
+	Status    string `json:"status"`
+	MCPURL    string `json:"mcpUrl"`
+	CheckedAt string `json:"checkedAt"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+func flightClawStatusCacheKey(tokenKey string) string {
+	sum := sha256.Sum256([]byte(tokenKey))
+	return flightClawStatusKeyPrefix + hex.EncodeToString(sum[:12])
+}
 
 type flightClawOAuthState struct {
 	State        string `json:"s"`
@@ -159,15 +179,30 @@ func (a *API) loadFlightClawToken(c *gin.Context) (*flightclaw.Token, string, ti
 	if key == "" {
 		return nil, "", 0
 	}
-	raw, err := a.kvStore().GetValue(key)
-	if err != nil || strings.TrimSpace(raw) == "" {
-		return nil, key, ttl
+	if raw, err := a.kvStore().GetValue(key); err == nil && strings.TrimSpace(raw) != "" {
+		var tok flightclaw.Token
+		if err := json.Unmarshal([]byte(raw), &tok); err == nil && strings.TrimSpace(tok.AccessToken) != "" {
+			return &tok, key, ttl
+		}
 	}
-	var tok flightclaw.Token
-	if err := json.Unmarshal([]byte(raw), &tok); err != nil || strings.TrimSpace(tok.AccessToken) == "" {
-		return nil, key, ttl
+	// If the user connected FlightClaw anonymously and signed in afterwards,
+	// migrate the anonymous sid token into their user-scoped key so status stays consistent.
+	if strings.HasPrefix(key, flightClawTokenKeyPrefix+"user:") {
+		if sid, err := c.Cookie(FlightClawAnonCookieName); err == nil && strings.TrimSpace(sid) != "" {
+			anonKey := flightClawTokenKeyPrefix + "sid:" + strings.TrimSpace(sid)
+			if raw, err := a.kvStore().GetValue(anonKey); err == nil && strings.TrimSpace(raw) != "" {
+				var tok flightclaw.Token
+				if err := json.Unmarshal([]byte(raw), &tok); err == nil && strings.TrimSpace(tok.AccessToken) != "" {
+					if err := a.saveFlightClawToken(key, &tok, ttl); err == nil {
+						_ = a.kvStore().DeleteValue(anonKey)
+						_ = a.kvStore().DeleteValue(flightClawStatusCacheKey(anonKey))
+					}
+					return &tok, key, ttl
+				}
+			}
+		}
 	}
-	return &tok, key, ttl
+	return nil, key, ttl
 }
 
 func (a *API) saveFlightClawToken(key string, tok *flightclaw.Token, ttl time.Duration) error {
@@ -178,9 +213,24 @@ func (a *API) saveFlightClawToken(key string, tok *flightclaw.Token, ttl time.Du
 	return a.kvStore().SetValue(key, string(raw), ttl)
 }
 
+func (a *API) clearFlightClawTokenAndStatus(key string) {
+	if key == "" {
+		return
+	}
+	_ = a.kvStore().DeleteValue(key)
+	_ = a.kvStore().DeleteValue(flightClawStatusCacheKey(key))
+}
+
 func (a *API) isFlightClawConnected(c *gin.Context) bool {
 	tok, _, _ := a.loadFlightClawToken(c)
-	return tok != nil && strings.TrimSpace(tok.AccessToken) != ""
+	if tok == nil || strings.TrimSpace(tok.AccessToken) == "" {
+		return false
+	}
+	// Fast local check for /api/auth/me: treat an expired token with no refresh token as disconnected.
+	if tok.IsExpired() && strings.TrimSpace(tok.RefreshToken) == "" {
+		return false
+	}
+	return true
 }
 
 // FlightClawStart handles GET /api/auth/flightclaw.
@@ -316,35 +366,194 @@ func (a *API) FlightClawCallback(c *gin.Context) {
 		redirectWithFlightClawParam(c, nextPath, "flightclaw_error", "storage_failed")
 		return
 	}
+	_ = a.kvStore().DeleteValue(flightClawStatusCacheKey(key))
 
 	redirectWithFlightClawParam(c, nextPath, "flightclaw", "connected")
 }
 
 // FlightClawStatus handles GET /api/auth/flightclaw/status.
+// When verify=true, it probes FlightClaw's MCP initialize endpoint (with a 60s Valkey cache
+// unless force=true) and refreshes/clears stale tokens automatically.
 func (a *API) FlightClawStatus(c *gin.Context) {
-	tok, _, _ := a.loadFlightClawToken(c)
-	connected := tok != nil && strings.TrimSpace(tok.AccessToken) != ""
 	mcpURL := ""
-	if fc := a.flightClawClient(); fc != nil {
+	fc := a.flightClawClient()
+	if fc != nil {
 		mcpURL = fc.MCPURL
 	}
-	resp := gin.H{
-		"connected": connected,
-		"mcpUrl":    mcpURL,
+
+	tok, key, ttl := a.loadFlightClawToken(c)
+	if tok == nil || strings.TrimSpace(tok.AccessToken) == "" {
+		c.JSON(http.StatusOK, cachedFlightClawStatus{
+			Connected: false,
+			Status:    flightClawStatusDisconnected,
+			MCPURL:    mcpURL,
+		})
+		return
 	}
-	if connected && !tok.ExpiresAt.IsZero() {
-		resp["expiresAt"] = tok.ExpiresAt.Format(time.RFC3339)
+
+	verify := strings.EqualFold(strings.TrimSpace(c.Query("verify")), "true")
+	force := strings.EqualFold(strings.TrimSpace(c.Query("force")), "true")
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	if !verify {
+		status := flightClawStatusConnected
+		connected := true
+		reason := ""
+		if tok.IsExpired() && strings.TrimSpace(tok.RefreshToken) == "" {
+			status = flightClawStatusExpired
+			connected = false
+			reason = "FlightClaw token expired"
+		}
+		resp := cachedFlightClawStatus{
+			Connected: connected,
+			Status:    status,
+			MCPURL:    mcpURL,
+			Reason:    reason,
+		}
+		if !tok.ExpiresAt.IsZero() {
+			resp.ExpiresAt = tok.ExpiresAt.Format(time.RFC3339)
+		}
+		c.JSON(http.StatusOK, resp)
+		return
 	}
-	c.JSON(http.StatusOK, resp)
+
+	if fc == nil {
+		telemetry.Log("warn", "flightclaw.status_check_failed", map[string]any{
+			"status": flightClawStatusUnreachable,
+			"reason": "client_not_configured",
+		})
+		c.JSON(http.StatusOK, cachedFlightClawStatus{
+			Connected: false,
+			Status:    flightClawStatusUnreachable,
+			MCPURL:    mcpURL,
+			CheckedAt: nowStr,
+			Reason:    "FlightClaw client is not configured",
+		})
+		return
+	}
+
+	statusCacheKey := flightClawStatusCacheKey(key)
+	if !force {
+		if raw, err := a.kvStore().GetValue(statusCacheKey); err == nil && strings.TrimSpace(raw) != "" {
+			var cached cachedFlightClawStatus
+			if err := json.Unmarshal([]byte(raw), &cached); err == nil && cached.Status != "" {
+				c.JSON(http.StatusOK, cached)
+				return
+			}
+		}
+	}
+
+	ctx := c.Request.Context()
+	// Refresh proactively if expired and we have a refresh token.
+	if tok.IsExpired() {
+		if strings.TrimSpace(tok.RefreshToken) == "" {
+			a.clearFlightClawTokenAndStatus(key)
+			telemetry.Log("warn", "flightclaw.status_check_failed", map[string]any{
+				"status": flightClawStatusExpired,
+				"reason": "token_expired_no_refresh",
+			})
+			c.JSON(http.StatusOK, cachedFlightClawStatus{
+				Connected: false,
+				Status:    flightClawStatusExpired,
+				MCPURL:    mcpURL,
+				CheckedAt: nowStr,
+				Reason:    "Your FlightClaw session expired. Please reconnect.",
+			})
+			return
+		}
+		refreshed, rErr := fc.RefreshToken(ctx, tok)
+		if rErr != nil {
+			if errors.Is(rErr, flightclaw.ErrUnauthorized) {
+				a.clearFlightClawTokenAndStatus(key)
+				telemetry.Log("warn", "flightclaw.status_check_failed", map[string]any{
+					"status": flightClawStatusExpired,
+					"error":  rErr.Error(),
+				})
+				c.JSON(http.StatusOK, cachedFlightClawStatus{
+					Connected: false,
+					Status:    flightClawStatusExpired,
+					MCPURL:    mcpURL,
+					CheckedAt: nowStr,
+					Reason:    "Your FlightClaw session expired. Please reconnect.",
+				})
+				return
+			}
+			res := cachedFlightClawStatus{
+				Connected: false,
+				Status:    flightClawStatusUnreachable,
+				MCPURL:    mcpURL,
+				CheckedAt: nowStr,
+				Reason:    "Could not reach FlightClaw to refresh your session.",
+			}
+			telemetry.Log("warn", "flightclaw.status_check_failed", map[string]any{
+				"status": res.Status,
+				"error":  rErr.Error(),
+			})
+			if raw, err := json.Marshal(res); err == nil {
+				_ = a.kvStore().SetValue(statusCacheKey, string(raw), flightClawStatusCacheTTL)
+			}
+			c.JSON(http.StatusOK, res)
+			return
+		}
+		tok = refreshed
+		_ = a.saveFlightClawToken(key, refreshed, ttl)
+	}
+
+	probeErr := fc.CheckConnection(ctx, tok.AccessToken)
+	if errors.Is(probeErr, flightclaw.ErrUnauthorized) && strings.TrimSpace(tok.RefreshToken) != "" {
+		if refreshed, rErr := fc.RefreshToken(ctx, tok); rErr == nil {
+			tok = refreshed
+			_ = a.saveFlightClawToken(key, refreshed, ttl)
+			probeErr = fc.CheckConnection(ctx, tok.AccessToken)
+		} else if !errors.Is(rErr, flightclaw.ErrUnauthorized) {
+			probeErr = rErr
+		}
+	}
+
+	res := cachedFlightClawStatus{
+		Connected: true,
+		Status:    flightClawStatusConnected,
+		MCPURL:    mcpURL,
+		CheckedAt: nowStr,
+	}
+	if !tok.ExpiresAt.IsZero() {
+		res.ExpiresAt = tok.ExpiresAt.Format(time.RFC3339)
+	}
+	if probeErr != nil {
+		if errors.Is(probeErr, flightclaw.ErrUnauthorized) {
+			a.clearFlightClawTokenAndStatus(key)
+			res.Connected = false
+			res.Status = flightClawStatusExpired
+			res.ExpiresAt = ""
+			res.Reason = "Your FlightClaw session was rejected or expired. Please reconnect."
+		} else {
+			res.Connected = false
+			res.Status = flightClawStatusUnreachable
+			res.Reason = "FlightClaw MCP is currently unreachable."
+		}
+		telemetry.Log("warn", "flightclaw.status_check_failed", map[string]any{
+			"status": res.Status,
+			"error":  probeErr.Error(),
+		})
+	}
+	if res.Status != flightClawStatusExpired {
+		if raw, err := json.Marshal(res); err == nil {
+			_ = a.kvStore().SetValue(statusCacheKey, string(raw), flightClawStatusCacheTTL)
+		}
+	}
+	c.JSON(http.StatusOK, res)
 }
 
 // FlightClawDisconnect handles POST /api/auth/flightclaw/disconnect.
 func (a *API) FlightClawDisconnect(c *gin.Context) {
 	if key, _ := a.flightClawTokenKey(c, false); key != "" {
-		_ = a.kvStore().DeleteValue(key)
+		a.clearFlightClawTokenAndStatus(key)
+	}
+	if sid, err := c.Cookie(FlightClawAnonCookieName); err == nil && strings.TrimSpace(sid) != "" {
+		a.clearFlightClawTokenAndStatus(flightClawTokenKeyPrefix + "sid:" + strings.TrimSpace(sid))
 	}
 	setFlightClawAnonCookie(c, "", -1)
-	c.JSON(http.StatusOK, gin.H{"connected": false, "message": "FlightClaw disconnected"})
+	c.JSON(http.StatusOK, gin.H{"connected": false, "status": flightClawStatusDisconnected, "message": "FlightClaw disconnected"})
 }
 
 type flightClawRequestSearcher struct {
@@ -458,6 +667,20 @@ func (s *flightClawRequestSearcher) Search(ctx context.Context, intent *llm.Flig
 			"duration_ms": float64(elapsed.Microseconds()) / 1000.0,
 			"error":       err.Error(),
 		})
+		if errors.Is(err, flightclaw.ErrUnauthorized) {
+			s.api.clearFlightClawTokenAndStatus(s.key)
+			return nil, fmt.Errorf("%w: %v", llm.ErrSearcherUnauthorized, err)
+		}
+		// Cache unreachable status briefly so the UI reflects the live failure right away.
+		if resRaw, mErr := json.Marshal(cachedFlightClawStatus{
+			Connected: false,
+			Status:    flightClawStatusUnreachable,
+			MCPURL:    fc.MCPURL,
+			CheckedAt: time.Now().UTC().Format(time.RFC3339),
+			Reason:    "FlightClaw live search failed.",
+		}); mErr == nil {
+			_ = s.api.kvStore().SetValue(flightClawStatusCacheKey(s.key), string(resRaw), flightClawStatusCacheTTL)
+		}
 		return nil, err
 	}
 	elapsed := time.Since(searchStart)

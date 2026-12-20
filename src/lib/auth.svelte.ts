@@ -1,6 +1,13 @@
 import type { User } from '$lib/types';
 
 export type OAuthProvider = 'google' | 'github';
+export type FlightClawStatus =
+  | 'unknown'
+  | 'checking'
+  | 'connected'
+  | 'expired'
+  | 'unreachable'
+  | 'disconnected';
 
 const AUTH_ERROR_MESSAGES: Record<string, string> = {
   access_denied: 'Sign-in was cancelled. Choose Google or GitHub to try again.',
@@ -30,6 +37,8 @@ export const authState = $state<{
   };
   demoLoginEnabled: boolean;
   flightclawConnected: boolean;
+  flightclawStatus: FlightClawStatus;
+  flightclawReason: string | null;
 }>({
   user: null,
   loading: true,
@@ -43,6 +52,8 @@ export const authState = $state<{
   },
   demoLoginEnabled: false,
   flightclawConnected: false,
+  flightclawStatus: 'unknown',
+  flightclawReason: null,
 });
 
 // Holds an in-flight /api/auth/me request so concurrent calls share it.
@@ -71,6 +82,9 @@ export async function initAuth(force = false): Promise<void> {
         }
         authState.demoLoginEnabled = Boolean(data.demoLoginEnabled);
         authState.flightclawConnected = Boolean(data.flightclawConnected);
+        if (authState.flightclawStatus === 'unknown') {
+          authState.flightclawStatus = data.flightclawConnected ? 'checking' : 'disconnected';
+        }
       } else {
         authState.user = null;
       }
@@ -163,6 +177,55 @@ export function connectFlightClaw(nextPath?: string): void {
   window.location.href = `/api/auth/flightclaw?next=${encodeURIComponent(safeNext)}`;
 }
 
+export function setFlightClawStatus(status: FlightClawStatus, reason: string | null = null): void {
+  authState.flightclawStatus = status;
+  authState.flightclawConnected = status === 'connected';
+  authState.flightclawReason = reason;
+}
+
+let statusCheckPromise: Promise<FlightClawStatus> | null = null;
+
+export async function checkFlightClawStatus(force = false): Promise<FlightClawStatus> {
+  if (typeof window === 'undefined') return authState.flightclawStatus;
+  if (statusCheckPromise && !force) return statusCheckPromise;
+
+  authState.flightclawStatus = 'checking';
+  authState.flightclawReason = null;
+
+  statusCheckPromise = (async () => {
+    try {
+      const qs = force ? '?verify=true&force=true' : '?verify=true';
+      const res = await fetch(`/api/auth/flightclaw/status${qs}`, {
+        credentials: 'same-origin',
+      });
+      if (!res.ok) {
+        setFlightClawStatus('unreachable', 'Could not verify FlightClaw status.');
+        return 'unreachable' as FlightClawStatus;
+      }
+      const data = await res.json();
+      const rawStatus = String(data.status || (data.connected ? 'connected' : 'disconnected'));
+      const status: FlightClawStatus =
+        rawStatus === 'connected' ||
+        rawStatus === 'expired' ||
+        rawStatus === 'unreachable' ||
+        rawStatus === 'disconnected'
+          ? rawStatus
+          : data.connected
+            ? 'connected'
+            : 'disconnected';
+      setFlightClawStatus(status, data.reason || null);
+      return status;
+    } catch {
+      setFlightClawStatus('unreachable', 'Could not reach server to verify FlightClaw.');
+      return 'unreachable' as FlightClawStatus;
+    } finally {
+      statusCheckPromise = null;
+    }
+  })();
+
+  return statusCheckPromise;
+}
+
 export async function disconnectFlightClaw(): Promise<void> {
   try {
     await fetch('/api/auth/flightclaw/disconnect', {
@@ -170,6 +233,6 @@ export async function disconnectFlightClaw(): Promise<void> {
       credentials: 'same-origin',
     });
   } finally {
-    authState.flightclawConnected = false;
+    setFlightClawStatus('disconnected', null);
   }
 }

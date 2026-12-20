@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/url"
@@ -85,6 +86,9 @@ type LLMSearchResponse struct {
 	SourceNote         string             `json:"sourceNote,omitempty"`
 	PartnerURL         string             `json:"partnerUrl,omitempty"`
 }
+
+// ErrSearcherUnauthorized indicates the user's live flight provider token is expired or revoked.
+var ErrSearcherUnauthorized = errors.New("flight searcher unauthorized")
 
 // FlightSearcher fetches live flight candidates for a parsed search intent.
 type FlightSearcher interface {
@@ -390,8 +394,13 @@ func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchReques
 			source = "flightclaw"
 			sourceNote = ""
 		} else if searchErr != nil {
-			source = "flightclaw_error"
-			sourceNote = "FlightClaw live search failed (" + searchErr.Error() + "). You can retry or view live fares directly on KAYAK."
+			if errors.Is(searchErr, ErrSearcherUnauthorized) {
+				source = "flightclaw_auth_expired"
+				sourceNote = "Your FlightClaw session expired or was revoked. Reconnect FlightClaw to search live fares, or view fares on KAYAK."
+			} else {
+				source = "flightclaw_error"
+				sourceNote = "FlightClaw live search failed (" + searchErr.Error() + "). You can retry or view live fares directly on KAYAK."
+			}
 		} else {
 			source = "flightclaw"
 			sourceNote = "FlightClaw returned no live offers for this route and date. Try different dates or check KAYAK."
