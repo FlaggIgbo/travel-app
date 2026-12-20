@@ -9,7 +9,7 @@ A modern travel application featuring LLM-assisted flight discovery, Google & Gi
 - **Flight Search**: Clean search interface with natural language LLM search function stubs and TODOs.
 - **Bookings Management**: Unified dashboard to manage reservations across flights, trains, buses, hotels, and airbnbs (homestays).
 - **Stack**: Go (Gin, SQLite / Turso libSQL) backend with a SvelteKit (TypeScript) frontend.
-- **Hosting & Services**: Deployed on [Render](https://render.com) with [Turso](https://turso.tech) for persistent libSQL/SQLite storage and [Aiven for Valkey](https://aiven.io/valkey) for server-side sessions.
+- **Hosting & Services**: Deployed on [Render](https://render.com) with [Turso](https://turso.tech) for persistent libSQL/SQLite storage, [Aiven for Valkey](https://aiven.io/valkey) for server-side sessions, and [Axiom](https://axiom.co) for telemetry and error logging (`AXIOM_TOKEN`, optional).
 
 ## Quick Start
 
