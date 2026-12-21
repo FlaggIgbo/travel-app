@@ -1,8 +1,12 @@
-.PHONY: build build-frontend build-server dev server serve test test-unit test-e2e screenshots install-hooks sync-airports
+.PHONY: build build-frontend build-server dev server serve test test-unit test-e2e screenshots install-hooks sync-airports sync-stations
 
 # Refresh embedded OpenTravelData + OurAirports global airport dataset
 sync-airports:
 	go run ./scripts/sync_airports.go
+
+# Refresh embedded rail/bus station registry (add --live to merge OPTD + Wikidata)
+sync-stations:
+	go run ./scripts/sync_stations.go
 
 # Build frontend + Go binary
 build: build-frontend build-server
