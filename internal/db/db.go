@@ -92,6 +92,7 @@ type BookingSegment struct {
 type Booking struct {
 	ID               string           `json:"id"`
 	UserID           string           `json:"userId"`
+	TripID           string           `json:"tripId,omitempty"`
 	Type             BookingType      `json:"type"`     // "flight", "plane", "train", "bus", "hotel", "airbnb", "homestay"
 	TripType         string           `json:"tripType"` // "oneway", "roundtrip", "multicity"
 	ConfirmationCode string           `json:"confirmationCode"`
@@ -259,6 +260,7 @@ func (d *DB) migrateExistingTables() error {
 		table string
 		name  string
 	}{
+		{"bookings", "trip_id"},
 		{"bookings", "payment_card"},
 		{"bookings", "aircraft_type"},
 		{"bookings", "aircraft_name"},
@@ -293,6 +295,9 @@ func (d *DB) migrateExistingTables() error {
 	if _, err := d.Exec(`CREATE INDEX IF NOT EXISTS idx_bookings_user_dep_utc ON bookings(user_id, departure_utc)`); err != nil {
 		return fmt.Errorf("failed to create idx_bookings_user_dep_utc: %w", err)
 	}
+	if _, err := d.Exec(`CREATE INDEX IF NOT EXISTS idx_bookings_trip_id ON bookings(trip_id)`); err != nil {
+		return fmt.Errorf("failed to create idx_bookings_trip_id: %w", err)
+	}
 
 	return nil
 }
@@ -313,6 +318,9 @@ func (d *DB) execScript(script string) error {
 	}
 	if _, err := d.Exec(`CREATE INDEX IF NOT EXISTS idx_bookings_user_dep_utc ON bookings(user_id, departure_utc)`); err != nil {
 		return fmt.Errorf("failed to create idx_bookings_user_dep_utc: %w", err)
+	}
+	if _, err := d.Exec(`CREATE INDEX IF NOT EXISTS idx_bookings_trip_id ON bookings(trip_id)`); err != nil {
+		return fmt.Errorf("failed to create idx_bookings_trip_id: %w", err)
 	}
 
 	return nil
@@ -367,6 +375,9 @@ func (d *DB) initSchemaAndSeed(dbDir string) error {
 	if _, err := d.Exec(`CREATE INDEX IF NOT EXISTS idx_bookings_user_dep_utc ON bookings(user_id, departure_utc)`); err != nil {
 		return fmt.Errorf("failed to create idx_bookings_user_dep_utc: %w", err)
 	}
+	if _, err := d.Exec(`CREATE INDEX IF NOT EXISTS idx_bookings_trip_id ON bookings(trip_id)`); err != nil {
+		return fmt.Errorf("failed to create idx_bookings_trip_id: %w", err)
+	}
 
 	return nil
 }
@@ -377,7 +388,7 @@ func (d *DB) ListBookings(userID, typeFilter, statusFilter, search string) ([]Bo
 		return nil, errors.New("userID is required")
 	}
 
-	query := `SELECT id, user_id, type, COALESCE(trip_type, 'oneway'), confirmation_code, carrier, vehicle_number,
+	query := `SELECT id, user_id, COALESCE(trip_id, ''), type, COALESCE(trip_type, 'oneway'), confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
 		departure_time, arrival_time,
 		COALESCE(departure_utc, ''), COALESCE(arrival_utc, ''), COALESCE(departure_tz, ''), COALESCE(arrival_tz, ''),
@@ -430,7 +441,7 @@ func (d *DB) ListBookings(userID, typeFilter, statusFilter, search string) ([]Bo
 		var b Booking
 		var createdAt, updatedAt sql.NullTime
 		err := rows.Scan(
-			&b.ID, &b.UserID, &b.Type, &b.TripType, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
+			&b.ID, &b.UserID, &b.TripID, &b.Type, &b.TripType, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
 			&b.Origin, &b.OriginName, &b.Destination, &b.DestinationName,
 			&b.DepartureTime, &b.ArrivalTime,
 			&b.DepartureUTC, &b.ArrivalUTC, &b.DepartureTZ, &b.ArrivalTZ,
@@ -466,7 +477,7 @@ func (d *DB) GetBooking(userID, id string) (*Booking, error) {
 		return nil, errors.New("userID is required")
 	}
 
-	query := `SELECT id, user_id, type, COALESCE(trip_type, 'oneway'), confirmation_code, carrier, vehicle_number,
+	query := `SELECT id, user_id, COALESCE(trip_id, ''), type, COALESCE(trip_type, 'oneway'), confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
 		departure_time, arrival_time,
 		COALESCE(departure_utc, ''), COALESCE(arrival_utc, ''), COALESCE(departure_tz, ''), COALESCE(arrival_tz, ''),
@@ -480,7 +491,7 @@ func (d *DB) GetBooking(userID, id string) (*Booking, error) {
 	var b Booking
 	var createdAt, updatedAt sql.NullTime
 	err := d.QueryRow(query, id, userID).Scan(
-		&b.ID, &b.UserID, &b.Type, &b.TripType, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
+		&b.ID, &b.UserID, &b.TripID, &b.Type, &b.TripType, &b.ConfirmationCode, &b.Carrier, &b.VehicleNumber,
 		&b.Origin, &b.OriginName, &b.Destination, &b.DestinationName,
 		&b.DepartureTime, &b.ArrivalTime,
 		&b.DepartureUTC, &b.ArrivalUTC, &b.DepartureTZ, &b.ArrivalTZ,
@@ -666,7 +677,7 @@ func (d *DB) CreateBooking(userID string, b Booking) (*Booking, error) {
 	defer tx.Rollback()
 
 	query := `INSERT INTO bookings (
-		id, user_id, type, trip_type, confirmation_code, carrier, vehicle_number,
+		id, user_id, trip_id, type, trip_type, confirmation_code, carrier, vehicle_number,
 		origin, origin_name, destination, destination_name,
 		departure_time, arrival_time, departure_utc, arrival_utc, departure_tz, arrival_tz,
 		seat, cabin_class, booking_class, loyalty_override,
@@ -674,10 +685,10 @@ func (d *DB) CreateBooking(userID string, b Booking) (*Booking, error) {
 		passenger_name, price, currency, status, notes,
 		confirmation_pdf_key, confirmation_pdf_name,
 		created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
 
 	if _, err := tx.Exec(query,
-		b.ID, b.UserID, b.Type, b.TripType, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
+		b.ID, b.UserID, b.TripID, b.Type, b.TripType, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
 		b.Origin, b.OriginName, b.Destination, b.DestinationName,
 		b.DepartureTime, b.ArrivalTime, b.DepartureUTC, b.ArrivalUTC, b.DepartureTZ, b.ArrivalTZ,
 		b.Seat, b.CabinClass, b.BookingClass, b.LoyaltyOverride,
@@ -716,6 +727,7 @@ func (d *DB) UpdateBooking(userID, id string, b Booking) (*Booking, error) {
 	defer tx.Rollback()
 
 	query := `UPDATE bookings SET
+		trip_id = CASE WHEN ? != '' THEN ? ELSE trip_id END,
 		type = ?, trip_type = ?, confirmation_code = ?, carrier = ?, vehicle_number = ?,
 		origin = ?, origin_name = ?, destination = ?, destination_name = ?,
 		departure_time = ?, arrival_time = ?,
@@ -730,6 +742,7 @@ func (d *DB) UpdateBooking(userID, id string, b Booking) (*Booking, error) {
 		WHERE id = ? AND user_id = ?`
 
 	res, err := tx.Exec(query,
+		b.TripID, b.TripID,
 		b.Type, b.TripType, b.ConfirmationCode, b.Carrier, b.VehicleNumber,
 		b.Origin, b.OriginName, b.Destination, b.DestinationName,
 		b.DepartureTime, b.ArrivalTime,

@@ -362,6 +362,10 @@ func (a *API) CreateBooking(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create booking: " + err.Error()})
 		return
 	}
+	_ = a.RecomputeUserTrips(user.ID)
+	if refreshed, err := a.DB.GetBooking(user.ID, created.ID); err == nil && refreshed != nil {
+		created = refreshed
+	}
 
 	c.JSON(http.StatusCreated, a.enrichBooking(user.ID, *created, nil, nil))
 }
@@ -399,6 +403,10 @@ func (a *API) UpdateBooking(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update booking: " + err.Error()})
 		return
 	}
+	_ = a.RecomputeUserTrips(user.ID)
+	if refreshed, err := a.DB.GetBooking(user.ID, updated.ID); err == nil && refreshed != nil {
+		updated = refreshed
+	}
 
 	c.JSON(http.StatusOK, a.enrichBooking(user.ID, *updated, nil, nil))
 }
@@ -423,6 +431,7 @@ func (a *API) DeleteBooking(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete booking: " + err.Error()})
 		return
 	}
+	_ = a.RecomputeUserTrips(user.ID)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Booking deleted successfully", "id": id})
 }

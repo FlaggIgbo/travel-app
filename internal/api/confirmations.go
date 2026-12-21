@@ -159,6 +159,10 @@ func (a *API) ParseConfirmationPDF(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Parsed PDF but failed to save booking: " + err.Error()})
 			return
 		}
+		_ = a.RecomputeUserTrips(user.ID)
+		if refreshed, err := a.DB.GetBooking(user.ID, created.ID); err == nil && refreshed != nil {
+			created = refreshed
+		}
 		resp["booking"] = a.enrichBooking(user.ID, *created, nil, nil)
 		c.JSON(http.StatusCreated, resp)
 		return

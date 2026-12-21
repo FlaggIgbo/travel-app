@@ -197,10 +197,14 @@ func lookupCityOrName(upperCode, nameOrCity string) (LocationResolution, bool) {
 		if cc, aps := LookupCityGroup(candidate); cc != "" && len(aps) > 0 {
 			for _, ap := range aps {
 				if ap.Timezone != "" {
+					metro := ap.CityCode
+					if metro == "" {
+						metro = cc
+					}
 					return LocationResolution{
 						Code:         cc,
 						Name:         ap.City,
-						CityCode:     cc,
+						CityCode:     metro,
 						IANATimezone: ap.Timezone,
 						Kind:         "city",
 						Source:       "city_group",
@@ -220,10 +224,14 @@ func lookupCityOrName(upperCode, nameOrCity string) (LocationResolution, bool) {
 			if cc, aps := LookupCityGroup(tok); cc != "" && len(aps) > 0 {
 				for _, ap := range aps {
 					if ap.Timezone != "" {
+						metro := ap.CityCode
+						if metro == "" {
+							metro = cc
+						}
 						return LocationResolution{
 							Code:         cc,
 							Name:         ap.City,
-							CityCode:     cc,
+							CityCode:     metro,
 							IANATimezone: ap.Timezone,
 							Kind:         "city",
 							Source:       "city_group",
