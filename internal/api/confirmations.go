@@ -1,9 +1,11 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"travel-app/internal/db"
 	"travel-app/internal/llm"
+	"travel-app/internal/telemetry"
 )
 
 const maxConfirmationPDFBytes = 15 << 20 // 15 MB
@@ -188,11 +191,32 @@ func (a *API) GetBookingConfirmationPDF(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Confirmation PDF not found for this booking"})
 		return
 	}
+	expectedPrefix := "users/" + user.ID + "/"
+	if !strings.HasPrefix(strings.TrimLeft(strings.TrimSpace(booking.ConfirmationPDFKey), "/"), expectedPrefix) {
+		telemetry.Log("warn", "confirmation_pdf.owner_prefix_mismatch", map[string]any{
+			"bookingId": booking.ID,
+			"userId":    user.ID,
+		})
+		c.JSON(http.StatusNotFound, gin.H{"error": "Confirmation PDF not found for this booking"})
+		return
+	}
 
 	data, contentType, err := a.Storage.GetObject(c.Request.Context(), booking.ConfirmationPDFKey)
 	if err != nil {
 		_ = c.Error(err)
-		c.JSON(http.StatusNotFound, gin.H{"error": "Stored confirmation PDF could not be retrieved"})
+		telemetry.Log("error", "confirmation_pdf.get_failed", map[string]any{
+			"bookingId": booking.ID,
+			"key":       booking.ConfirmationPDFKey,
+			"error":     err.Error(),
+		})
+		switch {
+		case errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "HTTP 404"):
+			c.JSON(http.StatusNotFound, gin.H{"error": "Stored confirmation PDF not found"})
+		case strings.Contains(err.Error(), "not configured"):
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Object storage is not configured"})
+		default:
+			c.JSON(http.StatusBadGateway, gin.H{"error": "Stored confirmation PDF could not be retrieved"})
+		}
 		return
 	}
 

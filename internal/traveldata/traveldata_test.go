@@ -221,8 +221,27 @@ func TestResolveCarrierMetaAndSeatMap(t *testing.T) {
 	}
 
 	seatMap := ResolveSeatMap("American Airlines", "AA 2388", "B738", "Boeing 737-800")
-	if seatMap == nil || len(seatMap.Sections) != 3 || seatMap.AeroLOPAURL != "https://www.aerolopa.com/aa-738k" {
+	if seatMap == nil || seatMap.Kind != "flight" || len(seatMap.Sections) != 3 || seatMap.AeroLOPAURL != "https://www.aerolopa.com/aa-738k" {
 		t.Fatalf("unexpected B738 seat map: %+v", seatMap)
+	}
+
+	trainMap := ResolveVehicleSeatMap("train", "Amtrak Acela", "Acela 2153", "", "")
+	if trainMap == nil || trainMap.Kind != "train" || trainMap.AircraftType != "ACELA" || len(trainMap.Sections) != 2 {
+		t.Fatalf("unexpected Acela train seat map: %+v", trainMap)
+	}
+
+	eurostarMap := ResolveVehicleSeatMap("train", "Eurostar", "Eurostar 9015", "", "")
+	if eurostarMap == nil || eurostarMap.Kind != "train" || eurostarMap.AircraftType != "e320" {
+		t.Fatalf("unexpected Eurostar train seat map: %+v", eurostarMap)
+	}
+
+	busMap := ResolveVehicleSeatMap("bus", "FlixBus", "Route 2401", "", "")
+	if busMap == nil || busMap.Kind != "bus" || len(busMap.Sections) != 1 {
+		t.Fatalf("unexpected bus seat map: %+v", busMap)
+	}
+
+	if hotelMap := ResolveVehicleSeatMap("hotel", "Park Hyatt Tokyo", "Suite 3102", "", ""); hotelMap != nil {
+		t.Fatalf("expected nil seat map for hotel, got %+v", hotelMap)
 	}
 }
 
