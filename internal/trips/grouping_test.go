@@ -167,3 +167,41 @@ func TestComputeGroupingPlanPreservesLockedTripsAndMultiLegSegments(t *testing.T
 			plan.BookingTripMap["bk-multileg"], plan.BookingTripMap["bk-hotel-tokyo"])
 	}
 }
+
+func TestComputeGroupingPlanTwoOneWayRoundTrip(t *testing.T) {
+	originDestPairs := [][2]string{
+		{"JFK", "LHR"}, // destination metro sorts alphabetically before home
+		{"LHR", "JFK"},
+		{"SFO", "HND"},
+	}
+	for _, pair := range originDestPairs {
+		origin, dest := pair[0], pair[1]
+		t.Run(origin+"-"+dest, func(t *testing.T) {
+			bookings := []db.Booking{
+				{
+					ID: "outbound", Type: db.BookingTypeFlight,
+					Origin: origin, Destination: dest,
+					DepartureUTC: "2027-01-14T19:20:00Z", ArrivalUTC: "2027-01-15T06:35:00Z",
+					Status: "confirmed",
+				},
+				{
+					ID: "return", Type: db.BookingTypeFlight,
+					Origin: dest, Destination: origin,
+					DepartureUTC: "2027-01-20T09:00:00Z", ArrivalUTC: "2027-01-20T18:00:00Z",
+					Status: "confirmed",
+				},
+			}
+
+			plan := ComputeGroupingPlan("u1", nil, bookings)
+			outboundTrip := plan.BookingTripMap["outbound"]
+			returnTrip := plan.BookingTripMap["return"]
+			if outboundTrip == "" || outboundTrip != returnTrip {
+				t.Fatalf("expected outbound %s->%s and return %s->%s in one trip, got %q and %q",
+					origin, dest, dest, origin, outboundTrip, returnTrip)
+			}
+			if len(plan.UnlockedTrips) != 1 {
+				t.Fatalf("expected 1 trip for a round trip, got %d", len(plan.UnlockedTrips))
+			}
+		})
+	}
+}
