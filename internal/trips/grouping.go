@@ -181,12 +181,16 @@ func inferHomeCity(spans []bookingSpan) string {
 	// A city is inferred as the traveler's home base if it serves as an origin/return hub
 	// across multiple independent bookings (at least 2 bookings).
 	counts := make(map[string]int)
+	earliestOrigin := make(map[string]time.Time)
 	for _, sp := range spans {
 		if sp.IsLodging {
 			continue
 		}
 		if sp.OriginCity != "" {
 			counts[sp.OriginCity]++
+			if t, ok := earliestOrigin[sp.OriginCity]; !ok || sp.StartUTC.Before(t) {
+				earliestOrigin[sp.OriginCity] = sp.StartUTC
+			}
 		}
 		if sp.DestCity != "" && sp.DestCity != sp.OriginCity {
 			counts[sp.DestCity]++
@@ -194,9 +198,26 @@ func inferHomeCity(spans []bookingSpan) string {
 	}
 	bestCity := ""
 	bestCount := 1
+	var bestOrigin time.Time
 	for city, cnt := range counts {
-		if cnt > bestCount || (cnt == bestCount && city < bestCity) {
+		if cnt < 2 || cnt < bestCount {
+			continue
+		}
+		if cnt > bestCount {
 			bestCount = cnt
+			bestCity = city
+			bestOrigin = earliestOrigin[city]
+			continue
+		}
+		// Tie on count: prefer the city that was a trip origin earliest chronologically,
+		// falling back to alphabetical order only when origin timestamps are equal/unknown.
+		origin := earliestOrigin[city]
+		switch {
+		case !origin.IsZero() && (bestOrigin.IsZero() || origin.Before(bestOrigin)):
+			bestCity, bestOrigin = city, origin
+		case !origin.IsZero() && origin.Equal(bestOrigin) && city < bestCity:
+			bestCity, bestOrigin = city, origin
+		case origin.IsZero() && bestOrigin.IsZero() && city < bestCity:
 			bestCity = city
 		}
 	}
