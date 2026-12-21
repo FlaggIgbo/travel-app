@@ -10,11 +10,14 @@ import (
 
 // Airport represents an airport entry derived from OpenFlights / OpenTravelData (optd_por_public).
 type Airport struct {
-	Code     string `json:"code"`
-	Name     string `json:"name"`
-	City     string `json:"city"`
-	CityCode string `json:"cityCode"`
-	Country  string `json:"country"`
+	Code     string  `json:"code"`
+	Name     string  `json:"name"`
+	City     string  `json:"city"`
+	CityCode string  `json:"cityCode"`
+	Country  string  `json:"country"`
+	Timezone string  `json:"timezone,omitempty"`
+	Lat      float64 `json:"lat,omitempty"`
+	Lon      float64 `json:"lon,omitempty"`
 }
 
 // Airline represents an airline entry derived from OpenFlights / OpenTravelData (optd_airlines).

@@ -143,7 +143,21 @@ func recordToAirport(r embeddedAirportRecord) Airport {
 		City:     r.City,
 		CityCode: r.CityCode,
 		Country:  r.Country,
+		Timezone: r.Timezone,
+		Lat:      r.Lat,
+		Lon:      r.Lon,
 	}
+}
+
+// LookupAirportRecord returns full embedded metadata (including IANA timezone and city code)
+// for a 3-letter IATA airport code.
+func LookupAirportRecord(code string) (Airport, bool) {
+	return globalGetAirport(code)
+}
+
+// LookupCityGroup returns the city/metro code and constituent airports for a city code or name.
+func LookupCityGroup(cityOrCode string) (string, []Airport) {
+	return globalResolveCity(cityOrCode)
 }
 
 func globalGetAirport(code string) (Airport, bool) {
