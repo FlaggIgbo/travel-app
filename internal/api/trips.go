@@ -13,10 +13,11 @@ import (
 	"travel-app/internal/trips"
 )
 
-// TripWithBookings bundles a persisted trip with its enriched bookings.
+// TripWithBookings bundles a persisted trip with its enriched bookings and computed timeline.
 type TripWithBookings struct {
 	db.Trip
 	Bookings []BookingWithBenefits `json:"bookings"`
+	Timeline *trips.Timeline       `json:"timeline,omitempty"`
 }
 
 // RecomputeUserTrips clusters unlocked, non-cancelled bookings for userID into persisted trips.
@@ -52,11 +53,13 @@ func (a *API) buildUserTripsResponse(userID string) ([]TripWithBookings, []Booki
 	cards, _ := a.DB.ListPaymentCards(userID)
 
 	byTrip := make(map[string][]BookingWithBenefits)
+	rawByTrip := make(map[string][]db.Booking)
 	var unassigned []BookingWithBenefits
 	for _, b := range bookings {
 		enriched := a.enrichBooking(userID, b, statuses, cards)
 		if b.TripID != "" && !strings.EqualFold(b.Status, "cancelled") {
 			byTrip[b.TripID] = append(byTrip[b.TripID], enriched)
+			rawByTrip[b.TripID] = append(rawByTrip[b.TripID], enriched.Booking)
 		} else {
 			unassigned = append(unassigned, enriched)
 		}
@@ -64,9 +67,11 @@ func (a *API) buildUserTripsResponse(userID string) ([]TripWithBookings, []Booki
 
 	out := make([]TripWithBookings, 0, len(allTrips))
 	for _, tr := range allTrips {
+		tl := trips.BuildTimeline(tr, rawByTrip[tr.ID])
 		tb := TripWithBookings{
 			Trip:     tr,
 			Bookings: byTrip[tr.ID],
+			Timeline: &tl,
 		}
 		if tb.Bookings == nil {
 			tb.Bookings = []BookingWithBenefits{}
@@ -74,6 +79,107 @@ func (a *API) buildUserTripsResponse(userID string) ([]TripWithBookings, []Booki
 		out = append(out, tb)
 	}
 	return out, unassigned, nil
+}
+
+// GetTripTimeline handles GET /api/trips/:id/timeline
+func (a *API) GetTripTimeline(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authentication required"})
+		return
+	}
+	tripID := c.Param("id")
+	tr, err := a.DB.GetTrip(user.ID, tripID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch trip"})
+		return
+	}
+	if tr == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Trip not found"})
+		return
+	}
+	allBookings, err := a.DB.ListBookings(user.ID, "", "", "")
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load trip bookings"})
+		return
+	}
+	var tripBookings []db.Booking
+	for _, b := range allBookings {
+		if b.TripID == tripID {
+			normalizeBookingTimestamps(&b)
+			tripBookings = append(tripBookings, b)
+		}
+	}
+	tl := trips.BuildTimeline(*tr, tripBookings)
+	c.JSON(http.StatusOK, tl)
+}
+
+// MarkTripNightCovered handles POST /api/trips/:id/covered-nights
+func (a *API) MarkTripNightCovered(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authentication required"})
+		return
+	}
+	tripID := c.Param("id")
+	var req struct {
+		Date string `json:"date" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || len(strings.TrimSpace(req.Date)) != 10 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "date (YYYY-MM-DD) is required"})
+		return
+	}
+	tr, err := a.DB.GetTrip(user.ID, tripID)
+	if err != nil || tr == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Trip not found"})
+		return
+	}
+	targetDate := strings.TrimSpace(req.Date)
+	exists := false
+	for _, d := range tr.CoveredNights {
+		if d == targetDate {
+			exists = true
+			break
+		}
+	}
+	nights := tr.CoveredNights
+	if !exists {
+		nights = append(nights, targetDate)
+	}
+	updated, err := a.DB.UpdateTripCoveredNights(user.ID, tripID, nights)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save covered night"})
+		return
+	}
+	c.JSON(http.StatusOK, updated)
+}
+
+// UnmarkTripNightCovered handles DELETE /api/trips/:id/covered-nights/:date
+func (a *API) UnmarkTripNightCovered(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authentication required"})
+		return
+	}
+	tripID := c.Param("id")
+	targetDate := strings.TrimSpace(c.Param("date"))
+	tr, err := a.DB.GetTrip(user.ID, tripID)
+	if err != nil || tr == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Trip not found"})
+		return
+	}
+	filtered := make([]string, 0, len(tr.CoveredNights))
+	for _, d := range tr.CoveredNights {
+		if d != targetDate {
+			filtered = append(filtered, d)
+		}
+	}
+	updated, err := a.DB.UpdateTripCoveredNights(user.ID, tripID, filtered)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to remove covered night"})
+		return
+	}
+	c.JSON(http.StatusOK, updated)
 }
 
 // ListTrips handles GET /api/trips
