@@ -74,8 +74,8 @@ var ianaShortLabel = map[string]string{
 	"America/Sao_Paulo":   "BRT",
 }
 
-// optionalExternalStationResolver allows later PRs (e.g. stations.json.gz) to plug in
-// extended non-airport station resolution without creating a circular dependency.
+// optionalExternalStationResolver allows an external station registry (e.g. stations.json.gz)
+// to plug in non-airport station resolution without creating a circular dependency.
 var optionalExternalStationResolver func(code, nameOrCity string) (LocationResolution, bool)
 
 // ResolveLocation resolves an airport IATA code, rail/bus station code, or city/metro name
