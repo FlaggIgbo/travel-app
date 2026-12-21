@@ -138,6 +138,9 @@ func Run() {
 	tripsGroup.POST("/:id/merge", apiHandler.MergeTrips)
 	tripsGroup.POST("/:id/split", apiHandler.SplitTrip)
 	tripsGroup.POST("/:id/assign", apiHandler.AssignBookingToTrip)
+	tripsGroup.GET("/:id/timeline", apiHandler.GetTripTimeline)
+	tripsGroup.POST("/:id/covered-nights", apiHandler.MarkTripNightCovered)
+	tripsGroup.DELETE("/:id/covered-nights/:date", apiHandler.UnmarkTripNightCovered)
 
 	// Serve static frontend files if built
 	buildFolder := filepath.Join(".", "build")
