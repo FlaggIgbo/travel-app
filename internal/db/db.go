@@ -775,9 +775,6 @@ func (d *DB) DeleteBooking(userID, id string) error {
 	if rowsAffected == 0 {
 		return sql.ErrNoRows
 	}
-	if _, err := d.Exec(`CREATE INDEX IF NOT EXISTS idx_bookings_user_dep_utc ON bookings(user_id, departure_utc)`); err != nil {
-		return fmt.Errorf("failed to create idx_bookings_user_dep_utc: %w", err)
-	}
 
 	return nil
 }

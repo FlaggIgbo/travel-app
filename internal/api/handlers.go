@@ -187,43 +187,6 @@ func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.Loy
 	return out
 }
 
-// BackfillBookingTimestamps idempotently populates UTC instants and IANA timezones
-// for any existing or seeded bookings/segments missing them.
-func (a *API) BackfillBookingTimestamps() error {
-	if a.DB == nil {
-		return nil
-	}
-	rows, err := a.DB.Query(`SELECT DISTINCT user_id FROM bookings WHERE COALESCE(departure_utc, '') = '' OR COALESCE(arrival_utc, '') = '' OR COALESCE(departure_tz, '') = '' OR COALESCE(arrival_tz, '') = ''`)
-	if err != nil {
-		return err
-	}
-	var userIDs []string
-	for rows.Next() {
-		var uid string
-		if err := rows.Scan(&uid); err == nil && uid != "" {
-			userIDs = append(userIDs, uid)
-		}
-	}
-	rows.Close()
-
-	for _, uid := range userIDs {
-		bookings, err := a.DB.ListBookings(uid, "", "", "")
-		if err != nil {
-			continue
-		}
-		for _, b := range bookings {
-			if b.DepartureUTC != "" && b.ArrivalUTC != "" && b.DepartureTZ != "" && b.ArrivalTZ != "" {
-				continue
-			}
-			normalizeBookingTimestamps(&b)
-			if b.DepartureUTC != "" || b.ArrivalUTC != "" || b.DepartureTZ != "" || b.ArrivalTZ != "" {
-				_, _ = a.DB.UpdateBooking(uid, b.ID, b)
-			}
-		}
-	}
-	return nil
-}
-
 // API holds database and service dependencies for travel routes.
 type API struct {
 	DB         *db.DB

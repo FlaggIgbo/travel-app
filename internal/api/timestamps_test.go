@@ -1,6 +1,9 @@
 package api
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
 
@@ -90,5 +93,40 @@ func TestNormalizeBookingTimestampsSeedDataAndDST(t *testing.T) {
 	normalizeBookingTimestamps(&custom)
 	if custom.DepartureUTC != "2026-07-10T14:00:00Z" || custom.ArrivalUTC != "2026-07-10T18:00:00Z" {
 		t.Fatalf("expected explicit TZ override UTCs, got %s -> %s", custom.DepartureUTC, custom.ArrivalUTC)
+	}
+}
+
+func TestSeedDataIncludesNormalizedTimestamps(t *testing.T) {
+	seedBytes, err := os.ReadFile(filepath.Join("..", "..", "db", "seed_data.sql"))
+	if err != nil {
+		t.Fatalf("read seed_data.sql: %v", err)
+	}
+
+	rowRe := regexp.MustCompile(`(?s)\(\s*'([^']+)',\s*'[^']+',\s*'([^']+)',\s*'[^']+',\s*'[^']+',\s*'[^']+',\s*'([^']+)',\s*'([^']+)',\s*'([^']+)',\s*'([^']+)',\s*'([^']+)',\s*'([^']+)',\s*'([^']+)',\s*'([^']+)',\s*'([^']+)',\s*'([^']+)'`)
+	matches := rowRe.FindAllStringSubmatch(string(seedBytes), -1)
+	if len(matches) != 8 {
+		t.Fatalf("expected 8 seeded booking rows in seed_data.sql, found %d", len(matches))
+	}
+
+	for _, m := range matches {
+		b := db.Booking{
+			ID:              m[1],
+			Type:            db.BookingType(m[2]),
+			Origin:          m[3],
+			OriginName:      m[4],
+			Destination:     m[5],
+			DestinationName: m[6],
+			DepartureTime:   m[7],
+			ArrivalTime:     m[8],
+		}
+		gotDepUTC, gotArrUTC, gotDepTZ, gotArrTZ := m[9], m[10], m[11], m[12]
+
+		normalizeBookingTimestamps(&b)
+		if gotDepUTC != b.DepartureUTC || gotArrUTC != b.ArrivalUTC ||
+			gotDepTZ != b.DepartureTZ || gotArrTZ != b.ArrivalTZ {
+			t.Fatalf("seed row %s mismatch: got (%s, %s, %s, %s), want (%s, %s, %s, %s)",
+				b.ID, gotDepUTC, gotArrUTC, gotDepTZ, gotArrTZ,
+				b.DepartureUTC, b.ArrivalUTC, b.DepartureTZ, b.ArrivalTZ)
+		}
 	}
 }
