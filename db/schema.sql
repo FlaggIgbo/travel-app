@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS bookings (
     destination_name TEXT,
     departure_time TEXT NOT NULL,
     arrival_time TEXT NOT NULL,
+    departure_utc TEXT DEFAULT '',
+    arrival_utc TEXT DEFAULT '',
+    departure_tz TEXT DEFAULT '',
+    arrival_tz TEXT DEFAULT '',
     seat TEXT,
     cabin_class TEXT, -- 'Economy', 'Premium Economy', 'Business', 'First', 'Standard Coach'
     booking_class TEXT DEFAULT '', -- Fare/booking code or family (e.g. 'O', 'Y', 'Basic Economy', 'Main Cabin')
@@ -51,6 +55,7 @@ CREATE TABLE IF NOT EXISTS bookings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bookings_user_id ON bookings(user_id);
+CREATE INDEX IF NOT EXISTS idx_bookings_user_dep_utc ON bookings(user_id, departure_utc);
 
 CREATE TABLE IF NOT EXISTS booking_segments (
     id TEXT PRIMARY KEY,
@@ -64,6 +69,10 @@ CREATE TABLE IF NOT EXISTS booking_segments (
     destination_name TEXT DEFAULT '',
     departure_time TEXT NOT NULL,
     arrival_time TEXT NOT NULL,
+    departure_utc TEXT DEFAULT '',
+    arrival_utc TEXT DEFAULT '',
+    departure_tz TEXT DEFAULT '',
+    arrival_tz TEXT DEFAULT '',
     seat TEXT DEFAULT '',
     cabin_class TEXT DEFAULT '',
     booking_class TEXT DEFAULT '',

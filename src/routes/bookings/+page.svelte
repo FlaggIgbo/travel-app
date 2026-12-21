@@ -52,6 +52,8 @@
   let formArrivalTime = $state('');
   let formOriginTz = $state('');
   let formDestinationTz = $state('');
+  let formDepartureTz = $state('');
+  let formArrivalTz = $state('');
   let formSeat = $state('');
   let formCabinClass = $state('Economy');
   let formBookingClass = $state('');
@@ -449,6 +451,8 @@
         destinationName: formDestinationName || formDestination || (isLodging ? 'Property Location' : 'Arrival Station'),
         departureTime: depTimeStr,
         arrivalTime: arrTimeStr,
+        departureTz: formDepartureTz.trim() || undefined,
+        arrivalTz: formArrivalTz.trim() || undefined,
         seat: formSeat || (isLodging ? 'Room / Unit' : '12A'),
         cabinClass: formCabinClass || (isLodging ? 'Standard Room' : 'Economy'),
         bookingClass: formBookingClass.trim(),
@@ -617,6 +621,8 @@
     formArrivalTime = '';
     formOriginTz = '';
     formDestinationTz = '';
+    formDepartureTz = '';
+    formArrivalTz = '';
     formSeat = '';
     formCabinClass = 'Economy';
     formBookingClass = '';
@@ -655,6 +661,8 @@
     formArrivalTime = toDateTimeLocal(booking.arrivalTime);
     formOriginTz = booking.originTimezone || '';
     formDestinationTz = booking.destinationTimezone || '';
+    formDepartureTz = booking.departureTz || '';
+    formArrivalTz = booking.arrivalTz || '';
     formLookupDate = booking.departureTime ? booking.departureTime.slice(0, 10) : '';
     formSeat = booking.seat;
     formCabinClass = booking.cabinClass;
@@ -700,6 +708,30 @@
     setTimeout(() => {
       if (toastMessage === msg) toastMessage = null;
     }, 4000);
+  }
+
+  function formatWallClock(utcIso?: string, localFallback?: string, ianaTz?: string): string {
+    if (utcIso && ianaTz) {
+      try {
+        const dt = new Date(utcIso);
+        if (!Number.isNaN(dt.getTime())) {
+          const parts = new Intl.DateTimeFormat('en-US', {
+            timeZone: ianaTz,
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+            hour12: true,
+          }).formatToParts(dt);
+          const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+          const dayPeriod = get('dayPeriod').toLowerCase();
+          return `${get('hour')}:${get('minute')}${dayPeriod} ${get('month')} ${get('day')}`;
+        }
+      } catch {
+        // Fallback to local wall-clock string if timezone is unrecognized
+      }
+    }
+    return localFallback || '';
   }
 
   function getModeIcon(type: string): string {
@@ -1067,7 +1099,7 @@
                   <div class="station-block">
                     <span class="station-code">{b.origin}</span>
                     <span class="station-name">{b.originName}</span>
-                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-in: ' : 'Dep: '}{b.departureTime}{b.originTimezone ? ` ${b.originTimezone}` : ''}</span>
+                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-in: ' : 'Dep: '}{formatWallClock(b.departureUtc, b.departureTime, b.departureTz)}{b.originTimezone ? ` ${b.originTimezone}` : ''}</span>
                   </div>
 
                   <div class="journey-arrow">
@@ -1077,7 +1109,7 @@
                   <div class="station-block dest-align">
                     <span class="station-code">{b.destination}</span>
                     <span class="station-name">{b.destinationName}</span>
-                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-out: ' : 'Arr: '}{b.arrivalTime}{b.destinationTimezone ? ` ${b.destinationTimezone}` : ''}</span>
+                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-out: ' : 'Arr: '}{formatWallClock(b.arrivalUtc, b.arrivalTime, b.arrivalTz)}{b.destinationTimezone ? ` ${b.destinationTimezone}` : ''}</span>
                   </div>
                 </div>
               </div>
@@ -1112,7 +1144,7 @@
                           <span class="leg-badge">Leg {idx + 1}</span>
                           <strong>{seg.vehicleNumber || seg.carrier}</strong>
                           <span>{seg.origin} → {seg.destination}</span>
-                          <span class="leg-times">{seg.departureTime}{b.segmentTimezones?.[idx]?.originTimezone ? ` ${b.segmentTimezones[idx].originTimezone}` : ''} – {seg.arrivalTime}{b.segmentTimezones?.[idx]?.destinationTimezone ? ` ${b.segmentTimezones[idx].destinationTimezone}` : ''}</span>
+                          <span class="leg-times">{formatWallClock(seg.departureUtc, seg.departureTime, seg.departureTz)}{b.segmentTimezones?.[idx]?.originTimezone ? ` ${b.segmentTimezones[idx].originTimezone}` : ''} – {formatWallClock(seg.arrivalUtc, seg.arrivalTime, seg.arrivalTz)}{b.segmentTimezones?.[idx]?.destinationTimezone ? ` ${b.segmentTimezones[idx].destinationTimezone}` : ''}</span>
                           {#if b.segmentBenefits?.[idx]?.matchedAirlineCode}
                             <span class="benefits-badge">
                               {b.segmentBenefits[idx].matchedAirlineCode} {b.segmentBenefits[idx].matchedTier}
@@ -1433,6 +1465,48 @@
                 <span class="label-text">Passenger Name</span>
                 <input type="text" bind:value={formPassengerName} class="modal-input" required />
               </label>
+            </div>
+
+            <div class="form-row">
+              <label class="form-group">
+                <span class="label-text">Departure Timezone (IANA, optional)</span>
+                <input
+                  type="text"
+                  list="iana-tz-options"
+                  bind:value={formDepartureTz}
+                  placeholder="Auto-resolved (e.g. America/New_York)"
+                  class="modal-input"
+                />
+              </label>
+
+              <label class="form-group">
+                <span class="label-text">Arrival Timezone (IANA, optional)</span>
+                <input
+                  type="text"
+                  list="iana-tz-options"
+                  bind:value={formArrivalTz}
+                  placeholder="Auto-resolved (e.g. Europe/London)"
+                  class="modal-input"
+                />
+              </label>
+              <datalist id="iana-tz-options">
+                <option value="America/New_York"></option>
+                <option value="America/Chicago"></option>
+                <option value="America/Denver"></option>
+                <option value="America/Los_Angeles"></option>
+                <option value="America/Toronto"></option>
+                <option value="America/Vancouver"></option>
+                <option value="Europe/London"></option>
+                <option value="Europe/Paris"></option>
+                <option value="Europe/Berlin"></option>
+                <option value="Europe/Madrid"></option>
+                <option value="Europe/Rome"></option>
+                <option value="Asia/Tokyo"></option>
+                <option value="Asia/Seoul"></option>
+                <option value="Asia/Singapore"></option>
+                <option value="Asia/Kolkata"></option>
+                <option value="Australia/Sydney"></option>
+              </datalist>
             </div>
 
             <div class="form-row">

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"travel-app/internal/db"
@@ -34,12 +36,113 @@ type BookingWithBenefits struct {
 	SegmentTimezones    []SegmentTimezone           `json:"segmentTimezones,omitempty"`
 }
 
+func tzLabelFor(ianaTZ, utcISO, fallbackCode, fallbackName string) string {
+	tz := strings.TrimSpace(ianaTZ)
+	if tz == "" {
+		tz = traveldata.ResolveIANATimezone("", fallbackCode, fallbackName)
+	}
+	if tz != "" && utcISO != "" {
+		if t, err := time.Parse(time.RFC3339, utcISO); err == nil {
+			if short := traveldata.FormatShortTZAt(tz, t); short != "" {
+				return short
+			}
+		}
+	}
+	return traveldata.AirportTimezoneLabel(tz, fallbackCode)
+}
+
+func normalizeBookingTimestamps(b *db.Booking) {
+	if b == nil {
+		return
+	}
+	bType := strings.ToLower(strings.TrimSpace(string(b.Type)))
+	isLodging := bType == "hotel" || bType == "airbnb" || bType == "homestay"
+
+	resolveTZ := func(explicit, code, name string) string {
+		if tz := traveldata.ResolveIANATimezone(explicit, code, name); tz != "" {
+			return tz
+		}
+		return ""
+	}
+
+	if isLodging {
+		// Lodging check-in and check-out occur in the property's timezone.
+		lodgingTZ := resolveTZ(b.DepartureTZ, b.Destination, b.DestinationName)
+		if lodgingTZ == "" {
+			lodgingTZ = resolveTZ(b.ArrivalTZ, b.Origin, b.OriginName)
+		}
+		if b.DepartureTZ == "" {
+			b.DepartureTZ = lodgingTZ
+		}
+		if b.ArrivalTZ == "" {
+			b.ArrivalTZ = lodgingTZ
+		}
+	} else {
+		b.DepartureTZ = resolveTZ(b.DepartureTZ, b.Origin, b.OriginName)
+		b.ArrivalTZ = resolveTZ(b.ArrivalTZ, b.Destination, b.DestinationName)
+	}
+
+	if b.DepartureTime != "" && b.DepartureTZ != "" {
+		if utc, wall, tz, err := traveldata.NormalizeLocalTimestamp(b.DepartureTime, b.DepartureTZ); err == nil {
+			b.DepartureUTC = utc
+			b.DepartureTime = wall
+			b.DepartureTZ = tz
+		}
+	}
+	if b.ArrivalTime != "" && b.ArrivalTZ != "" {
+		if utc, wall, tz, err := traveldata.NormalizeLocalTimestamp(b.ArrivalTime, b.ArrivalTZ); err == nil {
+			b.ArrivalUTC = utc
+			b.ArrivalTime = wall
+			b.ArrivalTZ = tz
+		}
+	}
+
+	for i := range b.Segments {
+		seg := &b.Segments[i]
+		seg.DepartureTZ = resolveTZ(seg.DepartureTZ, seg.Origin, seg.OriginName)
+		seg.ArrivalTZ = resolveTZ(seg.ArrivalTZ, seg.Destination, seg.DestinationName)
+		if seg.DepartureTime != "" && seg.DepartureTZ != "" {
+			if utc, wall, tz, err := traveldata.NormalizeLocalTimestamp(seg.DepartureTime, seg.DepartureTZ); err == nil {
+				seg.DepartureUTC = utc
+				seg.DepartureTime = wall
+				seg.DepartureTZ = tz
+			}
+		}
+		if seg.ArrivalTime != "" && seg.ArrivalTZ != "" {
+			if utc, wall, tz, err := traveldata.NormalizeLocalTimestamp(seg.ArrivalTime, seg.ArrivalTZ); err == nil {
+				seg.ArrivalUTC = utc
+				seg.ArrivalTime = wall
+				seg.ArrivalTZ = tz
+			}
+		}
+	}
+
+	if len(b.Segments) > 0 {
+		first := b.Segments[0]
+		last := b.Segments[len(b.Segments)-1]
+		if first.DepartureUTC != "" {
+			b.DepartureUTC = first.DepartureUTC
+			b.DepartureTZ = first.DepartureTZ
+		}
+		if last.ArrivalUTC != "" {
+			b.ArrivalUTC = last.ArrivalUTC
+			b.ArrivalTZ = last.ArrivalTZ
+		}
+	}
+}
+
 func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.LoyaltyStatus, cachedCards []db.PaymentCard) BookingWithBenefits {
+	// Ensure legacy/un-backfilled bookings still surface normalized UTC/TZ metadata on read.
+	if b.DepartureUTC == "" || b.ArrivalUTC == "" || b.DepartureTZ == "" || b.ArrivalTZ == "" {
+		normalizeBookingTimestamps(&b)
+	}
 	out := BookingWithBenefits{Booking: b}
 	meta := traveldata.ResolveCarrierMeta(string(b.Type), b.Carrier, b.VehicleNumber, b.AircraftType)
 	if meta.LogoURL != "" || meta.ManageBookingURL != "" || meta.AeroLOPAURL != "" {
 		out.CarrierMeta = &meta
 	}
+	out.OriginTimezone = tzLabelFor(b.DepartureTZ, b.DepartureUTC, b.Origin, b.OriginName)
+	out.DestinationTimezone = tzLabelFor(b.ArrivalTZ, b.ArrivalUTC, b.Destination, b.DestinationName)
 	cards := cachedCards
 	if cards == nil {
 		cards, _ = a.DB.ListPaymentCards(userID)
@@ -48,8 +151,6 @@ func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.Loy
 		out.Rewards = traveldata.ResolveBookingRewards(string(b.Type), b.Origin, b.Destination, b.CabinClass, b.BookingClass, b.Price, b.PaymentCard, cards, nil)
 		return out
 	}
-	out.OriginTimezone = traveldata.AirportTimezoneLabel("", b.Origin)
-	out.DestinationTimezone = traveldata.AirportTimezoneLabel("", b.Destination)
 	out.SeatMap = traveldata.ResolveSeatMap(b.Carrier, b.VehicleNumber, b.AircraftType, b.AircraftName)
 	statuses := cachedStatuses
 	if statuses == nil {
@@ -76,8 +177,8 @@ func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.Loy
 			}
 			segBenefits = append(segBenefits, traveldata.ResolveFlightBenefits(carrier, seg.VehicleNumber, cabin, bc, b.LoyaltyOverride, statuses))
 			segTimezones = append(segTimezones, SegmentTimezone{
-				OriginTimezone:      traveldata.AirportTimezoneLabel("", seg.Origin),
-				DestinationTimezone: traveldata.AirportTimezoneLabel("", seg.Destination),
+				OriginTimezone:      tzLabelFor(seg.DepartureTZ, seg.DepartureUTC, seg.Origin, seg.OriginName),
+				DestinationTimezone: tzLabelFor(seg.ArrivalTZ, seg.ArrivalUTC, seg.Destination, seg.DestinationName),
 			})
 		}
 		out.SegmentBenefits = segBenefits
@@ -223,6 +324,7 @@ func (a *API) CreateBooking(c *gin.Context) {
 		return
 	}
 
+	normalizeBookingTimestamps(&newBooking)
 	created, err := a.DB.CreateBooking(user.ID, newBooking)
 	if err != nil {
 		_ = c.Error(err)
@@ -255,6 +357,7 @@ func (a *API) UpdateBooking(c *gin.Context) {
 		return
 	}
 
+	normalizeBookingTimestamps(&updateData)
 	updated, err := a.DB.UpdateBooking(user.ID, id, updateData)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
