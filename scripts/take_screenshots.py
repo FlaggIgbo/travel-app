@@ -1,4 +1,4 @@
-"""Capture Selenium screenshots of Travel App pages and components in light and dark mode."""
+"""Capture Selenium screenshots of Travel App pages and components in desktop/mobile and light/dark mode."""
 
 import os
 import time
@@ -22,41 +22,67 @@ def set_color_scheme(driver: webdriver.Chrome, scheme: str) -> None:
     )
 
 
-def capture_suite(driver: webdriver.Chrome, wait: WebDriverWait, suffix: str = "") -> None:
-    """Capture all pages and key components with an optional filename suffix."""
+def set_viewport(driver: webdriver.Chrome, width: int, height: int, mobile: bool) -> None:
+    """Resize browser window and set exact device viewport metrics via CDP."""
+    driver.set_window_size(width, height)
+    driver.execute_cdp_cmd(
+        "Emulation.setDeviceMetricsOverride",
+        {
+            "width": width,
+            "height": height,
+            "deviceScaleFactor": 2 if mobile else 1,
+            "mobile": mobile,
+        },
+    )
+
+
+def capture_suite(
+    driver: webdriver.Chrome,
+    wait: WebDriverWait,
+    pages_dir: Path,
+    components_dir: Path | None = None,
+) -> None:
+    """Capture all pages (and optional components) into target directories."""
+    pages_dir.mkdir(parents=True, exist_ok=True)
+    if components_dir is not None:
+        components_dir.mkdir(parents=True, exist_ok=True)
+
     # 1. Home / Flights page + Navbar & Footer components
     driver.get(f"{BASE_URL}/")
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "header.top-nav")))
     time.sleep(0.5)
-    driver.save_screenshot(str(OUT_DIR / f"01-home-flights{suffix}.png"))
-    driver.find_element(By.CSS_SELECTOR, "header.top-nav").screenshot(
-        str(OUT_DIR / f"component-navbar{suffix}.png")
-    )
-    driver.find_element(By.CSS_SELECTOR, "footer.app-footer").screenshot(
-        str(OUT_DIR / f"component-footer{suffix}.png")
-    )
+    driver.save_screenshot(str(pages_dir / "01-home-flights.png"))
+    if components_dir is not None:
+        driver.find_element(By.CSS_SELECTOR, "header.top-nav").screenshot(
+            str(components_dir / "component-navbar.png")
+        )
+        driver.find_element(By.CSS_SELECTOR, "footer.app-footer").screenshot(
+            str(components_dir / "component-footer.png")
+        )
 
     # 2. Manage Bookings page (unauthenticated auth gate)
     driver.get(f"{BASE_URL}/bookings")
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".auth-gate-card")))
     time.sleep(0.5)
-    driver.save_screenshot(str(OUT_DIR / f"02-bookings{suffix}.png"))
+    driver.save_screenshot(str(pages_dir / "02-bookings.png"))
 
     # 2b. Sign In modal opened from navbar (requires ENABLE_DEMO_LOGIN=true for 2c)
     driver.find_element(By.CSS_SELECTOR, "header.top-nav .signin-btn").click()
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".auth-modal")))
     time.sleep(0.3)
-    driver.save_screenshot(str(OUT_DIR / f"02b-bookings-auth-modal{suffix}.png"))
+    driver.save_screenshot(str(pages_dir / "02b-bookings-auth-modal.png"))
 
     # 2c. Sign in with dev-only demo bypass (ENABLE_DEMO_LOGIN=true) and capture dashboard
     driver.find_element(By.CSS_SELECTOR, ".demo-login-btn").click()
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".bookings-page")))
     time.sleep(0.8)
-    driver.save_screenshot(str(OUT_DIR / f"02c-bookings-authenticated{suffix}.png"))
+    driver.save_screenshot(str(pages_dir / "02c-bookings-authenticated.png"))
 
-    # Sign out so subsequent dark/light passes start unauthenticated
+    # Sign out so subsequent passes start unauthenticated
     driver.find_element(By.CSS_SELECTOR, "header.top-nav .user-pill").click()
-    wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".account-dropdown .dropdown-item.danger")))
+    wait.until(
+        EC.presence_of_element_located((By.CSS_SELECTOR, ".account-dropdown .dropdown-item.danger"))
+    )
     driver.find_element(By.CSS_SELECTOR, ".account-dropdown .dropdown-item.danger").click()
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".auth-gate-card")))
 
@@ -64,23 +90,28 @@ def capture_suite(driver: webdriver.Chrome, wait: WebDriverWait, suffix: str = "
     driver.get(f"{BASE_URL}/route-finder")
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".chat-card")))
     time.sleep(0.4)
-    driver.save_screenshot(str(OUT_DIR / f"03-route-finder{suffix}.png"))
+    driver.save_screenshot(str(pages_dir / "03-route-finder.png"))
 
     # 4. Route Finder page (after asking AI a question)
     chat_input = driver.find_element(By.CSS_SELECTOR, ".chat-input")
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", chat_input)
     chat_input.send_keys("Best way from NYC to Boston without flying?")
-    driver.find_element(By.CSS_SELECTOR, ".send-btn").click()
+    send_btn = driver.find_element(By.CSS_SELECTOR, ".send-btn")
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", send_btn)
+    send_btn.click()
     time.sleep(0.6)
-    driver.save_screenshot(str(OUT_DIR / f"04-route-finder-chat{suffix}.png"))
-    driver.find_element(By.CSS_SELECTOR, ".chat-card").screenshot(
-        str(OUT_DIR / f"component-route-chat-card{suffix}.png")
-    )
+    driver.execute_script("window.scrollTo(0, 0);")
+    driver.save_screenshot(str(pages_dir / "04-route-finder-chat.png"))
+    if components_dir is not None:
+        driver.find_element(By.CSS_SELECTOR, ".chat-card").screenshot(
+            str(components_dir / "component-route-chat-card.png")
+        )
 
     # 5. Unknown route (catch-all)
     driver.get(f"{BASE_URL}/this-page-does-not-exist")
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "main.page-content")))
     time.sleep(0.4)
-    driver.save_screenshot(str(OUT_DIR / f"05-not-found{suffix}.png"))
+    driver.save_screenshot(str(pages_dir / "05-not-found.png"))
 
 
 def main() -> None:
@@ -95,14 +126,29 @@ def main() -> None:
     driver = webdriver.Chrome(options=options)
     wait = WebDriverWait(driver, 10)
 
+    viewports = [
+        ("desktop", 1440, 900, False, True),
+        ("mobile", 390, 844, True, False),
+    ]
+    themes = [
+        ("light-mode", "light"),
+        ("dark-mode", "dark"),
+    ]
+
     try:
-        set_color_scheme(driver, "light")
-        capture_suite(driver, wait, suffix="")
+        for viewport_name, width, height, is_mobile, capture_components in viewports:
+            set_viewport(driver, width, height, is_mobile)
+            for theme_name, scheme in themes:
+                set_color_scheme(driver, scheme)
+                pages_dir = OUT_DIR / viewport_name / theme_name / "pages"
+                components_dir = (
+                    OUT_DIR / viewport_name / theme_name / "components"
+                    if capture_components
+                    else None
+                )
+                capture_suite(driver, wait, pages_dir, components_dir)
 
-        set_color_scheme(driver, "dark")
-        capture_suite(driver, wait, suffix="-dark")
-
-        print(f"Saved light and dark screenshots to {OUT_DIR}")
+        print(f"Saved desktop and mobile light/dark screenshots to {OUT_DIR}")
     finally:
         driver.quit()
 
