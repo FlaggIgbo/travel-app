@@ -23,8 +23,9 @@ type SeatSection struct {
 	Right    []string `json:"right"`
 }
 
-// SeatMapSpec describes an aircraft cabin layout for rendering an interactive seat map.
+// SeatMapSpec describes an aircraft, train, or bus cabin layout for rendering an interactive seat map.
 type SeatMapSpec struct {
+	Kind         string        `json:"kind,omitempty"` // "flight", "train", or "bus"
 	AircraftType string        `json:"aircraftType"`
 	AircraftName string        `json:"aircraftName"`
 	AeroLOPAURL  string        `json:"aeroLopaUrl,omitempty"`
@@ -138,6 +139,68 @@ func ResolveCarrierMeta(bookingType, carrier, vehicleNumber, aircraftType string
 	return CarrierMeta{}
 }
 
+// ResolveVehicleSeatMap returns a cabin seat-map specification for a flight, train, or bus booking (or nil if not applicable).
+func ResolveVehicleSeatMap(bookingType, carrier, vehicleNumber, aircraftType, aircraftName string) *SeatMapSpec {
+	bt := strings.ToLower(strings.TrimSpace(bookingType))
+	switch bt {
+	case "", "flight", "plane":
+		return ResolveSeatMap(carrier, vehicleNumber, aircraftType, aircraftName)
+	case "train":
+		lower := strings.ToLower(strings.TrimSpace(carrier + " " + vehicleNumber))
+		switch {
+		case strings.Contains(lower, "acela"):
+			return &SeatMapSpec{
+				Kind:         "train",
+				AircraftType: "ACELA",
+				AircraftName: firstNonEmptyTrimmed(aircraftName, carrier, "Amtrak Acela"),
+				Sections: []SeatSection{
+					{Name: "First Class", StartRow: 1, EndRow: 4, Left: []string{"A"}, Right: []string{"D", "F"}},
+					{Name: "Business Class", StartRow: 5, EndRow: 16, Left: []string{"A", "B"}, Right: []string{"C", "D"}},
+				},
+			}
+		case strings.Contains(lower, "eurostar"):
+			return &SeatMapSpec{
+				Kind:         "train",
+				AircraftType: "e320",
+				AircraftName: firstNonEmptyTrimmed(aircraftName, carrier, "Eurostar"),
+				Sections: []SeatSection{
+					{Name: "Standard Premier", StartRow: 1, EndRow: 4, Left: []string{"A"}, Right: []string{"C", "D"}},
+					{Name: "Standard", StartRow: 5, EndRow: 18, Left: []string{"A", "B"}, Right: []string{"C", "D"}},
+				},
+			}
+		default:
+			return &SeatMapSpec{
+				Kind:         "train",
+				AircraftType: firstNonEmptyTrimmed(strings.ToUpper(strings.TrimSpace(aircraftType)), "TRAIN"),
+				AircraftName: firstNonEmptyTrimmed(aircraftName, carrier, "Rail Coach"),
+				Sections: []SeatSection{
+					{Name: "Coach", StartRow: 1, EndRow: 16, Left: []string{"A", "B"}, Right: []string{"C", "D"}},
+				},
+			}
+		}
+	case "bus":
+		return &SeatMapSpec{
+			Kind:         "bus",
+			AircraftType: firstNonEmptyTrimmed(strings.ToUpper(strings.TrimSpace(aircraftType)), "COACH"),
+			AircraftName: firstNonEmptyTrimmed(aircraftName, carrier, "Coach Bus"),
+			Sections: []SeatSection{
+				{Name: "Standard Coach", StartRow: 1, EndRow: 14, Left: []string{"A", "B"}, Right: []string{"C", "D"}},
+			},
+		}
+	default:
+		return nil
+	}
+}
+
+func firstNonEmptyTrimmed(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
 // ResolveSeatMap returns a cabin seat-map specification for an aircraft type (or nil if not applicable).
 func ResolveSeatMap(carrier, vehicleNumber, aircraftType, aircraftName string) *SeatMapSpec {
 	ac := strings.ToUpper(strings.TrimSpace(aircraftType))
@@ -153,6 +216,7 @@ func ResolveSeatMap(carrier, vehicleNumber, aircraftType, aircraftName string) *
 	switch ac {
 	case "B738", "B38M", "B739", "B737":
 		return &SeatMapSpec{
+			Kind:         "flight",
 			AircraftType: ac,
 			AircraftName: name,
 			AeroLOPAURL:  meta.AeroLOPAURL,
@@ -165,6 +229,7 @@ func ResolveSeatMap(carrier, vehicleNumber, aircraftType, aircraftName string) *
 		}
 	case "A319", "A320", "A321", "A21N", "A20N":
 		return &SeatMapSpec{
+			Kind:         "flight",
 			AircraftType: ac,
 			AircraftName: name,
 			AeroLOPAURL:  meta.AeroLOPAURL,
@@ -177,6 +242,7 @@ func ResolveSeatMap(carrier, vehicleNumber, aircraftType, aircraftName string) *
 		}
 	case "B772", "B77W", "B788", "B789", "A359", "A35K":
 		return &SeatMapSpec{
+			Kind:         "flight",
 			AircraftType: ac,
 			AircraftName: name,
 			AeroLOPAURL:  meta.AeroLOPAURL,
@@ -189,6 +255,7 @@ func ResolveSeatMap(carrier, vehicleNumber, aircraftType, aircraftName string) *
 		}
 	default:
 		return &SeatMapSpec{
+			Kind:         "flight",
 			AircraftType: ac,
 			AircraftName: name,
 			AeroLOPAURL:  meta.AeroLOPAURL,

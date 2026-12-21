@@ -30,6 +30,7 @@ type BookingWithBenefits struct {
 	DestinationTimezone string                      `json:"destinationTimezone,omitempty"`
 	CarrierMeta         *traveldata.CarrierMeta     `json:"carrierMeta,omitempty"`
 	SeatMap             *traveldata.SeatMapSpec     `json:"seatMap,omitempty"`
+	SegmentSeatMaps     []*traveldata.SeatMapSpec   `json:"segmentSeatMaps,omitempty"`
 	Benefits            *traveldata.FlightBenefits  `json:"benefits,omitempty"`
 	Rewards             *traveldata.BookingRewards  `json:"rewards,omitempty"`
 	SegmentBenefits     []traveldata.FlightBenefits `json:"segmentBenefits,omitempty"`
@@ -147,11 +148,41 @@ func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.Loy
 	if cards == nil {
 		cards, _ = a.DB.ListPaymentCards(userID)
 	}
+	out.SeatMap = traveldata.ResolveVehicleSeatMap(string(b.Type), b.Carrier, b.VehicleNumber, b.AircraftType, b.AircraftName)
+	if len(b.Segments) > 0 {
+		segSeatMaps := make([]*traveldata.SeatMapSpec, 0, len(b.Segments))
+		hasAnySeatMap := false
+		for i, seg := range b.Segments {
+			carrier := seg.Carrier
+			if carrier == "" {
+				carrier = b.Carrier
+			}
+			vehicle := seg.VehicleNumber
+			if vehicle == "" {
+				vehicle = b.VehicleNumber
+			}
+			acType := seg.AircraftType
+			acName := seg.AircraftName
+			if i == 0 && acType == "" {
+				acType = b.AircraftType
+				if acName == "" {
+					acName = b.AircraftName
+				}
+			}
+			sm := traveldata.ResolveVehicleSeatMap(string(b.Type), carrier, vehicle, acType, acName)
+			if sm != nil {
+				hasAnySeatMap = true
+			}
+			segSeatMaps = append(segSeatMaps, sm)
+		}
+		if hasAnySeatMap {
+			out.SegmentSeatMaps = segSeatMaps
+		}
+	}
 	if b.Type != db.BookingTypeFlight && b.Type != db.BookingTypePlane {
 		out.Rewards = traveldata.ResolveBookingRewards(string(b.Type), b.Origin, b.Destination, b.CabinClass, b.BookingClass, b.Price, b.PaymentCard, cards, nil)
 		return out
 	}
-	out.SeatMap = traveldata.ResolveSeatMap(b.Carrier, b.VehicleNumber, b.AircraftType, b.AircraftName)
 	statuses := cachedStatuses
 	if statuses == nil {
 		statuses, _ = a.DB.ListLoyaltyStatuses(userID)

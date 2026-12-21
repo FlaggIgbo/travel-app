@@ -78,6 +78,23 @@ def capture_suite(
     time.sleep(0.8)
     driver.save_screenshot(str(pages_dir / "02c-bookings-authenticated.png"))
 
+    # 2d. Expand a booking with a seat map (Amtrak Acela) and capture seatmap panel
+    acela_cards = driver.find_elements(
+        By.XPATH, "//div[contains(@class, 'booking-card')][contains(., 'AC-78921')]"
+    )
+    if acela_cards:
+        acela_summary = acela_cards[0].find_element(By.CSS_SELECTOR, ".card-summary")
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", acela_summary)
+        acela_summary.click()
+        seatmap = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".seatmap-panel")))
+        time.sleep(0.3)
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", seatmap)
+        time.sleep(0.2)
+        driver.save_screenshot(str(pages_dir / "02d-bookings-seatmap.png"))
+        if components_dir is not None:
+            seatmap.screenshot(str(components_dir / "component-seatmap-panel.png"))
+        driver.execute_script("window.scrollTo(0, 0);")
+
     # Sign out so subsequent passes start unauthenticated
     driver.find_element(By.CSS_SELECTOR, "header.top-nav .user-pill").click()
     wait.until(

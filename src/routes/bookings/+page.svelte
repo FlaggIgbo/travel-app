@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import SeatMap from '$lib/SeatMap.svelte';
-  import type { Booking, BookingSegment, BookingType, CreditCardSpec, FlightBenefits, LoyaltyProgram, LoyaltyStatus, PaymentCard, TripType } from '$lib/types';
+  import type { Booking, BookingSegment, BookingType, CreditCardSpec, FlightBenefits, LoyaltyProgram, LoyaltyStatus, PaymentCard, SeatMapItem, TripType } from '$lib/types';
   import {
     authState,
     initAuth,
@@ -30,6 +30,42 @@
       ...expandedBookingIds,
       [id]: !expandedBookingIds[id],
     };
+  }
+
+  function seatMapItemsFor(b: Booking): SeatMapItem[] {
+    if (b.segments && b.segments.length > 0) {
+      const items: SeatMapItem[] = b.segments.map((seg, idx) => {
+        const segMap = b.segmentSeatMaps?.[idx] ?? (idx === 0 ? b.seatMap : null);
+        return {
+          id: seg.id || `${b.id}-seg-${idx}`,
+          label: `Leg ${idx + 1}`,
+          route: `${seg.origin} → ${seg.destination}`,
+          vehicle: seg.vehicleNumber || seg.carrier || b.vehicleNumber || b.carrier,
+          seatMap: segMap,
+          seat: seg.seat || (idx === 0 ? b.seat : ''),
+          aeroLopaUrl: segMap?.aeroLopaUrl || b.carrierMeta?.aeroLopaUrl,
+          carrier: seg.carrier || b.carrier,
+        };
+      });
+      if (items.some((item) => Boolean(item.seatMap))) {
+        return items;
+      }
+    }
+    if (b.seatMap) {
+      return [
+        {
+          id: `${b.id}-main`,
+          label: 'Leg 1',
+          route: `${b.origin} → ${b.destination}`,
+          vehicle: b.vehicleNumber || b.carrier,
+          seatMap: b.seatMap,
+          seat: b.seat,
+          aeroLopaUrl: b.carrierMeta?.aeroLopaUrl || b.seatMap.aeroLopaUrl,
+          carrier: b.carrier,
+        },
+      ];
+    }
+    return [];
   }
 
   // Modal State for New / Edit Reservation
@@ -1115,6 +1151,7 @@
               </div>
 
               {#if isExpanded}
+                {@const seatMapItems = seatMapItemsFor(b)}
                 <div class="card-details">
                   <!-- Passenger & Meta Info -->
                   <div class="meta-row">
@@ -1210,8 +1247,8 @@
                     </div>
                   {/if}
 
-                  {#if b.seatMap}
-                    <SeatMap seatMap={b.seatMap} seat={b.seat} aeroLopaUrl={b.carrierMeta?.aeroLopaUrl} />
+                  {#if seatMapItems.length > 0}
+                    <SeatMap items={seatMapItems} />
                   {:else if b.carrierMeta?.aeroLopaUrl}
                     <div class="aerolopa-fallback-row">
                       <a href={b.carrierMeta.aeroLopaUrl} target="_blank" rel="noopener noreferrer" class="aerolopa-fallback-link">

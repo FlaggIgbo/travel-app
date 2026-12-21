@@ -130,11 +130,23 @@ export interface SeatSection {
 }
 
 export interface SeatMapSpec {
+  kind?: 'flight' | 'train' | 'bus';
   aircraftType: string;
   aircraftName: string;
   aeroLopaUrl?: string;
   exitRows?: number[];
   sections: SeatSection[];
+}
+
+export interface SeatMapItem {
+  id?: string;
+  label?: string;
+  route?: string;
+  vehicle?: string;
+  seatMap?: SeatMapSpec | null;
+  seat?: string;
+  aeroLopaUrl?: string;
+  carrier?: string;
 }
 
 export interface BookingSegment {
@@ -190,6 +202,7 @@ export interface Booking {
   destinationTimezone?: string;
   carrierMeta?: CarrierMeta;
   seatMap?: SeatMapSpec;
+  segmentSeatMaps?: (SeatMapSpec | null)[];
   benefits?: FlightBenefits;
   rewards?: BookingRewards;
   segmentBenefits?: FlightBenefits[];

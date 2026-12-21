@@ -58,10 +58,16 @@ func ConfigFromEnv(dataDir string) Config {
 		bucket = DefaultBucket
 	}
 
+	localFallback := filepath.Join(dataDir, "db", "uploads")
+	if isProd {
+		// Never silently fall back to ephemeral container disk in production.
+		localFallback = ""
+	}
+
 	cfg := Config{
 		Provider:      provider,
 		Bucket:        bucket,
-		LocalFallback: filepath.Join(dataDir, "db", "uploads"),
+		LocalFallback: localFallback,
 		HTTPClient:    &http.Client{Timeout: 20 * time.Second},
 	}
 
@@ -153,6 +159,8 @@ func (c *Client) PutObject(ctx context.Context, key, contentType string, data []
 			return err
 		}
 		// In local dev when MinIO isn't running, fall back gracefully to local disk.
+	} else if c.cfg.LocalFallback == "" {
+		return errors.New("object storage is not configured (set CLOUDFLARE_ACCOUNT_ID or R2_ENDPOINT, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY)")
 	}
 
 	return c.writeLocal(key, data)
@@ -173,6 +181,8 @@ func (c *Client) GetObject(ctx context.Context, key string) ([]byte, string, err
 		if c.cfg.LocalFallback == "" {
 			return nil, "", err
 		}
+	} else if c.cfg.LocalFallback == "" {
+		return nil, "", errors.New("object storage is not configured (set CLOUDFLARE_ACCOUNT_ID or R2_ENDPOINT, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY)")
 	}
 
 	data, err := c.readLocal(key)
