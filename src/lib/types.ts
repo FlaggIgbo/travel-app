@@ -149,6 +149,10 @@ export interface BookingSegment {
   destinationName: string;
   departureTime: string;
   arrivalTime: string;
+  departureUtc?: string;
+  arrivalUtc?: string;
+  departureTz?: string;
+  arrivalTz?: string;
   seat: string;
   cabinClass: string;
   bookingClass: string;
@@ -170,6 +174,10 @@ export interface Booking {
   destinationName: string;
   departureTime: string;
   arrivalTime: string;
+  departureUtc?: string;
+  arrivalUtc?: string;
+  departureTz?: string;
+  arrivalTz?: string;
   seat: string;
   cabinClass: string;
   bookingClass?: string;

@@ -149,6 +149,7 @@ func (a *API) ParseConfirmationPDF(c *gin.Context) {
 			ConfirmationPDFKey:  objectKey,
 			ConfirmationPDFName: originalName,
 		}
+		normalizeBookingTimestamps(&newBooking)
 		created, err := a.DB.CreateBooking(user.ID, newBooking)
 		if err != nil {
 			_ = c.Error(err)

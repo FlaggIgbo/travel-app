@@ -83,6 +83,9 @@ func Run() {
 		FlightClaw: fcClient,
 		Storage:    objectStore,
 	}
+	if err := apiHandler.BackfillBookingTimestamps(); err != nil {
+		telemetry.Log("warn", "api.backfill_timestamps", map[string]any{"error": err.Error()})
+	}
 
 	// Public endpoints (Flight Search, Travel Data Lookup & OAuth Auth)
 	router.POST("/api/telemetry", apiHandler.ClientTelemetry)

@@ -1,0 +1,94 @@
+package api
+
+import (
+	"testing"
+	"time"
+
+	"travel-app/internal/db"
+)
+
+func TestNormalizeBookingTimestampsSeedDataAndDST(t *testing.T) {
+	// bk-101: JFK -> LHR (cross-TZ, EST vs GMT = 6h45m)
+	bk101 := db.Booking{
+		ID:            "bk-101",
+		Type:          db.BookingTypeFlight,
+		Origin:        "JFK",
+		Destination:   "LHR",
+		DepartureTime: "2026-12-18 19:30",
+		ArrivalTime:   "2026-12-19 07:15",
+	}
+	normalizeBookingTimestamps(&bk101)
+	if bk101.DepartureTZ != "America/New_York" || bk101.ArrivalTZ != "Europe/London" {
+		t.Fatalf("unexpected bk-101 TZ: %s -> %s", bk101.DepartureTZ, bk101.ArrivalTZ)
+	}
+	if bk101.DepartureUTC != "2026-12-19T00:30:00Z" || bk101.ArrivalUTC != "2026-12-19T07:15:00Z" {
+		t.Fatalf("unexpected bk-101 UTC: %s -> %s", bk101.DepartureUTC, bk101.ArrivalUTC)
+	}
+
+	// bk-102: SFO -> HND (Date Line crossing)
+	bk102 := db.Booking{
+		ID:            "bk-102",
+		Type:          db.BookingTypeFlight,
+		Origin:        "SFO",
+		Destination:   "HND",
+		DepartureTime: "2027-01-14 11:20",
+		ArrivalTime:   "2027-01-15 15:35",
+	}
+	normalizeBookingTimestamps(&bk102)
+	depT, _ := time.Parse(time.RFC3339, bk102.DepartureUTC)
+	arrT, _ := time.Parse(time.RFC3339, bk102.ArrivalUTC)
+	if arrT.Sub(depT) != 11*time.Hour+15*time.Minute {
+		t.Fatalf("expected SFO->HND duration 11h15m, got %v", arrT.Sub(depT))
+	}
+
+	// bk-104: Eurostar XPG -> STP (non-airport rail stations)
+	bk104 := db.Booking{
+		ID:              "bk-104",
+		Type:            db.BookingTypeTrain,
+		Origin:          "XPG",
+		OriginName:      "Paris Gare du Nord",
+		Destination:     "STP",
+		DestinationName: "London St Pancras Intl",
+		DepartureTime:   "2026-12-23 13:12",
+		ArrivalTime:     "2026-12-23 14:30",
+	}
+	normalizeBookingTimestamps(&bk104)
+	if bk104.DepartureTZ != "Europe/Paris" || bk104.ArrivalTZ != "Europe/London" {
+		t.Fatalf("unexpected bk-104 TZ: %s -> %s", bk104.DepartureTZ, bk104.ArrivalTZ)
+	}
+	if bk104.DepartureUTC != "2026-12-23T12:12:00Z" || bk104.ArrivalUTC != "2026-12-23T14:30:00Z" {
+		t.Fatalf("unexpected bk-104 UTC: %s -> %s", bk104.DepartureUTC, bk104.ArrivalUTC)
+	}
+
+	// bk-107: Park Hyatt Tokyo lodging (both check-in and check-out share property TZ)
+	bk107 := db.Booking{
+		ID:              "bk-107",
+		Type:            db.BookingTypeHotel,
+		Origin:          "TYO",
+		OriginName:      "Tokyo City Center",
+		Destination:     "TYO",
+		DestinationName: "Park Hyatt Tokyo, Shinjuku",
+		DepartureTime:   "2027-01-15 15:00",
+		ArrivalTime:     "2027-01-18 11:00",
+	}
+	normalizeBookingTimestamps(&bk107)
+	if bk107.DepartureTZ != "Asia/Tokyo" || bk107.ArrivalTZ != "Asia/Tokyo" {
+		t.Fatalf("unexpected bk-107 TZ: %s / %s", bk107.DepartureTZ, bk107.ArrivalTZ)
+	}
+
+	// User explicit timezone fallback override for unmapped stop
+	custom := db.Booking{
+		ID:            "bk-custom",
+		Type:          db.BookingTypeBus,
+		Origin:        "UNMAPPED1",
+		Destination:   "UNMAPPED2",
+		DepartureTZ:   "America/Chicago",
+		ArrivalTZ:     "America/New_York",
+		DepartureTime: "2026-07-10 09:00",
+		ArrivalTime:   "2026-07-10 14:00",
+	}
+	normalizeBookingTimestamps(&custom)
+	if custom.DepartureUTC != "2026-07-10T14:00:00Z" || custom.ArrivalUTC != "2026-07-10T18:00:00Z" {
+		t.Fatalf("expected explicit TZ override UTCs, got %s -> %s", custom.DepartureUTC, custom.ArrivalUTC)
+	}
+}
