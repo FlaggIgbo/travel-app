@@ -130,6 +130,15 @@ func Run() {
 	bookingsGroup.PUT("/:id", apiHandler.UpdateBooking)
 	bookingsGroup.DELETE("/:id", apiHandler.DeleteBooking)
 
+	// Protected Trips API (scoped to the authenticated user)
+	tripsGroup := router.Group("/api/trips", apiHandler.RequireAuth())
+	tripsGroup.GET("", apiHandler.ListTrips)
+	tripsGroup.POST("/regroup", apiHandler.RegroupTrips)
+	tripsGroup.PATCH("/:id", apiHandler.UpdateTrip)
+	tripsGroup.POST("/:id/merge", apiHandler.MergeTrips)
+	tripsGroup.POST("/:id/split", apiHandler.SplitTrip)
+	tripsGroup.POST("/:id/assign", apiHandler.AssignBookingToTrip)
+
 	// Serve static frontend files if built
 	buildFolder := filepath.Join(".", "build")
 	if _, err := os.Stat(buildFolder); err == nil {

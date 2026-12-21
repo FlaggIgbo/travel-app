@@ -18,9 +18,24 @@ CREATE TABLE IF NOT EXISTS oauth_accounts (
     PRIMARY KEY (provider, provider_user_id)
 );
 
+CREATE TABLE IF NOT EXISTS trips (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    start_utc TEXT DEFAULT '',
+    end_utc TEXT DEFAULT '',
+    is_locked INTEGER NOT NULL DEFAULT 0,
+    covered_nights TEXT DEFAULT '[]',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_trips_user_id ON trips(user_id);
+
 CREATE TABLE IF NOT EXISTS bookings (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL DEFAULT '' REFERENCES users(id) ON DELETE CASCADE,
+    trip_id TEXT DEFAULT '' REFERENCES trips(id) ON DELETE SET NULL,
     type TEXT NOT NULL, -- 'flight', 'plane', 'train', 'bus', 'hotel', 'airbnb', 'homestay'
     trip_type TEXT DEFAULT 'oneway', -- 'oneway', 'roundtrip', 'multicity'
     confirmation_code TEXT NOT NULL,
@@ -56,6 +71,7 @@ CREATE TABLE IF NOT EXISTS bookings (
 
 CREATE INDEX IF NOT EXISTS idx_bookings_user_id ON bookings(user_id);
 CREATE INDEX IF NOT EXISTS idx_bookings_user_dep_utc ON bookings(user_id, departure_utc);
+CREATE INDEX IF NOT EXISTS idx_bookings_trip_id ON bookings(trip_id);
 
 CREATE TABLE IF NOT EXISTS booking_segments (
     id TEXT PRIMARY KEY,
