@@ -522,4 +522,67 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     const body = await downloadRes.body();
     expect(body.subarray(0, 5).toString('utf8')).toBe('%PDF-');
   });
+
+  test('Trips & Timeline view groups multi-leg bookings, flags uncovered nights, and persists covered-night dismissal', async ({
+    page,
+  }) => {
+    // Sign in as an isolated user via Mock Google OAuth
+    await page.goto('/bookings');
+    await page.locator('.auth-gate-actions button', { hasText: 'Continue with Google' }).click();
+    await page.waitForURL('**/api/auth/mock/google/authorize**');
+    const email = `timeline.${Date.now()}@example.com`;
+    await page.fill('#f-name', 'Alex Timeline');
+    await page.fill('#f-email', email);
+    await page.fill('#f-id', `google-tl-${Date.now()}`);
+    await page.check('#f-verified');
+    await page.locator('button.btn-approve').click();
+    await page.waitForURL('**/bookings');
+
+    // Create outbound flight SFO -> HND and return flight NRT -> SFO 2 days later (uncovered night + metro transfer)
+    const f1 = await page.request.post('/api/bookings', {
+      data: {
+        type: 'flight',
+        confirmationCode: 'NH-107',
+        carrier: 'ANA',
+        vehicleNumber: 'NH 107',
+        origin: 'SFO',
+        destination: 'HND',
+        departureTime: '2027-01-14 11:20',
+        arrivalTime: '2027-01-15 15:35',
+        passengerName: 'Alex Timeline',
+        price: 1400,
+        status: 'confirmed',
+      },
+    });
+    expect(f1.status()).toBe(201);
+
+    const f2 = await page.request.post('/api/bookings', {
+      data: {
+        type: 'flight',
+        confirmationCode: 'JL-002',
+        carrier: 'Japan Airlines',
+        vehicleNumber: 'JL 2',
+        origin: 'NRT',
+        destination: 'SFO',
+        departureTime: '2027-01-16 17:00',
+        arrivalTime: '2027-01-16 10:15',
+        passengerName: 'Alex Timeline',
+        price: 1200,
+        status: 'confirmed',
+      },
+    });
+    expect(f2.status()).toBe(201);
+
+    await page.reload();
+    await page.getByRole('tab', { name: /Trips & Timeline/ }).click();
+
+    const tripCard = page.locator('[data-testid="trip-card"]').first();
+    await expect(tripCard).toBeVisible();
+    await expect(tripCard.locator('.metro-transfer-badge')).toContainText('HND → NRT');
+
+    const dismissBtn = tripCard.locator('.btn-dismiss-night').first();
+    await expect(dismissBtn).toBeVisible();
+    await dismissBtn.click();
+    await expect(tripCard.locator('.covered-nights-row')).toBeVisible();
+  });
 });

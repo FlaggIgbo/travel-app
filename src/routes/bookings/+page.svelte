@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import SeatMap from '$lib/SeatMap.svelte';
-  import type { Booking, BookingSegment, BookingType, CreditCardSpec, FlightBenefits, LoyaltyProgram, LoyaltyStatus, PaymentCard, SeatMapItem, TripType } from '$lib/types';
+  import type { Booking, BookingSegment, BookingType, CreditCardSpec, FlightBenefits, LoyaltyProgram, LoyaltyStatus, PaymentCard, SeatMapItem, Trip, TripType } from '$lib/types';
   import {
     authState,
     initAuth,
@@ -13,6 +13,12 @@
 
   // State
   let bookings = $state<Booking[]>([]);
+  let tripsList = $state<Trip[]>([]);
+  let unassignedBookings = $state<Booking[]>([]);
+  let activeView = $state<'bookings' | 'trips'>('bookings');
+  let tripsLoading = $state(false);
+  let editingTripId = $state<string | null>(null);
+  let editingTripName = $state('');
   let loading = $state(true);
   let error = $state<string | null>(null);
   let toastMessage = $state<string | null>(null);
@@ -396,12 +402,153 @@
       }
       const data = await res.json();
       bookings = data.bookings || [];
+      void loadTrips();
     } catch (err) {
       console.error('[STUB] loadBookings failed:', err);
       reportClientError('client.load_bookings_failed', err);
       error = err instanceof Error ? err.message : 'Failed to fetch bookings';
     } finally {
       loading = false;
+    }
+  }
+
+  async function loadTrips() {
+    if (!authState.user) {
+      tripsList = [];
+      unassignedBookings = [];
+      return;
+    }
+    tripsLoading = true;
+    try {
+      const res = await fetch('/api/trips', { credentials: 'same-origin' });
+      if (res.status === 401) {
+        clearSessionUser();
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      tripsList = data.trips || [];
+      unassignedBookings = data.unassigned || [];
+    } catch (err) {
+      reportClientError('client.load_trips_failed', err);
+    } finally {
+      tripsLoading = false;
+    }
+  }
+
+  async function handleRegroupTrips() {
+    try {
+      const res = await fetch('/api/trips/regroup', { method: 'POST', credentials: 'same-origin' });
+      if (!res.ok) throw new Error('Regroup failed');
+      const data = await res.json();
+      tripsList = data.trips || [];
+      unassignedBookings = data.unassigned || [];
+      showToast('Unlocked trips regrouped.');
+    } catch (err) {
+      reportClientError('client.regroup_trips_failed', err);
+    }
+  }
+
+  async function handleToggleTripLock(trip: Trip) {
+    try {
+      const res = await fetch(`/api/trips/${trip.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ isLocked: !trip.isLocked }),
+      });
+      if (!res.ok) throw new Error('Failed to update lock');
+      await loadTrips();
+    } catch (err) {
+      reportClientError('client.toggle_trip_lock_failed', err);
+    }
+  }
+
+  async function handleSaveTripName(trip: Trip) {
+    const trimmed = editingTripName.trim();
+    if (!trimmed) {
+      editingTripId = null;
+      return;
+    }
+    try {
+      const res = await fetch(`/api/trips/${trip.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ name: trimmed, isLocked: true }),
+      });
+      if (!res.ok) throw new Error('Failed to rename trip');
+      editingTripId = null;
+      await loadTrips();
+      showToast('Trip renamed and locked.');
+    } catch (err) {
+      reportClientError('client.rename_trip_failed', err);
+    }
+  }
+
+  async function handleSplitBooking(tripId: string, bookingId: string) {
+    try {
+      const res = await fetch(`/api/trips/${tripId}/split`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ bookingIds: [bookingId] }),
+      });
+      if (!res.ok) throw new Error('Failed to split trip');
+      const data = await res.json();
+      tripsList = data.trips || [];
+      unassignedBookings = data.unassigned || [];
+      showToast('Booking split into a new locked trip.');
+    } catch (err) {
+      reportClientError('client.split_trip_failed', err);
+    }
+  }
+
+  async function handleMergeTrip(targetId: string, sourceTripId: string) {
+    if (!sourceTripId) return;
+    try {
+      const res = await fetch(`/api/trips/${targetId}/merge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ sourceTripId }),
+      });
+      if (!res.ok) throw new Error('Failed to merge trips');
+      const data = await res.json();
+      tripsList = data.trips || [];
+      unassignedBookings = data.unassigned || [];
+      showToast('Trips merged and locked.');
+    } catch (err) {
+      reportClientError('client.merge_trips_failed', err);
+    }
+  }
+
+  async function handleMarkNightCovered(tripId: string, date: string) {
+    try {
+      const res = await fetch(`/api/trips/${tripId}/covered-nights`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ date }),
+      });
+      if (!res.ok) throw new Error('Failed to mark night covered');
+      await loadTrips();
+      showToast(`Marked night of ${date} as covered.`);
+    } catch (err) {
+      reportClientError('client.mark_night_covered_failed', err);
+    }
+  }
+
+  async function handleUnmarkNightCovered(tripId: string, date: string) {
+    try {
+      const res = await fetch(`/api/trips/${tripId}/covered-nights/${encodeURIComponent(date)}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      if (!res.ok) throw new Error('Failed to remove covered night');
+      await loadTrips();
+    } catch (err) {
+      reportClientError('client.unmark_night_covered_failed', err);
     }
   }
 
@@ -568,6 +715,7 @@
       }
       if (!res.ok) throw new Error('Delete failed');
       bookings = bookings.filter((b) => b.id !== id);
+      void loadTrips();
       showToast(`Reservation ${confirmationCode} cancelled.`);
     } catch (err) {
       console.error('[STUB] handleDeleteBooking failed:', err);
@@ -598,6 +746,7 @@
       }
       if (!res.ok) throw new Error('Failed to update status');
       booking.status = newStatus;
+      void loadTrips();
       showToast(`Booking status changed to ${newStatus}`);
     } catch (err) {
       console.error('[STUB] status update failed:', err);
@@ -951,6 +1100,28 @@
       </div>
 
       <div class="header-actions">
+        <div class="view-switcher" role="tablist" aria-label="View mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'bookings'}
+            class="view-tab"
+            class:active={activeView === 'bookings'}
+            onclick={() => { activeView = 'bookings'; }}
+          >
+            All Bookings ({bookings.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'trips'}
+            class="view-tab"
+            class:active={activeView === 'trips'}
+            onclick={() => { activeView = 'trips'; void loadTrips(); }}
+          >
+            Trips &amp; Timeline ({tripsList.length})
+          </button>
+        </div>
         <a href="/profile" class="action-btn-secondary">
           🪪 Profile &amp; Cards{userLoyalty.length + userCards.length > 0 ? ` (${userLoyalty.length + userCards.length})` : ''}
         </a>
@@ -1060,7 +1231,195 @@
         </div>
       {/if}
 
-      {#if loading}
+      {#if activeView === 'trips'}
+        <div class="trips-toolbar">
+          <div>
+            <h2 class="trips-section-title">Grouped Trips &amp; Day-by-Day Timelines</h2>
+            <p class="trips-section-sub">Clustered by metro area and 7-day gap. Locked trips preserve manual edits.</p>
+          </div>
+          <button type="button" class="action-btn-secondary" onclick={handleRegroupTrips}>
+            ↻ Regroup Unlocked
+          </button>
+        </div>
+
+        {#if tripsLoading && tripsList.length === 0}
+          <div class="loading-state">
+            <div class="spinner"></div>
+            <p>Building trip timelines…</p>
+          </div>
+        {:else if tripsList.length === 0}
+          <div class="empty-state">
+            <span class="empty-icon">🗺️</span>
+            <h2>No active trips yet</h2>
+            <p>Add non-cancelled flights, rail, buses, or lodging to see grouped timelines.</p>
+            <button class="action-btn-primary" onclick={openCreateModal}>
+              + Add Reservation
+            </button>
+          </div>
+        {:else}
+          <div class="trips-stack">
+            {#each tripsList as trip (trip.id)}
+              <article class="trip-card" data-testid="trip-card">
+                <div class="trip-card-header">
+                  <div class="trip-title-group">
+                    {#if editingTripId === trip.id}
+                      <form
+                        class="trip-rename-form"
+                        onsubmit={(e) => { e.preventDefault(); handleSaveTripName(trip); }}
+                      >
+                        <input
+                          type="text"
+                          class="modal-input trip-rename-input"
+                          bind:value={editingTripName}
+                          aria-label="Trip name"
+                        />
+                        <button type="submit" class="btn-small-action">Save</button>
+                        <button type="button" class="btn-small-action" onclick={() => { editingTripId = null; }}>Cancel</button>
+                      </form>
+                    {:else}
+                      <h3 class="trip-name">{trip.name}</h3>
+                      <button
+                        type="button"
+                        class="btn-small-action"
+                        onclick={() => { editingTripId = trip.id; editingTripName = trip.name; }}
+                      >
+                        Rename
+                      </button>
+                    {/if}
+                    <span class="trip-lock-badge" class:locked={trip.isLocked}>
+                      {trip.isLocked ? '🔒 Locked' : 'Auto-grouped'}
+                    </span>
+                  </div>
+
+                  <div class="trip-header-actions">
+                    <button
+                      type="button"
+                      class="btn-small-action"
+                      onclick={() => handleToggleTripLock(trip)}
+                    >
+                      {trip.isLocked ? 'Unlock' : 'Lock Trip'}
+                    </button>
+                    {#if tripsList.length > 1}
+                      <select
+                        class="trip-merge-select"
+                        aria-label="Merge another trip into this trip"
+                        onchange={(e) => {
+                          const val = (e.currentTarget as HTMLSelectElement).value;
+                          if (val) {
+                            handleMergeTrip(trip.id, val);
+                            (e.currentTarget as HTMLSelectElement).value = '';
+                          }
+                        }}
+                      >
+                        <option value="">Merge trip…</option>
+                        {#each tripsList.filter((other) => other.id !== trip.id) as other}
+                          <option value={other.id}>{other.name}</option>
+                        {/each}
+                      </select>
+                    {/if}
+                  </div>
+                </div>
+
+                {#if trip.timeline?.alerts && trip.timeline.alerts.length > 0}
+                  <div class="timeline-alerts">
+                    {#each trip.timeline.alerts as alert (alert.id)}
+                      <div class="timeline-alert alert-{alert.severity}" role="status">
+                        <div class="alert-text">
+                          <strong>{alert.title}:</strong> {alert.message}
+                        </div>
+                        {#if alert.code === 'uncovered_night' && alert.date}
+                          <button
+                            type="button"
+                            class="btn-dismiss-night"
+                            onclick={() => handleMarkNightCovered(trip.id, alert.date!)}
+                          >
+                            Dismiss / mark night covered
+                          </button>
+                        {/if}
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+
+                {#if trip.coveredNights && trip.coveredNights.length > 0}
+                  <div class="covered-nights-row">
+                    <span class="covered-label">Covered nights (other lodging):</span>
+                    {#each trip.coveredNights as night}
+                      <span class="covered-pill">
+                        {night}
+                        <button
+                          type="button"
+                          class="covered-remove"
+                          title="Undo covered night"
+                          onclick={() => handleUnmarkNightCovered(trip.id, night)}
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    {/each}
+                  </div>
+                {/if}
+
+                <div class="timeline-days">
+                  {#each trip.timeline?.days || [] as day (day.date)}
+                    <div class="timeline-day">
+                      <div class="timeline-day-label">{day.label}</div>
+                      <div class="timeline-day-items">
+                        {#each day.items as item (item.id)}
+                          {#if item.metroTransfer}
+                            <div class="metro-transfer-badge" class:tight={item.metroTransfer.isTight}>
+                              🚆 Metro transfer: {item.metroTransfer.fromCode} → {item.metroTransfer.toCode} ({item.metroTransfer.cityCode}) · {item.metroTransfer.transferMinutes}m
+                            </div>
+                          {/if}
+                          <div class="timeline-item-row">
+                            <span class="timeline-icon">{getModeIcon(item.bookingType)}</span>
+                            <div class="timeline-item-main">
+                              <div class="timeline-item-title">
+                                <strong>{item.carrier}</strong>
+                                {#if item.vehicleNumber}
+                                  <span class="timeline-veh">{item.vehicleNumber}</span>
+                                {/if}
+                                <span class="timeline-route">
+                                  {#if item.kind === 'lodging'}
+                                    {item.destinationName || item.destination}
+                                  {:else}
+                                    {item.origin} → {item.destination}
+                                  {/if}
+                                </span>
+                              </div>
+                              <div class="timeline-item-times">
+                                {item.startLocal}{item.startShortTz ? ` ${item.startShortTz}` : ''}
+                                →
+                                {item.endLocal}{item.endShortTz ? ` ${item.endShortTz}` : ''}
+                                · PNR {item.confirmationCode}
+                              </div>
+                            </div>
+                            {#if (trip.bookings?.length || 0) > 1}
+                              <button
+                                type="button"
+                                class="btn-small-action"
+                                onclick={() => handleSplitBooking(trip.id, item.bookingId)}
+                              >
+                                Split out
+                              </button>
+                            {/if}
+                          </div>
+                        {/each}
+                      </div>
+                    </div>
+                  {/each}
+                </div>
+              </article>
+            {/each}
+          </div>
+        {/if}
+
+        {#if unassignedBookings.length > 0}
+          <div class="unassigned-note">
+            {unassignedBookings.length} cancelled or unscheduled booking(s) excluded from active trips.
+          </div>
+        {/if}
+      {:else if loading}
         <div class="loading-state">
           <div class="spinner"></div>
           <p>Loading reservations database…</p>
@@ -3108,6 +3467,278 @@
 
   .rewards-protections {
     font-size: 0.74rem;
+    color: var(--text-muted);
+  }
+
+  .view-switcher {
+    display: inline-flex;
+    background: var(--surface-alt, #f1f5f9);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .view-tab {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 0.42rem 0.75rem;
+    border-radius: calc(var(--radius-sm) - 2px);
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .view-tab.active {
+    background: var(--surface);
+    color: var(--text-main);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+
+  .trips-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 1rem;
+    flex-wrap: wrap;
+  }
+
+  .trips-section-title {
+    margin: 0;
+    font-size: 1.1rem;
+  }
+
+  .trips-section-sub {
+    margin: 0.2rem 0 0;
+    font-size: 0.84rem;
+    color: var(--text-muted);
+  }
+
+  .trips-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+
+  .trip-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 1.1rem 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+  }
+
+  .trip-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 0.75rem;
+  }
+
+  .trip-title-group,
+  .trip-header-actions,
+  .trip-rename-form {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .trip-name {
+    margin: 0;
+    font-size: 1.05rem;
+  }
+
+  .trip-rename-input {
+    max-width: 240px;
+    padding: 0.3rem 0.55rem;
+  }
+
+  .trip-lock-badge {
+    font-size: 0.74rem;
+    font-weight: 600;
+    padding: 0.18rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+
+  .trip-lock-badge.locked {
+    background: var(--brand-primary-soft);
+    color: var(--brand-primary);
+    border-color: var(--brand-primary);
+  }
+
+  .btn-small-action,
+  .trip-merge-select {
+    font-size: 0.78rem;
+    padding: 0.28rem 0.6rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-main);
+    cursor: pointer;
+  }
+
+  .timeline-alerts {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .timeline-alert {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.55rem 0.8rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.84rem;
+    flex-wrap: wrap;
+  }
+
+  .timeline-alert.alert-error {
+    background: rgba(220, 38, 38, 0.1);
+    border: 1px solid rgba(220, 38, 38, 0.35);
+    color: #b91c1c;
+  }
+
+  .timeline-alert.alert-warning {
+    background: rgba(217, 119, 6, 0.12);
+    border: 1px solid rgba(217, 119, 6, 0.35);
+    color: #b45309;
+  }
+
+  .timeline-alert.alert-info {
+    background: rgba(37, 99, 235, 0.08);
+    border: 1px solid rgba(37, 99, 235, 0.28);
+    color: #1d4ed8;
+  }
+
+  .btn-dismiss-night {
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 0.25rem 0.6rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid currentColor;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .covered-nights-row {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+  }
+
+  .covered-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-alt, #f8fafc);
+  }
+
+  .covered-remove {
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    color: var(--text-muted);
+    padding: 0;
+    font-size: 0.72rem;
+  }
+
+  .timeline-days {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .timeline-day {
+    border-left: 3px solid var(--brand-primary);
+    padding-left: 0.85rem;
+  }
+
+  .timeline-day-label {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--brand-primary);
+    margin-bottom: 0.35rem;
+  }
+
+  .timeline-day-items {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .metro-transfer-badge {
+    align-self: flex-start;
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 0.2rem 0.55rem;
+    border-radius: 999px;
+    background: rgba(217, 119, 6, 0.12);
+    color: #b45309;
+    border: 1px solid rgba(217, 119, 6, 0.35);
+  }
+
+  .metro-transfer-badge.tight {
+    background: rgba(220, 38, 38, 0.1);
+    color: #b91c1c;
+    border-color: rgba(220, 38, 38, 0.35);
+  }
+
+  .timeline-item-row {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.45rem 0.65rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface-alt, #f8fafc);
+  }
+
+  .timeline-item-main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .timeline-item-title {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    font-size: 0.88rem;
+  }
+
+  .timeline-veh {
+    color: var(--text-muted);
+    font-size: 0.8rem;
+  }
+
+  .timeline-item-times {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    margin-top: 0.12rem;
+  }
+
+  .unassigned-note {
+    margin-top: 0.85rem;
+    font-size: 0.82rem;
     color: var(--text-muted);
   }
 </style>

@@ -175,6 +175,7 @@ export interface BookingSegment {
 export interface Booking {
   id: string;
   userId?: string;
+  tripId?: string;
   type: BookingType;
   tripType?: TripType;
   confirmationCode: string;
@@ -216,4 +217,75 @@ export interface Booking {
   confirmationPdfName?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface TimelineAlert {
+  id: string;
+  severity: 'error' | 'warning' | 'info';
+  code: string;
+  title: string;
+  message: string;
+  date?: string;
+  bookingIds?: string[];
+}
+
+export interface MetroTransfer {
+  fromCode: string;
+  toCode: string;
+  cityCode: string;
+  transferMinutes: number;
+  isTight: boolean;
+}
+
+export interface TimelineItem {
+  id: string;
+  bookingId: string;
+  kind: 'transit' | 'lodging';
+  bookingType: string;
+  carrier: string;
+  vehicleNumber: string;
+  confirmationCode: string;
+  origin: string;
+  originName: string;
+  destination: string;
+  destinationName: string;
+  originCity: string;
+  destCity: string;
+  startUtc: string;
+  endUtc: string;
+  startTz: string;
+  endTz: string;
+  startShortTz: string;
+  endShortTz: string;
+  startLocal: string;
+  endLocal: string;
+  localDate: string;
+  endLocalDate: string;
+  metroTransfer?: MetroTransfer;
+}
+
+export interface TimelineDay {
+  date: string;
+  label: string;
+  items: TimelineItem[];
+}
+
+export interface Timeline {
+  tripId: string;
+  tripName: string;
+  days: TimelineDay[];
+  alerts: TimelineAlert[];
+  coveredNights?: string[];
+}
+
+export interface Trip {
+  id: string;
+  userId: string;
+  name: string;
+  startUtc?: string;
+  endUtc?: string;
+  isLocked: boolean;
+  coveredNights?: string[];
+  bookings: Booking[];
+  timeline?: Timeline;
 }
