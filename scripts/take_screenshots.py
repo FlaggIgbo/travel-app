@@ -95,6 +95,46 @@ def capture_suite(
             seatmap.screenshot(str(components_dir / "component-seatmap-panel.png"))
         driver.execute_script("window.scrollTo(0, 0);")
 
+    # 2e. Trips & Timeline view (grouped trips, alert banners, and day-by-day timeline)
+    driver.execute_script("window.scrollTo(0, 0);")
+    driver.find_element(
+        By.XPATH, "//button[@role='tab'][contains(., 'Trips & Timeline')]"
+    ).click()
+    wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".trip-card")))
+    time.sleep(0.5)
+
+    # Focus the trip with alerts + uncovered-night dismissal controls to exercise the PR's new UI
+    alert_trip_cards = driver.find_elements(
+        By.XPATH,
+        "//article[contains(@class, 'trip-card')][.//button[contains(@class, 'btn-dismiss-night')]]",
+    )
+    trip_card = alert_trip_cards[0] if alert_trip_cards else driver.find_element(
+        By.CSS_SELECTOR, ".trip-card"
+    )
+    driver.execute_script(
+        "arguments[0].scrollIntoView({block: 'start'}); window.scrollBy(0, -80);",
+        trip_card,
+    )
+    time.sleep(0.3)
+    driver.save_screenshot(str(pages_dir / "02e-bookings-trips-timeline.png"))
+    if components_dir is not None:
+        trip_card.screenshot(str(components_dir / "component-trip-card.png"))
+
+    # 2f. Dismiss an uncovered night to capture covered-night persistence UI, then undo it
+    dismiss_btn = trip_card.find_element(By.CSS_SELECTOR, ".btn-dismiss-night")
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", dismiss_btn)
+    dismiss_btn.click()
+    wait.until(
+        lambda d: trip_card.find_elements(By.CSS_SELECTOR, ".covered-nights-row")
+    )
+    time.sleep(0.3)
+    driver.save_screenshot(str(pages_dir / "02f-bookings-trips-timeline-covered-night.png"))
+    trip_card.find_element(By.CSS_SELECTOR, ".covered-remove").click()
+    wait.until(
+        lambda d: not trip_card.find_elements(By.CSS_SELECTOR, ".covered-nights-row")
+    )
+    driver.execute_script("window.scrollTo(0, 0);")
+
     # Sign out so subsequent passes start unauthenticated
     driver.find_element(By.CSS_SELECTOR, "header.top-nav .user-pill").click()
     wait.until(
