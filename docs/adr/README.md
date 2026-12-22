@@ -15,6 +15,7 @@ This directory documents the significant architectural and design decisions made
 | [0007](./0007-remote-pr-preview-e2e-testing.md) | 2026-12-09 | Run CI Playwright E2E Tests Against Deployed Render PR Previews | Accepted |
 | [0008](./0008-hmac-signed-cookie-sessions.md) | 2026-12-08 | HMAC-SHA256 Signed Cookie Sessions Instead of Hosted Cache or In-Memory Store | Superseded by [0009](./0009-aiven-valkey-sessions.md) |
 | [0009](./0009-aiven-valkey-sessions.md) | 2026-12-16 | Aiven for Valkey as Sole Session Store | Accepted |
+| [0010](./0010-normalized-time-trip-grouping-and-timeline.md) | 2026-12-21 | Normalized UTC+IANA Time Storage, Persisted Trip Grouping, and Local-Day Itinerary Timeline | Accepted |
 
 ## ADR Lifecycle
 
