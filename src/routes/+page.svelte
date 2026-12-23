@@ -97,28 +97,18 @@
     const fcStatus = url.searchParams.get('flightclaw');
     const fcErr = url.searchParams.get('flightclaw_error');
     if (fcStatus === 'connected') {
-      setFlightClawStatus('checking');
-      flightclawNotice = {
-        kind: 'success',
-        text: 'FlightClaw connected — verifying live connection…'
-      };
       url.searchParams.delete('flightclaw');
       window.history.replaceState({}, '', url.pathname + (url.searchParams.toString() ? `?${url.searchParams.toString()}` : '') + url.hash);
-      void checkFlightClawStatus(true).then((status) => {
+      void checkFlightClawStatus().then((status) => {
         if (status === 'connected') {
           flightclawNotice = {
             kind: 'success',
             text: 'FlightClaw connected — searches now query live fares across 300+ airlines.'
           };
-        } else if (status === 'unreachable') {
+        } else {
           flightclawNotice = {
             kind: 'error',
-            text: authState.flightclawReason || 'FlightClaw connected, but the live MCP server is currently unreachable.'
-          };
-        } else if (status === 'expired') {
-          flightclawNotice = {
-            kind: 'error',
-            text: authState.flightclawReason || 'FlightClaw session could not be verified. Please reconnect.'
+            text: authState.flightclawReason || 'FlightClaw session could not be loaded. Please reconnect.'
           };
         }
       });
@@ -131,21 +121,17 @@
       url.searchParams.delete('flightclaw_error');
       window.history.replaceState({}, '', url.pathname + (url.searchParams.toString() ? `?${url.searchParams.toString()}` : '') + url.hash);
     } else {
-      void checkFlightClawStatus(false);
+      void checkFlightClawStatus();
     }
 
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && authState.flightclawStatus !== 'disconnected') {
-        void checkFlightClawStatus(false);
+      if (document.visibilityState === 'visible') {
+        void checkFlightClawStatus();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
   });
-
-  async function handleRecheckFlightClaw() {
-    await checkFlightClawStatus(true);
-  }
 
   async function handleDisconnectFlightClaw() {
     disconnectingFlightClaw = true;
@@ -605,9 +591,7 @@
       if (searchResponse?.source === 'flightclaw') {
         setFlightClawStatus('connected');
       } else if (searchResponse?.source === 'flightclaw_auth_expired') {
-        setFlightClawStatus('expired', searchResponse.sourceNote || 'FlightClaw session expired.');
-      } else if (searchResponse?.source === 'flightclaw_error') {
-        setFlightClawStatus('unreachable', searchResponse.sourceNote || 'FlightClaw live search failed.');
+        setFlightClawStatus('expired', searchResponse.sourceNote || 'FlightClaw session expired. Please reconnect.');
       } else if (searchResponse?.source === 'not_connected') {
         setFlightClawStatus('disconnected');
       }
@@ -845,35 +829,10 @@
           </div>
 
           <div class="toolbar-right">
-            {#if authState.flightclawStatus === 'checking'}
-              <div class="fc-status-pill checking" title="Checking FlightClaw MCP reachability">
-                <span class="fc-dot pulse" aria-hidden="true"></span>
-                <span>Checking FlightClaw…</span>
-              </div>
-            {:else if authState.flightclawStatus === 'connected'}
-              <div class="fc-status-pill connected" title="Verified live connection to FlightClaw MCP">
+            {#if authState.flightclawStatus === 'connected'}
+              <div class="fc-status-pill connected" title="Connected to FlightClaw (5-minute session)">
                 <span class="fc-dot" aria-hidden="true"></span>
                 <span>FlightClaw Live</span>
-                <button
-                  type="button"
-                  class="fc-disconnect-btn"
-                  disabled={disconnectingFlightClaw}
-                  onclick={handleDisconnectFlightClaw}
-                >
-                  {disconnectingFlightClaw ? '…' : 'Disconnect'}
-                </button>
-              </div>
-            {:else if authState.flightclawStatus === 'unreachable'}
-              <div class="fc-status-pill unreachable" title={authState.flightclawReason || 'FlightClaw MCP is unreachable'}>
-                <span class="fc-dot" aria-hidden="true"></span>
-                <span>FlightClaw Unavailable</span>
-                <button
-                  type="button"
-                  class="fc-disconnect-btn"
-                  onclick={handleRecheckFlightClaw}
-                >
-                  Retry
-                </button>
                 <button
                   type="button"
                   class="fc-disconnect-btn"
@@ -2003,26 +1962,6 @@
     border: 1px solid rgba(16, 185, 129, 0.3);
   }
 
-  .fc-status-pill.checking {
-    background-color: rgba(100, 116, 139, 0.12);
-    color: var(--text-muted, #475569);
-    border-color: rgba(100, 116, 139, 0.3);
-  }
-
-  .fc-status-pill.checking .fc-dot {
-    background-color: #64748b;
-  }
-
-  .fc-status-pill.unreachable {
-    background-color: rgba(245, 158, 11, 0.14);
-    color: #b45309;
-    border-color: rgba(245, 158, 11, 0.35);
-  }
-
-  .fc-status-pill.unreachable .fc-dot {
-    background-color: #f59e0b;
-  }
-
   .fc-connect-btn.expired {
     border-color: rgba(245, 158, 11, 0.5);
     background-color: rgba(245, 158, 11, 0.12);
@@ -2032,15 +1971,6 @@
   .fc-connect-btn.expired:hover {
     border-color: #d97706;
     color: #92400e;
-  }
-
-  .fc-dot.pulse {
-    animation: fc-pulse 1.2s ease-in-out infinite;
-  }
-
-  @keyframes fc-pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.35; }
   }
 
   .fc-dot {
