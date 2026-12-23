@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"travel-app/internal/flightclaw"
@@ -244,47 +245,21 @@ func TestOffersToFlightResults_SkipsBogusAirlineAndUnknownStopsOnKayak(t *testin
 	}
 }
 
-func TestFlightClawStatusVerifyProbeStatesAndCaching(t *testing.T) {
+func TestFlightClawStatusValkeyPresenceAndTTL(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	const fcBaseURL = "https://mock.flightclaw.test"
-	mode := "ok"
-	initCalls := 0
-	fcHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		initCalls++
-		switch mode {
-		case "ok":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      1,
-				"result":  map[string]any{"protocolVersion": "2025-03-26"},
-			})
-		case "unauthorized":
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-		case "down":
-			http.Error(w, "bad gateway", http.StatusBadGateway)
-		}
-	})
-
-	fcClient := flightclaw.NewClient(fcBaseURL+"/mcp", &http.Client{Transport: handlerRoundTripper{handler: fcHandler}})
 	apiHandler := &API{
-		OAuth:      &OAuthConfig{BaseURL: "http://localhost:8080"},
-		FlightClaw: fcClient,
+		OAuth: &OAuthConfig{BaseURL: "http://localhost:8080"},
 	}
 	router := gin.New()
 	router.GET("/api/auth/flightclaw/status", apiHandler.FlightClawStatus)
 
-	sid := "probe-test-sid-1"
-	anonCookie := &http.Cookie{Name: FlightClawAnonCookieName, Value: sid}
-	tokenKey := flightClawTokenKeyPrefix + "sid:" + sid
-	_ = apiHandler.saveFlightClawToken(tokenKey, &flightclaw.Token{AccessToken: "tok-1"}, flightClawAnonTokenTTL)
-	defer apiHandler.clearFlightClawTokenAndStatus(tokenKey)
-
-	callStatus := func(query string) map[string]any {
+	callStatus := func(cookies ...*http.Cookie) map[string]any {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/api/auth/flightclaw/status"+query, nil)
-		req.AddCookie(anonCookie)
+		req := httptest.NewRequest(http.MethodGet, "/api/auth/flightclaw/status", nil)
+		for _, ck := range cookies {
+			req.AddCookie(ck)
+		}
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -294,30 +269,36 @@ func TestFlightClawStatusVerifyProbeStatesAndCaching(t *testing.T) {
 		return out
 	}
 
-	// 1. Verified OK & cached on second call
-	res1 := callStatus("?verify=true")
-	if res1["status"] != "connected" || res1["connected"] != true || initCalls != 1 {
-		t.Fatalf("expected connected (1 call), got %+v (calls=%d)", res1, initCalls)
-	}
-	res2 := callStatus("?verify=true")
-	if res2["status"] != "connected" || initCalls != 1 {
-		t.Fatalf("expected cached connected (still 1 call), got %+v (calls=%d)", res2, initCalls)
+	// 1. Never connected (no cookie, no token) -> disconnected
+	res1 := callStatus()
+	if res1["status"] != "disconnected" || res1["connected"] != false {
+		t.Fatalf("expected disconnected, got %+v", res1)
 	}
 
-	// 2. Force recheck when upstream is down -> unreachable
-	mode = "down"
-	res3 := callStatus("?verify=true&force=true")
-	if res3["status"] != "unreachable" || res3["connected"] != false {
-		t.Fatalf("expected unreachable, got %+v", res3)
+	sid := "ttl-test-sid-1"
+	anonCookie := &http.Cookie{Name: FlightClawAnonCookieName, Value: sid}
+	tokenKey := flightClawTokenKeyPrefix + "sid:" + sid
+
+	// 2. Token present in Valkey -> connected
+	if err := apiHandler.saveFlightClawToken(tokenKey, &flightclaw.Token{AccessToken: "tok-1"}, flightClawTokenTTL); err != nil {
+		t.Fatalf("saveFlightClawToken failed: %v", err)
+	}
+	defer apiHandler.clearFlightClawToken(tokenKey)
+
+	res2 := callStatus(anonCookie)
+	if res2["status"] != "connected" || res2["connected"] != true {
+		t.Fatalf("expected connected, got %+v", res2)
 	}
 
-	// 3. Force recheck when token rejected -> expired and token cleared from store
-	mode = "unauthorized"
-	res4 := callStatus("?verify=true&force=true")
-	if res4["status"] != "expired" || res4["connected"] != false {
-		t.Fatalf("expected expired, got %+v", res4)
+	// 3. Token missing from Valkey (TTL expired) while sid cookie remains -> expired (reconnect required)
+	apiHandler.clearFlightClawToken(tokenKey)
+	res3 := callStatus(anonCookie)
+	if res3["status"] != "expired" || res3["connected"] != false {
+		t.Fatalf("expected expired, got %+v", res3)
 	}
-	if raw, _ := apiHandler.kvStore().GetValue(tokenKey); raw != "" {
-		t.Fatalf("expected dead token to be cleared after 401, still had %q", raw)
+
+	// 4. Default token TTL is 5 minutes
+	if flightClawTokenTTL != 5*time.Minute {
+		t.Fatalf("expected flightClawTokenTTL = 5m, got %v", flightClawTokenTTL)
 	}
 }
