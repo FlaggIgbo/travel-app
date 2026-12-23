@@ -379,19 +379,15 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(page.locator('.dest-segment .airport-option.metro-option').first()).toContainText('BOM');
     await expect(page.locator('.dest-segment .airport-option.metro-option').first()).toContainText('NMI');
 
-    // 5. Switch TO to CHI and search without FlightClaw -> operating routes + KAYAK fs= links
+    // 5. Switch TO to CHI without FlightClaw -> search gated with Connect CTA + KAYAK shortcut link
     await page.locator('#flight-destination').fill('CHI');
     await page.locator('#flight-depart').fill('2026-12-19');
-    await page.locator('.search-submit-btn').click();
+    await expect(page.locator('.search-submit-btn.connect-cta')).toContainText('Connect FlightClaw');
+    await expect(page.locator('.flightclaw-gate-banner')).toBeVisible();
 
-    await expect(page.locator('.badge-source')).toContainText('Operating Routes');
-    await expect(page.locator('.route-badge')).toContainText('NYC (JFK, LGA, EWR)');
-    await expect(page.locator('.route-badge')).toContainText('CHI (ORD, MDW)');
-    await expect(page.locator('.flight-card').first()).toBeVisible();
-    await expect(page.locator('.flight-card .price-unpriced').first()).toContainText('Live price on KAYAK');
-
-    const kayakHref = await page.locator('.flight-card .save-booking-btn').first().getAttribute('href');
-    expect(kayakHref).toMatch(/^https:\/\/www\.kayak\.com\/flights\/[A-Z]{3}-[A-Z]{3}\/2026-12-19\?sort=bestflight_a&fs=airlines%3D~[A-Z0-9]{2}/);
+    const kayakHref = await page.locator('.flightclaw-gate-kayak').getAttribute('href');
+    expect(kayakHref).toMatch(/^https:\/\/www\.kayak\.com\/flights\/NYC-CHI\/2026-12-19/);
+    expect(kayakHref).toContain('sort=bestflight_a');
   });
 
   test('FlightClaw OAuth status endpoint and forged callback CSRF rejection work cleanly', async ({
