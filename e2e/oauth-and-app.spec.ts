@@ -206,15 +206,32 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     expect((await (await page.request.get('/api/auth/me')).json()).authenticated).toBe(false);
   });
 
-  test('Public Flight Search and Route Finder work without login, and booking prompts auth modal', async ({
+  test('Public Flight Search gate, KAYAK shortcut, auth modal, and Route Finder work without login', async ({
     page,
   }) => {
-    // Flight search loads results without auth once user triggers a search
+    // Disconnected users clicking a popular deal populate the form and get the Connect CTA + KAYAK shortcut
     await page.goto('/');
+    await page.locator('.deal-card').first().click();
+    await expect(page.locator('.search-submit-btn.connect-cta')).toContainText('Connect FlightClaw');
+    await expect(page.locator('.flightclaw-gate-banner')).toBeVisible();
+    await expect(page.locator('.flightclaw-gate-kayak')).toHaveAttribute(
+      'href',
+      /^https:\/\/www\.kayak\.com\/flights\/[A-Z]{3}-[A-Z]{3}\/\d{4}-\d{2}-\d{2}/
+    );
+
+    // When FlightClaw is connected, searching shows results and clicking Save to trips prompts OAuth Sign In
+    await page.route('**/api/auth/flightclaw/status**', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ connected: true, status: 'connected' }),
+      })
+    );
+    await page.goto('/');
+    await expect(page.locator('.fc-status-pill.connected')).toBeVisible();
     await page.locator('.deal-card').first().click();
     await expect(page.locator('.flight-card').first()).toBeVisible();
 
-    // Clicking Save to trips while logged out opens the OAuth Sign In modal
     await page.locator('.flight-card .view-deal-btn').first().click();
     await expect(page.locator('.auth-modal')).toBeVisible();
     await expect(page.locator('.auth-modal .auth-subtitle')).toContainText(
