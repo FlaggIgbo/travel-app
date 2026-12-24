@@ -91,8 +91,9 @@
               receives the raw PDF bytes directly.
             </li>
             <li>
-              <strong>Ollama</strong> (non-production environments — Ollama Cloud or local Ollama) —
-              receives extracted PDF text (up to 8,000 characters).
+              <strong>Ollama</strong> (Ollama Cloud as a production fallback when
+              <code>OLLAMA_API_KEY</code> is set, and Ollama Cloud or local Ollama in non-production
+              environments) — receives extracted PDF text (up to 8,000 characters).
             </li>
           </ul>
         </li>

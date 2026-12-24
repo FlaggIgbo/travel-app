@@ -49,7 +49,8 @@ type ParsedConfirmation struct {
 // Resolution order:
 //   - Production (ENV=production):
 //     1. Gemini multimodal API (if GEMINI_API_KEY is set) — reads raw PDF bytes directly.
-//     2. Pure-Go PDF text extractor + deterministic confirmation parser (offline fallback).
+//     2. Ollama Cloud API (/api/chat, if OLLAMA_API_KEY is set) — reads extracted PDF text.
+//     3. Pure-Go PDF text extractor + deterministic confirmation parser (offline fallback).
 //   - Local development & lower environments (ENV!=production):
 //     1. Ollama API (/api/chat) — uses Ollama Cloud (gemma4:31b) when OLLAMA_API_KEY is set,
 //     or local Docker Ollama (lfm3) otherwise.
@@ -83,7 +84,8 @@ func ParseConfirmationPDF(ctx context.Context, pdfBytes []byte, filename string)
 
 	extractedText := ExtractPDFText(pdfBytes)
 
-	if !isProduction && strings.TrimSpace(extractedText) != "" {
+	shouldTryOllama := !isProduction || strings.TrimSpace(os.Getenv("OLLAMA_API_KEY")) != ""
+	if shouldTryOllama && strings.TrimSpace(extractedText) != "" {
 		if parsed, model, err := parseWithOllamaText(ctx, extractedText); err == nil && parsed != nil {
 			normalizeParsedConfirmation(parsed)
 			parsed.ParserEngine = "ollama-" + model
@@ -144,9 +146,11 @@ func resolveGeminiModel() string {
 	return model
 }
 
+var geminiAPIBaseURL = "https://generativelanguage.googleapis.com/v1beta/models"
+
 func parseWithGeminiPDF(ctx context.Context, apiKey string, pdfBytes []byte) (*ParsedConfirmation, string, error) {
 	model := resolveGeminiModel()
-	endpoint := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
+	endpoint := fmt.Sprintf("%s/%s:generateContent?key=%s", strings.TrimRight(geminiAPIBaseURL, "/"), model, apiKey)
 
 	reqBody := map[string]any{
 		"contents": []map[string]any{
