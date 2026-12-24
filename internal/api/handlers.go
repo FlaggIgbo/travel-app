@@ -419,7 +419,8 @@ func (a *API) UpdateBooking(c *gin.Context) {
 
 // DeleteBooking handles DELETE /api/bookings/:id
 //
-// Cancels and removes a booking owned by the authenticated user.
+// Cancels and removes a booking owned by the authenticated user, and removes
+// any attached confirmation PDF from object storage.
 func (a *API) DeleteBooking(c *gin.Context) {
 	user, ok := currentUser(c)
 	if !ok {
@@ -428,6 +429,11 @@ func (a *API) DeleteBooking(c *gin.Context) {
 	}
 
 	id := c.Param("id")
+	var pdfKey string
+	if existing, err := a.DB.GetBooking(user.ID, id); err == nil && existing != nil {
+		pdfKey = strings.TrimSpace(existing.ConfirmationPDFKey)
+	}
+
 	if err := a.DB.DeleteBooking(user.ID, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Booking not found"})
@@ -437,6 +443,7 @@ func (a *API) DeleteBooking(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete booking: " + err.Error()})
 		return
 	}
+	a.deleteStoredConfirmationPDF(c.Request.Context(), user.ID, id, pdfKey)
 	_ = a.RecomputeUserTrips(user.ID)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Booking deleted successfully", "id": id})
