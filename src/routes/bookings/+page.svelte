@@ -10,6 +10,7 @@
     clearSessionUser,
   } from '$lib/auth.svelte';
   import { reportClientError } from '$lib/telemetry';
+  import { parseRetryAfterSeconds, tooManyRequestsMessage } from '$lib/rateLimit';
 
   // State
   let bookings = $state<Booking[]>([]);
@@ -177,7 +178,12 @@
       const res = await fetch(`/api/flights/lookup?${params.toString()}`);
       if (!res.ok) {
         leg.lookupStatus = null;
-        if (res.status === 404) leg.lookupError = 'Airline code not recognized.';
+        const errData = await res.json().catch(() => ({}));
+        if (res.status === 429) {
+          leg.lookupError = tooManyRequestsMessage(parseRetryAfterSeconds(res, errData));
+        } else if (res.status === 404) {
+          leg.lookupError = 'Airline code not recognized.';
+        }
         return;
       }
       const data = await res.json();
@@ -258,6 +264,10 @@
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 429) {
+          pdfError = tooManyRequestsMessage(parseRetryAfterSeconds(res, data));
+          return;
+        }
         pdfError = data.error || `PDF parsing failed (HTTP ${res.status})`;
         return;
       }
@@ -335,7 +345,10 @@
       const res = await fetch(`/api/flights/lookup?${params.toString()}`);
       if (!res.ok) {
         flightLookupStatus = null;
-        if (res.status === 404) {
+        const errData = await res.json().catch(() => ({}));
+        if (res.status === 429) {
+          flightLookupError = tooManyRequestsMessage(parseRetryAfterSeconds(res, errData));
+        } else if (res.status === 404) {
           flightLookupError = 'Airline code not recognized — enter details manually below.';
         }
         return;

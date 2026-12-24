@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,16 @@ const (
 	keyPrefix     = "travel_session:"
 	valkeyTimeout = 5 * time.Second
 )
+
+// incrementWindowScript atomically increments a fixed-window counter and
+// ensures the expiry is set only when the window is first created.
+const incrementWindowScript = `
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+end
+return {count, redis.call('PTTL', KEYS[1])}
+`
 
 // Store defines session persistence operations.
 type Store interface {
@@ -29,6 +40,11 @@ type KVStore interface {
 	GetValue(key string) (string, error)
 	SetValue(key, value string, ttl time.Duration) error
 	DeleteValue(key string) error
+}
+
+// CounterStore defines atomic fixed-window counters (e.g. rate limits).
+type CounterStore interface {
+	IncrementWindow(key string, window time.Duration) (count int64, retryAfter time.Duration, err error)
 }
 
 // ValkeyStore persists user sessions in Valkey (e.g. Aiven for Valkey) with TTL expiration.
@@ -193,6 +209,57 @@ func (v *ValkeyStore) GetValue(key string) (string, error) {
 		return "", fmt.Errorf("valkey get failed: %w", err)
 	}
 	return val, nil
+}
+
+// IncrementWindow atomically increments key and returns the new count plus the
+// remaining window duration. The expiry is only set on the first increment so
+// retries cannot extend the fixed window.
+func (v *ValkeyStore) IncrementWindow(key string, window time.Duration) (int64, time.Duration, error) {
+	if strings.TrimSpace(key) == "" {
+		return 0, 0, errors.New("key is required")
+	}
+	if window <= 0 {
+		return 0, 0, errors.New("window must be positive")
+	}
+	windowMS := window.Milliseconds()
+	if windowMS < 1 {
+		windowMS = 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), valkeyTimeout)
+	defer cancel()
+
+	cmd := v.client.B().Eval().
+		Script(incrementWindowScript).
+		Numkeys(1).
+		Key(key).
+		Arg(strconv.FormatInt(windowMS, 10)).
+		Build()
+	result := v.client.Do(ctx, cmd)
+
+	values, err := result.ToArray()
+	if err != nil {
+		return 0, 0, fmt.Errorf("valkey increment window failed: %w", err)
+	}
+	if len(values) != 2 {
+		return 0, 0, fmt.Errorf("valkey increment window: unexpected reply length %d", len(values))
+	}
+	count, err := values[0].ToInt64()
+	if err != nil {
+		return 0, 0, fmt.Errorf("valkey increment window count: %w", err)
+	}
+	pttlMS, err := values[1].ToInt64()
+	if err != nil {
+		return 0, 0, fmt.Errorf("valkey increment window pttl: %w", err)
+	}
+	retryAfter := window
+	if pttlMS >= 0 {
+		retryAfter = time.Duration(pttlMS) * time.Millisecond
+		if retryAfter == 0 {
+			retryAfter = time.Millisecond
+		}
+	}
+	return count, retryAfter, nil
 }
 
 // DeleteValue removes an arbitrary key from Valkey.
