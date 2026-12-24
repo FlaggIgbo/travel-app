@@ -16,7 +16,17 @@ test.describe('Rate limit client feedback', () => {
       });
     });
 
+    // Search is gated on FlightClaw; mock a connected status so the search fires.
+    await page.route('**/api/auth/flightclaw/status**', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ connected: true, status: 'connected' }),
+      })
+    );
+
     await page.goto('/');
+    await expect(page.locator('.fc-status-pill.connected')).toBeVisible();
     await page.locator('.deal-card').first().click();
     await expect(page.locator('.error-banner')).toContainText(
       'Too many requests. Try again in 42 seconds'
