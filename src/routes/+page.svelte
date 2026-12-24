@@ -83,6 +83,45 @@
   let flightclawNotice = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
   let disconnectingFlightClaw = $state(false);
 
+  const isFlightClawConnected = $derived(authState.flightclawStatus === 'connected');
+  const flightClawCtaLabel = $derived(
+    authState.flightclawStatus === 'expired' ? 'Reconnect FlightClaw' : 'Connect FlightClaw'
+  );
+
+  // Client-side KAYAK deep link matching BuildKayakSearchURLWithOptions on the backend.
+  const kayakShortcutUrl = $derived.by(() => {
+    const orig = normalizeIATA(origin);
+    const dst = normalizeIATA(destination);
+    if (!orig || !dst) return 'https://www.kayak.com/flights';
+    let path = `https://www.kayak.com/flights/${encodeURIComponent(orig)}-${encodeURIComponent(dst)}`;
+    if (departureDate) {
+      path += `/${encodeURIComponent(departureDate)}`;
+      if (tripType !== 'oneway' && returnDate) {
+        path += `/${encodeURIComponent(returnDate)}`;
+      }
+    }
+    const cabin = cabinClass.trim().toLowerCase();
+    if (cabin === 'premium economy' || cabin === 'premium_economy' || cabin === 'premium') {
+      path += '/premium';
+    } else if (cabin === 'business') {
+      path += '/business';
+    } else if (cabin === 'first' || cabin === 'first class') {
+      path += '/first';
+    }
+    if (passengers > 1) {
+      path += `/${passengers}adults`;
+    }
+    const filters: string[] = [];
+    if (bags === '1checked') filters.push('bfc=1');
+    else if (bags === '2checked') filters.push('bfc=2');
+    else filters.push('cfc=1');
+    let query = 'sort=bestflight_a';
+    if (filters.length > 0) {
+      query += `&fs=${encodeURIComponent(filters.join(';'))}`;
+    }
+    return `${path}?${query}`;
+  });
+
   const FLIGHTCLAW_ERROR_MESSAGES: Record<string, string> = {
     access_denied: 'FlightClaw connection was cancelled.',
     invalid_state: 'FlightClaw sign-in session expired. Please try connecting again.',
@@ -544,6 +583,14 @@
    *  4. Save search query into browser history / recent searches cache.
    */
   async function handleLLMFlightSearch(promptOverride?: string) {
+    if (!isFlightClawConnected) {
+      if (promptOverride) {
+        naturalLanguagePrompt = promptOverride;
+        searchMode = 'ai';
+      }
+      return;
+    }
+
     loading = true;
     error = null;
     bookingSuccessMessage = null;
@@ -1088,22 +1135,35 @@
               </div>
             {/if}
 
-            <button
-              type="button"
-              class="search-submit-btn"
-              disabled={loading}
-              onclick={() => handleLLMFlightSearch()}
-            >
-              {loading
-                ? 'Searching…'
-                : activeVertical === 'stays'
-                  ? 'Search Stays'
-                  : activeVertical === 'cars'
-                    ? 'Search Cars'
-                    : activeVertical === 'planner'
-                      ? 'Plan Trip'
-                      : 'Search Flights'}
-            </button>
+            {#if isFlightClawConnected}
+              <button
+                type="button"
+                class="search-submit-btn"
+                disabled={loading}
+                onclick={() => handleLLMFlightSearch()}
+              >
+                {loading
+                  ? 'Searching…'
+                  : activeVertical === 'stays'
+                    ? 'Search Stays'
+                    : activeVertical === 'cars'
+                      ? 'Search Cars'
+                      : activeVertical === 'planner'
+                        ? 'Plan Trip'
+                        : 'Search Flights'}
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="search-submit-btn connect-cta"
+                onclick={() => connectFlightClaw('/')}
+                title={authState.flightclawStatus === 'expired'
+                  ? 'Your FlightClaw session expired — reconnect via OAuth to search live fares'
+                  : 'Connect your FlightClaw account via OAuth to search live fares'}
+              >
+                {flightClawCtaLabel}
+              </button>
+            {/if}
           </div>
         {:else}
           <!-- Natural Language AI Search Mode -->
@@ -1120,16 +1180,26 @@
                 bind:value={naturalLanguagePrompt}
                 placeholder="e.g. Find nonstop flights from JFK to London next month under $700..."
                 class="ai-input"
-                onkeydown={(e) => { if (e.key === 'Enter') handleLLMFlightSearch(); }}
+                onkeydown={(e) => { if (e.key === 'Enter' && isFlightClawConnected) handleLLMFlightSearch(); }}
               />
-              <button
-                type="button"
-                class="search-submit-btn ai-mode-submit"
-                disabled={loading}
-                onclick={() => handleLLMFlightSearch()}
-              >
-                {loading ? 'Searching…' : 'Ask AI'}
-              </button>
+              {#if isFlightClawConnected}
+                <button
+                  type="button"
+                  class="search-submit-btn ai-mode-submit"
+                  disabled={loading}
+                  onclick={() => handleLLMFlightSearch()}
+                >
+                  {loading ? 'Searching…' : 'Ask AI'}
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="search-submit-btn ai-mode-submit connect-cta"
+                  onclick={() => connectFlightClaw('/')}
+                >
+                  {flightClawCtaLabel}
+                </button>
+              {/if}
             </div>
 
             <!-- Suggested prompt chips -->
@@ -1145,6 +1215,26 @@
                 </button>
               {/each}
             </div>
+          </div>
+        {/if}
+
+        {#if !isFlightClawConnected}
+          <div class="flightclaw-gate-banner" role="status">
+            <span class="flightclaw-gate-text">
+              {#if authState.flightclawStatus === 'expired'}
+                Your FlightClaw session expired. Reconnect via OAuth to search live fares across 300+ airlines, or jump straight to KAYAK.
+              {:else}
+                Connect FlightClaw via OAuth to search live fares across 300+ airlines, or jump straight to KAYAK.
+              {/if}
+            </span>
+            <a
+              href={kayakShortcutUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="kayak-cta-btn flightclaw-gate-kayak"
+            >
+              Search on KAYAK ↗
+            </a>
           </div>
         {/if}
 
@@ -2150,6 +2240,31 @@
   .search-submit-btn:disabled {
     opacity: 0.6;
     cursor: not-allowed;
+  }
+
+  .flightclaw-gate-banner {
+    margin-top: 0.85rem;
+    padding: 0.65rem 0.9rem;
+    border-radius: var(--radius-sm);
+    background-color: var(--surface-alt);
+    border: 1px solid var(--border);
+    font-size: 0.84rem;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+
+  .flightclaw-gate-text {
+    line-height: 1.4;
+  }
+
+  .flightclaw-gate-kayak {
+    padding: 0.42rem 0.9rem;
+    font-size: 0.82rem;
+    white-space: nowrap;
   }
 
   .vertical-hint-banner {
