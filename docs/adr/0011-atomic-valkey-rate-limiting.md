@@ -15,7 +15,7 @@ Several endpoints trigger external API calls, LLM inference, object storage writ
 - `POST /api/llm/flights/search` (FlightClaw live search)
 - `GET /api/flights/lookup` (FlightAware live schedule lookup)
 - `POST /api/telemetry` (Axiom browser error ingestion)
-- `POST /api/bookings/parse-confirmation` (R2/MinIO PDF upload + Gemini/OpenAI/Ollama parsing)
+- `POST /api/bookings/parse-confirmation` (R2/MinIO PDF upload + Gemini/Ollama parsing)
 
 Without server-side rate limiting, abusive or accidental burst traffic can exhaust upstream quotas and degrade service availability. At the same time, an in-memory rate limiter does not share state across multiple instances or restarts, and non-atomic multi-command Redis/Valkey sequences (`INCR` followed by `EXPIRE`) risk race conditions or orphaned keys without TTLs.
 

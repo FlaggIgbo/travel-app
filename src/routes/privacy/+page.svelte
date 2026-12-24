@@ -91,10 +91,6 @@
               receives the raw PDF bytes directly.
             </li>
             <li>
-              <strong>OpenAI</strong> (fallback when <code>OPENAI_API_KEY</code> is set) — receives
-              extracted PDF text (up to 24,000 characters).
-            </li>
-            <li>
               <strong>Ollama</strong> (non-production environments — Ollama Cloud or local Ollama) —
               receives extracted PDF text (up to 8,000 characters).
             </li>

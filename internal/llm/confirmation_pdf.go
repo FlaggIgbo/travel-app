@@ -49,13 +49,11 @@ type ParsedConfirmation struct {
 // Resolution order:
 //   - Production (ENV=production):
 //     1. Gemini multimodal API (if GEMINI_API_KEY is set) — reads raw PDF bytes directly.
-//     2. OpenAI API (if OPENAI_API_KEY is set) — sends extracted PDF text.
-//     3. Pure-Go PDF text extractor + deterministic confirmation parser (offline fallback).
+//     2. Pure-Go PDF text extractor + deterministic confirmation parser (offline fallback).
 //   - Local development & lower environments (ENV!=production):
 //     1. Ollama API (/api/chat) — uses Ollama Cloud (gemma4:31b) when OLLAMA_API_KEY is set,
 //     or local Docker Ollama (lfm3) otherwise.
-//     2. OpenAI API (if OPENAI_API_KEY is set) — sends extracted PDF text.
-//     3. Pure-Go PDF text extractor + deterministic confirmation parser (offline fallback).
+//     2. Pure-Go PDF text extractor + deterministic confirmation parser (offline fallback).
 func ParseConfirmationPDF(ctx context.Context, pdfBytes []byte, filename string) (*ParsedConfirmation, error) {
 	if len(pdfBytes) == 0 {
 		return nil, errors.New("empty PDF payload")
@@ -99,25 +97,6 @@ func ParseConfirmationPDF(ctx context.Context, pdfBytes []byte, filename string)
 			telemetry.Log("error", "confirmation_pdf.llm_fallback", map[string]any{
 				"provider": "ollama",
 				"model":    model,
-				"error":    err.Error(),
-			})
-		}
-	}
-
-	if openaiKey := strings.TrimSpace(os.Getenv("OPENAI_API_KEY")); openaiKey != "" && strings.TrimSpace(extractedText) != "" {
-		if parsed, err := parseWithOpenAIText(ctx, openaiKey, extractedText); err == nil && parsed != nil {
-			normalizeParsedConfirmation(parsed)
-			parsed.ParserEngine = "openai-gpt-4o-mini"
-			telemetry.Log("info", "confirmation_pdf.parsed", map[string]any{
-				"provider":      "openai",
-				"parser_engine": parsed.ParserEngine,
-			})
-			return parsed, nil
-		} else if err != nil {
-			log.Printf("confirmation_pdf: openai failed for %q, falling back: %v", filename, err)
-			telemetry.Log("error", "confirmation_pdf.llm_fallback", map[string]any{
-				"provider": "openai",
-				"model":    "gpt-4o-mini",
 				"error":    err.Error(),
 			})
 		}
@@ -341,67 +320,6 @@ func parseWithOllamaText(ctx context.Context, text string) (*ParsedConfirmation,
 		return nil, cfg.model, err
 	}
 	return &out, cfg.model, nil
-}
-
-func parseWithOpenAIText(ctx context.Context, apiKey, text string) (*ParsedConfirmation, error) {
-	if len(text) > 24000 {
-		text = text[:24000]
-	}
-	reqBody := map[string]any{
-		"model": "gpt-4o-mini",
-		"response_format": map[string]string{
-			"type": "json_object",
-		},
-		"temperature": 0.1,
-		"messages": []map[string]string{
-			{"role": "system", "content": confirmationSystemPrompt},
-			{"role": "user", "content": text},
-		},
-	}
-	raw, err := json.Marshal(reqBody)
-	if err != nil {
-		return nil, err
-	}
-
-	httpClient := &http.Client{Timeout: 30 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.openai.com/v1/chat/completions", bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("OpenAI HTTP %d", resp.StatusCode)
-	}
-
-	var oaResp struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(body, &oaResp); err != nil || len(oaResp.Choices) == 0 {
-		return nil, errors.New("empty OpenAI response")
-	}
-
-	jsonText := stripJSONFences(oaResp.Choices[0].Message.Content)
-	var out ParsedConfirmation
-	if err := json.Unmarshal([]byte(jsonText), &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
 }
 
 func stripJSONFences(s string) string {
