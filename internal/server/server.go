@@ -85,9 +85,10 @@ func Run() {
 	}
 
 	// Public endpoints (Flight Search, Travel Data Lookup & OAuth Auth)
-	router.POST("/api/telemetry", apiHandler.ClientTelemetry)
-	router.POST("/api/llm/flights/search", apiHandler.LLMFlightSearch)
-	router.GET("/api/flights/lookup", apiHandler.LookupFlight)
+	router.GET("/healthz", api.Healthz)
+	router.POST("/api/telemetry", apiHandler.RateLimitTelemetry(), apiHandler.ClientTelemetry)
+	router.POST("/api/llm/flights/search", apiHandler.RateLimitLLMSearch(), apiHandler.LLMFlightSearch)
+	router.GET("/api/flights/lookup", apiHandler.RateLimitFlightLookup(), apiHandler.LookupFlight)
 	router.GET("/api/airports/search", apiHandler.SearchAirports)
 	router.GET("/api/airports/city/:code", apiHandler.CityAirports)
 	router.GET("/api/auth/google", apiHandler.OAuthStartProvider("google"))
@@ -123,7 +124,7 @@ func Run() {
 	bookingsGroup := router.Group("/api/bookings", apiHandler.RequireAuth())
 	bookingsGroup.GET("", apiHandler.ListBookings)
 	bookingsGroup.GET("/benefits", apiHandler.PreviewBookingBenefits)
-	bookingsGroup.POST("/parse-confirmation", apiHandler.ParseConfirmationPDF)
+	bookingsGroup.POST("/parse-confirmation", apiHandler.RateLimitParseConfirmation(), apiHandler.ParseConfirmationPDF)
 	bookingsGroup.GET("/:id/confirmation-pdf", apiHandler.GetBookingConfirmationPDF)
 	bookingsGroup.GET("/:id", apiHandler.GetBooking)
 	bookingsGroup.POST("", apiHandler.CreateBooking)

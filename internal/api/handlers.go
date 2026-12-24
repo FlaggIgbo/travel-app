@@ -222,9 +222,15 @@ func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.Loy
 type API struct {
 	DB         *db.DB
 	Sessions   session.Store
+	Counters   session.CounterStore
 	OAuth      *OAuthConfig
 	FlightClaw *flightclaw.Client
 	Storage    storage.Store
+}
+
+// Healthz handles GET /healthz as a dependency-free liveness check.
+func Healthz(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
 // ----------------------------------------------------------------------

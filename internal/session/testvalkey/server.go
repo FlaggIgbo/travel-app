@@ -2,6 +2,7 @@ package testvalkey
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,6 +18,136 @@ type entry struct {
 	expiresAt time.Time
 }
 
+type memoryStore struct {
+	mu   sync.Mutex
+	data map[string]entry
+}
+
+func (s *memoryStore) getLiveLocked(key string, now time.Time) (entry, bool) {
+	e, ok := s.data[key]
+	if !ok {
+		return entry{}, false
+	}
+	if !e.expiresAt.IsZero() && !now.Before(e.expiresAt) {
+		delete(s.data, key)
+		return entry{}, false
+	}
+	return e, true
+}
+
+func (s *memoryStore) set(key string, e entry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data[key] = e
+}
+
+func (s *memoryStore) get(key string) (entry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.getLiveLocked(key, time.Now())
+}
+
+func (s *memoryStore) del(keys []string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	deleted := 0
+	for _, k := range keys {
+		if _, ok := s.getLiveLocked(k, now); ok {
+			delete(s.data, k)
+			deleted++
+		}
+	}
+	return deleted
+}
+
+func (s *memoryStore) incr(key string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	e, ok := s.getLiveLocked(key, now)
+	var val int64
+	if ok {
+		parsed, err := strconv.ParseInt(e.value, 10, 64)
+		if err != nil {
+			return 0, errors.New("value is not an integer or out of range")
+		}
+		val = parsed
+	}
+	val++
+	e.value = strconv.FormatInt(val, 10)
+	if !ok {
+		e.expiresAt = time.Time{}
+	}
+	s.data[key] = e
+	return val, nil
+}
+
+func (s *memoryStore) pexpire(key string, ms int64) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	e, ok := s.getLiveLocked(key, now)
+	if !ok {
+		return 0
+	}
+	if ms <= 0 {
+		delete(s.data, key)
+		return 1
+	}
+	e.expiresAt = now.Add(time.Duration(ms) * time.Millisecond)
+	s.data[key] = e
+	return 1
+}
+
+func (s *memoryStore) pttl(key string) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	e, ok := s.getLiveLocked(key, now)
+	if !ok {
+		return -2
+	}
+	if e.expiresAt.IsZero() {
+		return -1
+	}
+	remaining := e.expiresAt.Sub(now).Milliseconds()
+	if remaining <= 0 {
+		delete(s.data, key)
+		return -2
+	}
+	return remaining
+}
+
+// evalFixedWindow executes the fixed-window INCR/PEXPIRE/PTTL Lua script atomically.
+func (s *memoryStore) evalFixedWindow(key string, windowMS int64) (int64, int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	e, ok := s.getLiveLocked(key, now)
+	var count int64
+	if !ok {
+		count = 1
+		e = entry{value: "1"}
+	} else {
+		val, err := strconv.ParseInt(e.value, 10, 64)
+		if err != nil {
+			return 0, 0, errors.New("value is not an integer or out of range")
+		}
+		count = val + 1
+		e.value = strconv.FormatInt(count, 10)
+	}
+	if count == 1 {
+		e.expiresAt = now.Add(time.Duration(windowMS) * time.Millisecond)
+	}
+	s.data[key] = e
+	var pttl int64 = -1
+	if !e.expiresAt.IsZero() {
+		pttl = e.expiresAt.Sub(now).Milliseconds()
+	}
+	return count, pttl, nil
+}
+
 // Start launches an in-process RESP2-compatible Valkey server on localhost for tests.
 func Start(t *testing.T) (string, func()) {
 	t.Helper()
@@ -25,8 +156,7 @@ func Start(t *testing.T) (string, func()) {
 		t.Fatalf("listen failed: %v", err)
 	}
 
-	var mu sync.Mutex
-	data := make(map[string]entry)
+	store := &memoryStore{data: make(map[string]entry)}
 
 	go func() {
 		for {
@@ -59,45 +189,99 @@ func Start(t *testing.T) (string, func()) {
 							continue
 						}
 						e := entry{value: args[2]}
-						for i := 3; i < len(args)-1; i++ {
-							if strings.EqualFold(args[i], "EX") {
-								if secs, err := strconv.Atoi(args[i+1]); err == nil && secs > 0 {
-									e.expiresAt = time.Now().Add(time.Duration(secs) * time.Second)
+						now := time.Now()
+						for i := 3; i < len(args); i++ {
+							switch strings.ToUpper(args[i]) {
+							case "EX":
+								if i+1 < len(args) {
+									if secs, err := strconv.Atoi(args[i+1]); err == nil && secs > 0 {
+										e.expiresAt = now.Add(time.Duration(secs) * time.Second)
+									}
+									i++
+								}
+							case "PX":
+								if i+1 < len(args) {
+									if ms, err := strconv.Atoi(args[i+1]); err == nil && ms > 0 {
+										e.expiresAt = now.Add(time.Duration(ms) * time.Millisecond)
+									}
+									i++
 								}
 							}
 						}
-						mu.Lock()
-						data[args[1]] = e
-						mu.Unlock()
+						store.set(args[1], e)
 						_, _ = io.WriteString(c, "+OK\r\n")
 					case "GET":
 						if len(args) < 2 {
 							_, _ = io.WriteString(c, "-ERR wrong number of arguments for 'get'\r\n")
 							continue
 						}
-						mu.Lock()
-						e, ok := data[args[1]]
-						if ok && !e.expiresAt.IsZero() && time.Now().After(e.expiresAt) {
-							delete(data, args[1])
-							ok = false
-						}
-						mu.Unlock()
+						e, ok := store.get(args[1])
 						if !ok {
 							_, _ = io.WriteString(c, "$-1\r\n")
 						} else {
 							_, _ = fmt.Fprintf(c, "$%d\r\n%s\r\n", len(e.value), e.value)
 						}
 					case "DEL":
-						deleted := 0
-						mu.Lock()
-						for _, k := range args[1:] {
-							if _, ok := data[k]; ok {
-								delete(data, k)
-								deleted++
-							}
-						}
-						mu.Unlock()
+						deleted := store.del(args[1:])
 						_, _ = fmt.Fprintf(c, ":%d\r\n", deleted)
+					case "INCR":
+						if len(args) < 2 {
+							_, _ = io.WriteString(c, "-ERR wrong number of arguments for 'incr'\r\n")
+							continue
+						}
+						val, err := store.incr(args[1])
+						if err != nil {
+							_, _ = fmt.Fprintf(c, "-ERR %s\r\n", err.Error())
+							continue
+						}
+						_, _ = fmt.Fprintf(c, ":%d\r\n", val)
+					case "PEXPIRE":
+						if len(args) < 3 {
+							_, _ = io.WriteString(c, "-ERR wrong number of arguments for 'pexpire'\r\n")
+							continue
+						}
+						ms, err := strconv.ParseInt(args[2], 10, 64)
+						if err != nil {
+							_, _ = io.WriteString(c, "-ERR value is not an integer or out of range\r\n")
+							continue
+						}
+						_, _ = fmt.Fprintf(c, ":%d\r\n", store.pexpire(args[1], ms))
+					case "PTTL":
+						if len(args) < 2 {
+							_, _ = io.WriteString(c, "-ERR wrong number of arguments for 'pttl'\r\n")
+							continue
+						}
+						_, _ = fmt.Fprintf(c, ":%d\r\n", store.pttl(args[1]))
+					case "EVAL":
+						if len(args) < 5 {
+							_, _ = io.WriteString(c, "-ERR wrong number of arguments for 'eval'\r\n")
+							continue
+						}
+						script := strings.ToLower(args[1])
+						if !strings.Contains(script, "incr") ||
+							!strings.Contains(script, "pexpire") ||
+							!strings.Contains(script, "pttl") {
+							_, _ = io.WriteString(c, "-ERR unsupported lua script\r\n")
+							continue
+						}
+						numkeys, err := strconv.Atoi(args[2])
+						if err != nil || numkeys != 1 || len(args) < 5 {
+							_, _ = io.WriteString(c, "-ERR unsupported lua script arguments\r\n")
+							continue
+						}
+						windowMS, err := strconv.ParseInt(args[4], 10, 64)
+						if err != nil || windowMS <= 0 {
+							_, _ = io.WriteString(c, "-ERR invalid window milliseconds\r\n")
+							continue
+						}
+						count, pttl, err := store.evalFixedWindow(args[3], windowMS)
+						if err != nil {
+							_, _ = fmt.Fprintf(c, "-ERR %s\r\n", err.Error())
+							continue
+						}
+						_, _ = fmt.Fprintf(c, "*2\r\n:%d\r\n:%d\r\n", count, pttl)
+					case "EVALSHA":
+						_, _ = io.WriteString(c, "-NOSCRIPT No matching script. Please use EVAL.\r\n")
 					case "QUIT":
 						_, _ = io.WriteString(c, "+OK\r\n")
 						return

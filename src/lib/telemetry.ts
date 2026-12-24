@@ -25,6 +25,7 @@ export function reportClientError(
         return;
       }
     }
+    // Fire-and-forget: the response (including 429) is intentionally ignored and never auto-retried.
     void fetch('/api/telemetry', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
