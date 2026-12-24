@@ -9,7 +9,7 @@ services:
 
     # Dockerfile handles: npm build, go build, seed, serve
     dockerfilePath: ./Dockerfile
-    healthCheckPath: /api/auth/me
+    healthCheckPath: /healthz
 
     envVars:
       - key: PORT

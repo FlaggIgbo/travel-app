@@ -32,7 +32,7 @@ It focuses CI E2E testing on the deployed lower environment (`https://travel-app
 
 Key implementation details:
 - Removed the `playwright-tests` job from `.github/workflows/ci.yml`, retaining `unit-tests` (Svelte typecheck + `go test -v ./...`) and `remote-e2e` (on `pull_request`).
-- `remote-e2e` polls `${PREVIEW_URL}/api/auth/me` (and `/` for `200`) up to 36 times (10s interval) before running `npm run test:e2e` with `PLAYWRIGHT_BASE_URL`.
+- `remote-e2e` polls `${PREVIEW_URL}/healthz` up to 36 times (10s interval) before running `npm run test:e2e` with `PLAYWRIGHT_BASE_URL`.
 - `playwright.config.ts` disables `webServer` when `PLAYWRIGHT_BASE_URL` is set and launches `./scripts/start-e2e-server.sh` on `127.0.0.1:18080` when run locally without `PLAYWRIGHT_BASE_URL`.
 
 ## Consequences

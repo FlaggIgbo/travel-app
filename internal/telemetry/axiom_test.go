@@ -117,11 +117,15 @@ func TestGinMiddlewareLogsAPIRoutesAndErrors(t *testing.T) {
 
 	r := gin.New()
 	r.Use(c.GinMiddleware())
+	r.GET("/healthz", func(ctx *gin.Context) {
+		ctx.Header("Cache-Control", "no-store")
+		ctx.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
 	r.GET("/api/ping", func(ctx *gin.Context) { ctx.JSON(http.StatusOK, gin.H{"ok": true}) })
 	r.GET("/assets/app.js", func(ctx *gin.Context) { ctx.String(http.StatusOK, "js") })
 	r.GET("/api/boom", func(ctx *gin.Context) { ctx.JSON(http.StatusInternalServerError, gin.H{"error": "boom"}) })
 
-	for _, path := range []string{"/api/ping", "/assets/app.js", "/api/boom"} {
+	for _, path := range []string{"/healthz", "/api/ping", "/assets/app.js", "/api/boom"} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		r.ServeHTTP(rec, req)
@@ -131,7 +135,7 @@ func TestGinMiddlewareLogsAPIRoutesAndErrors(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(gotBatch) != 2 {
-		t.Fatalf("expected 2 events (/api/ping and /api/boom, skipping static 200), got %d: %+v", len(gotBatch), gotBatch)
+		t.Fatalf("expected 2 events (/api/ping and /api/boom, skipping /healthz and static 200), got %d: %+v", len(gotBatch), gotBatch)
 	}
 	var sawBoomError bool
 	for _, ev := range gotBatch {

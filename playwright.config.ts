@@ -33,7 +33,7 @@ export default defineConfig({
     ? undefined
     : {
         command: './scripts/start-e2e-server.sh',
-        url: `${baseURL}/api/auth/me`,
+        url: `${baseURL}/healthz`,
         reuseExistingServer: false,
         timeout: 60_000,
         stdout: 'pipe',

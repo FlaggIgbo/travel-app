@@ -230,6 +230,7 @@ type API struct {
 
 // Healthz handles GET /healthz as a dependency-free liveness check.
 func Healthz(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 

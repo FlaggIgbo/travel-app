@@ -24,13 +24,13 @@ cleanup() {
 trap cleanup EXIT
 
 for _ in $(seq 1 40); do
-  if curl -fsS "${APP_URL}/api/auth/me" >/dev/null 2>&1; then
+  if curl -fsS "${APP_URL}/healthz" >/dev/null 2>&1; then
     break
   fi
   sleep 0.25
 done
 
-if ! curl -fsS "${APP_URL}/api/auth/me" >/dev/null 2>&1; then
+if ! curl -fsS "${APP_URL}/healthz" >/dev/null 2>&1; then
   echo "[screenshots] Server failed to start. Log:" >&2
   cat /tmp/travel-app-screenshots.log >&2
   exit 1
