@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -101,6 +102,7 @@ func (a *API) ParseConfirmationPDF(c *gin.Context) {
 
 	parsed, err := llm.ParseConfirmationPDF(c.Request.Context(), pdfBytes, originalName)
 	if err != nil {
+		a.deleteStoredConfirmationPDF(c.Request.Context(), user.ID, "", objectKey)
 		_ = c.Error(err)
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "Failed to parse confirmation PDF: " + err.Error()})
 		return
@@ -123,6 +125,7 @@ func (a *API) ParseConfirmationPDF(c *gin.Context) {
 
 	if autoCreate {
 		if parsed.Origin == "" || parsed.Destination == "" {
+			a.deleteStoredConfirmationPDF(c.Request.Context(), user.ID, "", objectKey)
 			c.JSON(http.StatusUnprocessableEntity, gin.H{
 				"error":  "Could not extract origin and destination automatically; please review and fill in the form.",
 				"parsed": parsed,
@@ -155,6 +158,7 @@ func (a *API) ParseConfirmationPDF(c *gin.Context) {
 		normalizeBookingTimestamps(&newBooking)
 		created, err := a.DB.CreateBooking(user.ID, newBooking)
 		if err != nil {
+			a.deleteStoredConfirmationPDF(c.Request.Context(), user.ID, "", objectKey)
 			_ = c.Error(err)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Parsed PDF but failed to save booking: " + err.Error()})
 			return
@@ -227,4 +231,30 @@ func (a *API) GetBookingConfirmationPDF(c *gin.Context) {
 	filename := sanitizePDFFilename(booking.ConfirmationPDFName)
 	c.Header("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, filename))
 	c.Data(http.StatusOK, contentType, data)
+}
+
+func (a *API) deleteStoredConfirmationPDF(ctx context.Context, userID, bookingID, pdfKey string) {
+	if a.Storage == nil {
+		return
+	}
+	cleanKey := strings.TrimLeft(strings.TrimSpace(pdfKey), "/")
+	if cleanKey == "" {
+		return
+	}
+	expectedPrefix := "users/" + userID + "/"
+	if !strings.HasPrefix(cleanKey, expectedPrefix) {
+		telemetry.Log("warn", "confirmation_pdf.delete_owner_prefix_mismatch", map[string]any{
+			"bookingId": bookingID,
+			"userId":    userID,
+		})
+		return
+	}
+	if err := a.Storage.DeleteObject(ctx, cleanKey); err != nil {
+		telemetry.Log("warn", "confirmation_pdf.delete_failed", map[string]any{
+			"bookingId": bookingID,
+			"userId":    userID,
+			"key":       cleanKey,
+			"error":     err.Error(),
+		})
+	}
 }
