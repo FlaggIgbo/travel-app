@@ -57,7 +57,7 @@ jobs:
           PREVIEW_URL: https://travel-app-pr-${{ github.event.pull_request.number }}.onrender.com
         run: |
           for i in $(seq 1 36); do
-            if curl -fsS "${PREVIEW_URL}/api/auth/me" >/dev/null 2>&1 || [ "$(curl -s -o /dev/null -w '%{http_code}' "${PREVIEW_URL}/")" = "200" ]; then
+            if curl -fsS "${PREVIEW_URL}/healthz" >/dev/null 2>&1; then
               echo "Render PR Preview is ready at ${PREVIEW_URL}"
               exit 0
             fi
