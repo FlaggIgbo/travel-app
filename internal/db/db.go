@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -299,6 +300,29 @@ func (d *DB) migrateExistingTables() error {
 		return fmt.Errorf("failed to create idx_bookings_trip_id: %w", err)
 	}
 
+	if err := d.ensureLLMUsageTable(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// ensureLLMUsageTable creates the chat_sessions table used to record LLM token usage and cost.
+func (d *DB) ensureLLMUsageTable() error {
+	if _, err := d.Exec(`
+		CREATE TABLE IF NOT EXISTS chat_sessions (
+			id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+			chat_session_id TEXT NOT NULL,
+			tokens_used INTEGER NOT NULL DEFAULT 0,
+			estimated_cost REAL NOT NULL DEFAULT 0.0,
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		)
+	`); err != nil {
+		return fmt.Errorf("failed to create chat_sessions: %w", err)
+	}
+	if _, err := d.Exec(`CREATE INDEX IF NOT EXISTS idx_chat_sessions_chat_session_id ON chat_sessions(chat_session_id)`); err != nil {
+		return fmt.Errorf("failed to create idx_chat_sessions_chat_session_id: %w", err)
+	}
 	return nil
 }
 
@@ -790,4 +814,53 @@ func (d *DB) DeleteBooking(userID, id string) error {
 	}
 
 	return nil
+}
+
+// LLMUsageRecord captures token consumption and estimated cost for an LLM chat/request session.
+type LLMUsageRecord struct {
+	ID            string    `json:"id"`
+	ChatSessionID string    `json:"chatSessionId"`
+	TokensUsed    int       `json:"tokensUsed"`
+	EstimatedCost float64   `json:"estimatedCost"`
+	CreatedAt     time.Time `json:"createdAt"`
+}
+
+// RecordLLMUsage logs an LLM invocation's token usage and estimated cost to the chat_sessions table.
+// It is a no-op when the receiver is nil so callers can run without a database.
+func (d *DB) RecordLLMUsage(ctx context.Context, chatSessionID string, tokensUsed int, estimatedCost float64) error {
+	if d == nil || d.DB == nil {
+		return nil
+	}
+	_, err := d.ExecContext(ctx, `
+		INSERT INTO chat_sessions (id, chat_session_id, tokens_used, estimated_cost)
+		VALUES (?, ?, ?, ?)
+	`, uuid.New().String(), chatSessionID, tokensUsed, estimatedCost)
+	return err
+}
+
+// GetLLMUsageBySession returns all recorded LLM usage rows for a chat session, oldest first.
+func (d *DB) GetLLMUsageBySession(ctx context.Context, chatSessionID string) ([]LLMUsageRecord, error) {
+	if d == nil || d.DB == nil {
+		return nil, nil
+	}
+	rows, err := d.QueryContext(ctx, `
+		SELECT id, chat_session_id, tokens_used, estimated_cost, created_at
+		FROM chat_sessions
+		WHERE chat_session_id = ?
+		ORDER BY created_at ASC
+	`, chatSessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var records []LLMUsageRecord
+	for rows.Next() {
+		var r LLMUsageRecord
+		if err := rows.Scan(&r.ID, &r.ChatSessionID, &r.TokensUsed, &r.EstimatedCost, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		records = append(records, r)
+	}
+	return records, rows.Err()
 }

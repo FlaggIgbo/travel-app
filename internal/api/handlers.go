@@ -249,6 +249,9 @@ func Healthz(c *gin.Context) {
 //  2. Stream tokens via Server-Sent Events (SSE) or WebSockets when LLM is generating reasoning.
 //  3. Save user search history and preferred airports to session or database.
 func (a *API) LLMFlightSearch(c *gin.Context) {
+	if a.DB != nil {
+		llm.SetUsageRecorder(a.DB)
+	}
 	var req llm.LLMSearchRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid flight search parameters: " + err.Error()})
@@ -256,7 +259,13 @@ func (a *API) LLMFlightSearch(c *gin.Context) {
 	}
 
 	searcher := a.flightClawSearcherForRequest(c)
-	resp, err := llm.ExecuteLLMFlightSearchWithSearcher(c.Request.Context(), req, searcher)
+
+	searchCtx := c.Request.Context()
+	if user, ok := currentUser(c); ok {
+		searchCtx = llm.WithChatSessionID(searchCtx, "flight-search:"+user.ID)
+	}
+
+	resp, err := llm.ExecuteLLMFlightSearchWithSearcher(searchCtx, req, searcher)
 	if err != nil {
 		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "LLM search failed: " + err.Error()})

@@ -126,3 +126,14 @@ CREATE TABLE IF NOT EXISTS user_payment_cards (
 );
 
 CREATE INDEX IF NOT EXISTS idx_user_cards_user_id ON user_payment_cards(user_id);
+
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+    chat_session_id TEXT NOT NULL,
+    tokens_used INTEGER NOT NULL DEFAULT 0,
+    estimated_cost REAL NOT NULL DEFAULT 0.0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_chat_session_id ON chat_sessions(chat_session_id);
+
