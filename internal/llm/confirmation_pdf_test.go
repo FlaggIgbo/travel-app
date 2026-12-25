@@ -199,8 +199,8 @@ func TestParseConfirmationPDFProductionFallsBackToOllamaCloudBeforeRegex(t *test
 	if err != nil {
 		t.Fatalf("ParseConfirmationPDF failed: %v", err)
 	}
-	if geminiCalls != 1 {
-		t.Fatalf("expected 1 Gemini attempt, got %d", geminiCalls)
+	if geminiCalls != 3 {
+		t.Fatalf("expected 3 Gemini attempts (1 initial + 2 retries on temporary 503 error), got %d", geminiCalls)
 	}
 	if ollamaCalls != 1 {
 		t.Fatalf("expected 1 Ollama Cloud fallback attempt, got %d", ollamaCalls)

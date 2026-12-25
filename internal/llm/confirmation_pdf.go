@@ -3,13 +3,10 @@ package llm
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
-	"net/http"
 	"os"
 	"regexp"
 	"strconv"
@@ -45,63 +42,78 @@ type ParsedConfirmation struct {
 	ParserEngine     string  `json:"parserEngine"`
 }
 
-// ParseConfirmationPDF extracts travel booking details from a PDF confirmation.
-// Resolution order:
-//   - Production (ENV=production):
-//     1. Gemini multimodal API (if GEMINI_API_KEY is set) — reads raw PDF bytes directly.
-//     2. Ollama Cloud API (/api/chat, if OLLAMA_API_KEY is set) — reads extracted PDF text.
-//     3. Pure-Go PDF text extractor + deterministic confirmation parser (offline fallback).
-//   - Local development & lower environments (ENV!=production):
-//     1. Ollama API (/api/chat) — uses Ollama Cloud (gemma4:31b) when OLLAMA_API_KEY is set,
-//     or local Docker Ollama (lfm3) otherwise.
-//     2. Pure-Go PDF text extractor + deterministic confirmation parser (offline fallback).
+// confirmationSchema enforces which fields must come back from the LLM gateway.
+var confirmationSchema = &JSONSchema{
+	Type:        "object",
+	Description: "Extracted travel reservation details from confirmation documents",
+	Properties: map[string]Property{
+		"type":             {Type: "string", Description: "flight|train|bus|hotel|airbnb|homestay"},
+		"tripType":         {Type: "string", Description: "oneway|roundtrip|multicity"},
+		"confirmationCode": {Type: "string", Description: "Confirmation code or record locator"},
+		"carrier":          {Type: "string", Description: "Carrier or airline name"},
+		"vehicleNumber":    {Type: "string", Description: "Flight number, train number, or vehicle number"},
+		"origin":           {Type: "string", Description: "3-letter IATA code if flight, else station/city"},
+		"originName":       {Type: "string", Description: "Origin airport or city name"},
+		"destination":      {Type: "string", Description: "3-letter IATA code if flight, else station/city"},
+		"destinationName":  {Type: "string", Description: "Destination airport or city name"},
+		"departureTime":    {Type: "string", Description: "YYYY-MM-DD HH:MM (24-hour local time)"},
+		"arrivalTime":      {Type: "string", Description: "YYYY-MM-DD HH:MM (24-hour local time)"},
+		"seat":             {Type: "string", Description: "Seat assignment"},
+		"cabinClass":       {Type: "string", Description: "Economy|Premium Economy|Business|First"},
+		"bookingClass":     {Type: "string", Description: "1-letter fare code like Q, Y, J"},
+		"passengerName":    {Type: "string", Description: "Passenger full name"},
+		"price":            {Type: "number", Description: "Total reservation price"},
+		"currency":         {Type: "string", Description: "Currency code e.g. USD"},
+		"status":           {Type: "string", Description: "confirmed|cancelled|pending"},
+		"notes":            {Type: "string", Description: "Ticket number or notes"},
+	},
+	Required: []string{
+		"type",
+		"confirmationCode",
+		"carrier",
+		"origin",
+		"destination",
+	},
+}
+
+// ParseConfirmationPDF extracts travel booking details from a PDF confirmation using the LLM gateway.
+// Fallback order:
+//   - Production: Gemini multimodal (PDF bytes) -> Ollama Cloud (PDF text) -> Pure-Go deterministic parser
+//   - Non-production: Ollama (Cloud or local) -> Pure-Go deterministic parser
 func ParseConfirmationPDF(ctx context.Context, pdfBytes []byte, filename string) (*ParsedConfirmation, error) {
 	if len(pdfBytes) == 0 {
 		return nil, errors.New("empty PDF payload")
 	}
 
-	isProduction := strings.EqualFold(strings.TrimSpace(os.Getenv("ENV")), "production")
-	if isProduction {
-		if geminiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); geminiKey != "" {
-			if parsed, model, err := parseWithGeminiPDF(ctx, geminiKey, pdfBytes); err == nil && parsed != nil {
-				normalizeParsedConfirmation(parsed)
-				parsed.ParserEngine = model
-				telemetry.Log("info", "confirmation_pdf.parsed", map[string]any{
-					"provider":      "gemini",
-					"parser_engine": parsed.ParserEngine,
-				})
-				return parsed, nil
-			} else if err != nil {
-				log.Printf("confirmation_pdf: gemini (model=%s) failed for %q, falling back: %v", model, filename, err)
-				telemetry.Log("error", "confirmation_pdf.llm_fallback", map[string]any{
-					"provider": "gemini",
-					"model":    model,
-					"error":    err.Error(),
-				})
-			}
+	extractedText := ExtractPDFText(pdfBytes)
+
+	gw := DefaultGateway()
+	req := GatewayRequest{
+		SystemPrompt: confirmationSystemPrompt,
+		Prompt:       extractedText,
+		PDFData:      pdfBytes,
+		Schema:       confirmationSchema,
+	}
+
+	resp, err := gw.Execute(ctx, req)
+	if err == nil && resp != nil && len(resp.RawJSON) > 0 {
+		var out ParsedConfirmation
+		if unmarshalErr := json.Unmarshal(resp.RawJSON, &out); unmarshalErr == nil {
+			normalizeParsedConfirmation(&out)
+			out.ParserEngine = resp.Engine
+			telemetry.Log("info", "confirmation_pdf.parsed", map[string]any{
+				"provider":      resp.Provider,
+				"parser_engine": out.ParserEngine,
+			})
+			return &out, nil
 		}
 	}
 
-	extractedText := ExtractPDFText(pdfBytes)
-
-	shouldTryOllama := !isProduction || strings.TrimSpace(os.Getenv("OLLAMA_API_KEY")) != ""
-	if shouldTryOllama && strings.TrimSpace(extractedText) != "" {
-		if parsed, model, err := parseWithOllamaText(ctx, extractedText); err == nil && parsed != nil {
-			normalizeParsedConfirmation(parsed)
-			parsed.ParserEngine = "ollama-" + model
-			telemetry.Log("info", "confirmation_pdf.parsed", map[string]any{
-				"provider":      "ollama",
-				"parser_engine": parsed.ParserEngine,
-			})
-			return parsed, nil
-		} else if err != nil {
-			log.Printf("confirmation_pdf: ollama (model=%s) failed for %q, falling back: %v", model, filename, err)
-			telemetry.Log("error", "confirmation_pdf.llm_fallback", map[string]any{
-				"provider": "ollama",
-				"model":    model,
-				"error":    err.Error(),
-			})
-		}
+	if err != nil {
+		log.Printf("confirmation_pdf: gateway failed for %q, falling back: %v", filename, err)
+		telemetry.Log("error", "confirmation_pdf.llm_fallback", map[string]any{
+			"error": err.Error(),
+		})
 	}
 
 	parsed := parseConfirmationFromText(extractedText, filename)
@@ -149,77 +161,21 @@ func resolveGeminiModel() string {
 var geminiAPIBaseURL = "https://generativelanguage.googleapis.com/v1beta/models"
 
 func parseWithGeminiPDF(ctx context.Context, apiKey string, pdfBytes []byte) (*ParsedConfirmation, string, error) {
-	model := resolveGeminiModel()
-	endpoint := fmt.Sprintf("%s/%s:generateContent?key=%s", strings.TrimRight(geminiAPIBaseURL, "/"), model, apiKey)
-
-	reqBody := map[string]any{
-		"contents": []map[string]any{
-			{
-				"role": "user",
-				"parts": []map[string]any{
-					{"text": confirmationSystemPrompt},
-					{
-						"inlineData": map[string]string{
-							"mimeType": "application/pdf",
-							"data":     base64.StdEncoding.EncodeToString(pdfBytes),
-						},
-					},
-				},
-			},
-		},
-		"generationConfig": map[string]any{
-			"responseMimeType": "application/json",
-			"temperature":      0.1,
-		},
-	}
-	raw, err := json.Marshal(reqBody)
+	p := NewGeminiProvider(apiKey, nil)
+	res, err := p.Execute(ctx, GatewayRequest{
+		SystemPrompt: confirmationSystemPrompt,
+		PDFData:      pdfBytes,
+		Schema:       confirmationSchema,
+	})
 	if err != nil {
-		return nil, model, err
+		return nil, p.Model(), err
 	}
-
-	httpClient := &http.Client{Timeout: 30 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
-	if err != nil {
-		return nil, model, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, model, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return nil, model, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, model, fmt.Errorf("Gemini HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	var gemResp struct {
-		Candidates []struct {
-			Content struct {
-				Parts []struct {
-					Text string `json:"text"`
-				} `json:"parts"`
-			} `json:"content"`
-		} `json:"candidates"`
-	}
-	if err := json.Unmarshal(body, &gemResp); err != nil {
-		return nil, model, err
-	}
-	if len(gemResp.Candidates) == 0 || len(gemResp.Candidates[0].Content.Parts) == 0 {
-		return nil, model, errors.New("empty Gemini response")
-	}
-
-	jsonText := stripJSONFences(gemResp.Candidates[0].Content.Parts[0].Text)
 	var out ParsedConfirmation
-	if err := json.Unmarshal([]byte(jsonText), &out); err != nil {
-		return nil, model, err
+	cleaned := []byte(stripJSONFences(res.Content))
+	if err := json.Unmarshal(cleaned, &out); err != nil {
+		return nil, p.Model(), err
 	}
-	return &out, model, nil
+	return &out, p.Model(), nil
 }
 
 type ollamaConfig struct {
@@ -257,73 +213,21 @@ func resolveOllamaConfig() ollamaConfig {
 }
 
 func parseWithOllamaText(ctx context.Context, text string) (*ParsedConfirmation, string, error) {
-	cfg := resolveOllamaConfig()
-	if len(text) > 8000 {
-		text = text[:8000]
-	}
-
-	reqBody := map[string]any{
-		"model":  cfg.model,
-		"stream": false,
-		"think":  false,
-		"format": "json",
-		"options": map[string]any{
-			"temperature": 0.1,
-			"num_ctx":     8192,
-			"num_predict": 512,
-		},
-		"messages": []map[string]string{
-			{"role": "system", "content": confirmationSystemPrompt},
-			{"role": "user", "content": text},
-		},
-	}
-	raw, err := json.Marshal(reqBody)
+	p := NewOllamaProvider(nil)
+	res, err := p.Execute(ctx, GatewayRequest{
+		SystemPrompt: confirmationSystemPrompt,
+		Prompt:       text,
+		Schema:       confirmationSchema,
+	})
 	if err != nil {
-		return nil, cfg.model, err
+		return nil, p.Model(), err
 	}
-
-	httpClient := &http.Client{Timeout: 90 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.baseURL+"/api/chat", bytes.NewReader(raw))
-	if err != nil {
-		return nil, cfg.model, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if cfg.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.apiKey)
-	}
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, cfg.model, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return nil, cfg.model, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, cfg.model, fmt.Errorf("Ollama HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	var ollamaResp struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
-	}
-	if err := json.Unmarshal(body, &ollamaResp); err != nil {
-		return nil, cfg.model, err
-	}
-	if strings.TrimSpace(ollamaResp.Message.Content) == "" {
-		return nil, cfg.model, errors.New("empty Ollama response")
-	}
-
-	jsonText := stripJSONFences(ollamaResp.Message.Content)
 	var out ParsedConfirmation
-	if err := json.Unmarshal([]byte(jsonText), &out); err != nil {
-		return nil, cfg.model, err
+	cleaned := []byte(stripJSONFences(res.Content))
+	if err := json.Unmarshal(cleaned, &out); err != nil {
+		return nil, p.Model(), err
 	}
-	return &out, cfg.model, nil
+	return &out, p.Model(), nil
 }
 
 func stripJSONFences(s string) string {
