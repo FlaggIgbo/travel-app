@@ -36,6 +36,43 @@ def set_viewport(driver: webdriver.Chrome, width: int, height: int, mobile: bool
     )
 
 
+def js_click(driver: webdriver.Chrome, element) -> None:
+    """Scroll into view and click via JS; immune to overlays, toasts, and animations."""
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
+    driver.execute_script("arguments[0].click();", element)
+
+
+def reset_trip_covered_nights(driver: webdriver.Chrome) -> None:
+    """Clear any pre-existing covered nights so dismissal captures start from a clean slate.
+
+    Repeated runs previously churned leftover covered nights (a failed run left one
+    behind, which made the `covered-remove` wait in step 2f time out on the next
+    run). Runs through the authenticated browser session via fetch so no extra
+    HTTP client dependency is needed.
+    """
+    cleared = driver.execute_script(
+        """
+        return (async () => {
+          const cleared = [];
+          const res = await fetch('/api/trips', { credentials: 'same-origin' });
+          if (!res.ok) return cleared;
+          const data = await res.json();
+          for (const trip of data.trips || []) {
+            for (const date of trip.coveredNights || []) {
+              await fetch(
+                `/api/trips/${trip.id}/covered-nights/${encodeURIComponent(date)}`,
+                { method: 'DELETE', credentials: 'same-origin' }
+              );
+              cleared.push(`${trip.id}:${date}`);
+            }
+          }
+          return cleared;
+        })();
+        """
+    )
+    print(f"[screenshots] Reset covered-night state ({len(cleared)} cleared)")
+
+
 def capture_suite(
     driver: webdriver.Chrome,
     wait: WebDriverWait,
@@ -77,6 +114,9 @@ def capture_suite(
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".bookings-page")))
     time.sleep(0.8)
     driver.save_screenshot(str(pages_dir / "02c-bookings-authenticated.png"))
+
+    # Reset leftover covered-night state so 2f always starts from a clean slate
+    reset_trip_covered_nights(driver)
 
     # 2d. Expand a booking with a seat map (Amtrak Acela) and capture seatmap panel
     acela_cards = driver.find_elements(
@@ -122,14 +162,13 @@ def capture_suite(
 
     # 2f. Dismiss an uncovered night to capture covered-night persistence UI, then undo it
     dismiss_btn = trip_card.find_element(By.CSS_SELECTOR, ".btn-dismiss-night")
-    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", dismiss_btn)
-    dismiss_btn.click()
+    js_click(driver, dismiss_btn)
     wait.until(
         lambda d: trip_card.find_elements(By.CSS_SELECTOR, ".covered-nights-row")
     )
     time.sleep(0.3)
     driver.save_screenshot(str(pages_dir / "02f-bookings-trips-timeline-covered-night.png"))
-    trip_card.find_element(By.CSS_SELECTOR, ".covered-remove").click()
+    js_click(driver, trip_card.find_element(By.CSS_SELECTOR, ".covered-remove"))
     wait.until(
         lambda d: not trip_card.find_elements(By.CSS_SELECTOR, ".covered-nights-row")
     )
