@@ -10,7 +10,11 @@
     clearSessionUser,
   } from '$lib/auth.svelte';
   import { reportClientError } from '$lib/telemetry';
-  import { parseRetryAfterSeconds, tooManyRequestsMessage } from '$lib/rateLimit';
+  import {
+    parseRetryAfterSeconds,
+    tooManyRequestsMessage,
+    temporarilyUnavailableMessage
+  } from '$lib/rateLimit';
 
   // State
   let bookings = $state<Booking[]>([]);
@@ -181,6 +185,8 @@
         const errData = await res.json().catch(() => ({}));
         if (res.status === 429) {
           leg.lookupError = tooManyRequestsMessage(parseRetryAfterSeconds(res, errData));
+        } else if (res.status === 503) {
+          leg.lookupError = temporarilyUnavailableMessage(parseRetryAfterSeconds(res, errData));
         } else if (res.status === 404) {
           leg.lookupError = 'Airline code not recognized.';
         }
@@ -348,6 +354,8 @@
         const errData = await res.json().catch(() => ({}));
         if (res.status === 429) {
           flightLookupError = tooManyRequestsMessage(parseRetryAfterSeconds(res, errData));
+        } else if (res.status === 503) {
+          flightLookupError = temporarilyUnavailableMessage(parseRetryAfterSeconds(res, errData));
         } else if (res.status === 404) {
           flightLookupError = 'Airline code not recognized — enter details manually below.';
         }

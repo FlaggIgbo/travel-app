@@ -17,3 +17,10 @@ export function tooManyRequestsMessage(retryAfterSeconds: number): string {
     : 1;
   return `Too many requests. Try again in ${seconds} seconds`;
 }
+
+export function temporarilyUnavailableMessage(retryAfterSeconds: number): string {
+  const seconds = Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 1
+    ? Math.ceil(retryAfterSeconds)
+    : 5;
+  return `Search is temporarily unavailable. Try again in ${seconds} seconds`;
+}

@@ -30,15 +30,15 @@ type Airline struct {
 
 // FlightLookupResult represents inferred flight details from an airline code / flight number.
 type FlightLookupResult struct {
-	AirlineCode     string `json:"airlineCode"`
-	AirlineName     string `json:"airlineName"`
-	FlightNumber    string `json:"flightNumber"`
-	Origin          string `json:"origin"`
-	OriginName      string `json:"originName"`
-	OriginCity      string `json:"originCity"`
-	Destination     string `json:"destination"`
-	DestinationName string `json:"destinationName"`
-	DestinationCity string `json:"destinationCity"`
+	AirlineCode         string `json:"airlineCode"`
+	AirlineName         string `json:"airlineName"`
+	FlightNumber        string `json:"flightNumber"`
+	Origin              string `json:"origin"`
+	OriginName          string `json:"originName"`
+	OriginCity          string `json:"originCity"`
+	Destination         string `json:"destination"`
+	DestinationName     string `json:"destinationName"`
+	DestinationCity     string `json:"destinationCity"`
 	DepartureTime       string `json:"departureTime"`
 	ArrivalTime         string `json:"arrivalTime"`
 	OriginTimezone      string `json:"originTimezone,omitempty"`
@@ -46,7 +46,7 @@ type FlightLookupResult struct {
 	AircraftType        string `json:"aircraftType,omitempty"`
 	AircraftName        string `json:"aircraftName,omitempty"`
 	DurationMinutes     int    `json:"durationMinutes"`
-	Source          string `json:"source"`
+	Source              string `json:"source"`
 }
 
 type knownFlightSchedule struct {
@@ -318,6 +318,57 @@ func GetAirport(code string) (Airport, bool) {
 	return globalGetAirport(upper)
 }
 
+// GetAirline returns the airline metadata for a 2-letter IATA carrier code.
+func GetAirline(code string) (Airline, bool) {
+	al, ok := airlines[strings.ToUpper(strings.TrimSpace(code))]
+	return al, ok
+}
+
+// IsAirportHubForCarrier returns true if airport is a designated hub for the given airline code.
+func IsAirportHubForCarrier(airlineCode, airportCode string) bool {
+	al, ok := airlines[strings.ToUpper(strings.TrimSpace(airlineCode))]
+	if !ok {
+		return false
+	}
+	cleanAp := strings.ToUpper(strings.TrimSpace(airportCode))
+	for _, h := range al.Hubs {
+		if h == cleanAp {
+			return true
+		}
+	}
+	return false
+}
+
+// AirportHubScore computes a priority score for an airport. If preferredAirlines is provided,
+// it gives high weight (+10) to airports that are hubs for those carriers. It also awards points
+// for being a major airline hub in the global network.
+func AirportHubScore(airportCode string, preferredAirlines []string) int {
+	cleanAp := strings.ToUpper(strings.TrimSpace(airportCode))
+	if cleanAp == "" {
+		return 0
+	}
+	score := 0
+	for _, pref := range preferredAirlines {
+		if IsAirportHubForCarrier(pref, cleanAp) {
+			score += 10
+		}
+	}
+	for _, al := range airlines {
+		for _, h := range al.Hubs {
+			if h == cleanAp {
+				score += 2
+				break
+			}
+		}
+	}
+	return score
+}
+
+// AirportPairHubScore computes a joint priority score for an origin-destination pair.
+func AirportPairHubScore(orig, dst string, preferredAirlines []string) int {
+	return AirportHubScore(orig, preferredAirlines) + AirportHubScore(dst, preferredAirlines)
+}
+
 // LookupFlight infers airline, origin/destination airports & cities, and departure/arrival times
 // from an airline code or flight number (e.g. "DL 112", "DL112", or "DL").
 func LookupFlight(rawCode string, now time.Time) (FlightLookupResult, bool) {
@@ -356,21 +407,21 @@ func LookupFlight(rawCode string, now time.Time) (FlightLookupResult, bool) {
 	arrTime := depTime.Add(time.Duration(sched.DurationMinutes) * time.Minute)
 
 	return FlightLookupResult{
-		AirlineCode:     airline.Code,
-		AirlineName:     airline.Name,
-		FlightNumber:    fmt.Sprintf("%s %s", airline.Code, flightNum),
-		Origin:          sched.Origin,
-		OriginName:      formatAirportDisplay(originAp, sched.Origin),
-		OriginCity:      originAp.City,
-		Destination:     sched.Destination,
-		DestinationName: formatAirportDisplay(destAp, sched.Destination),
-		DestinationCity: destAp.City,
+		AirlineCode:         airline.Code,
+		AirlineName:         airline.Name,
+		FlightNumber:        fmt.Sprintf("%s %s", airline.Code, flightNum),
+		Origin:              sched.Origin,
+		OriginName:          formatAirportDisplay(originAp, sched.Origin),
+		OriginCity:          originAp.City,
+		Destination:         sched.Destination,
+		DestinationName:     formatAirportDisplay(destAp, sched.Destination),
+		DestinationCity:     destAp.City,
 		DepartureTime:       depTime.Format("2006-01-02 15:04"),
 		ArrivalTime:         arrTime.Format("2006-01-02 15:04"),
 		OriginTimezone:      AirportTimezoneLabel("", sched.Origin),
 		DestinationTimezone: AirportTimezoneLabel("", sched.Destination),
 		DurationMinutes:     sched.DurationMinutes,
-		Source:          "OpenFlights / OpenTravelData / flightsfrom",
+		Source:              "OpenFlights / OpenTravelData / flightsfrom",
 	}, true
 }
 

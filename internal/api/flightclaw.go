@@ -11,7 +11,9 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"travel-app/internal/llm"
 	"travel-app/internal/session"
 	"travel-app/internal/telemetry"
+	"travel-app/internal/traveldata"
 )
 
 const (
@@ -95,6 +98,9 @@ func (m *memoryKVStore) DeleteValue(key string) error {
 var fallbackKV = &memoryKVStore{}
 
 func (a *API) kvStore() session.KVStore {
+	if a.KV != nil {
+		return a.KV
+	}
 	if kv, ok := a.Sessions.(session.KVStore); ok && kv != nil {
 		return kv
 	}
@@ -426,6 +432,138 @@ func (a *API) flightClawSearcherForRequest(c *gin.Context) llm.FlightSearcher {
 	}
 }
 
+const (
+	flightClawLegCacheKeyPrefix       = "flightclaw_leg:"
+	defaultFlightClawPromptCallBudget = 4
+	defaultFlightClawPromptTimeCap    = 20 * time.Second
+	flightClawPerLegTimeout           = 8 * time.Second
+)
+
+// errFlightSearchBudgetExhausted is returned when a prompt exhausts its FlightClaw call budget.
+var errFlightSearchBudgetExhausted = errors.New("flight search call budget exhausted")
+
+// flightSearchBudget enforces a hard per-prompt FlightClaw call budget plus a wall-clock
+// time cap so a multi-date / multi-airport scenario cannot fan out unbounded.
+type flightSearchBudget struct {
+	mu        sync.Mutex
+	maxCalls  int
+	usedCalls int
+	deadline  time.Time
+}
+
+func newFlightSearchBudget(maxCalls int, timeCap time.Duration) *flightSearchBudget {
+	if maxCalls <= 0 {
+		maxCalls = defaultFlightClawPromptCallBudget
+	}
+	if timeCap <= 0 {
+		timeCap = defaultFlightClawPromptTimeCap
+	}
+	return &flightSearchBudget{
+		maxCalls: maxCalls,
+		deadline: time.Now().Add(timeCap),
+	}
+}
+
+func (b *flightSearchBudget) TryAcquire() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.usedCalls >= b.maxCalls {
+		return false
+	}
+	b.usedCalls++
+	return true
+}
+
+func (b *flightSearchBudget) CallsMade() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.usedCalls
+}
+
+func (b *flightSearchBudget) TimeLeft() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return time.Until(b.deadline)
+}
+
+func (b *flightSearchBudget) Remaining() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rem := b.maxCalls - b.usedCalls
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
+func flightLegCacheKey(orig, dest, depDate, retDate, cabin string, adults int, directOnly bool) string {
+	raw := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v",
+		strings.ToUpper(strings.TrimSpace(orig)),
+		strings.ToUpper(strings.TrimSpace(dest)),
+		strings.TrimSpace(depDate),
+		strings.TrimSpace(retDate),
+		strings.ToLower(strings.TrimSpace(cabin)),
+		adults,
+		directOnly,
+	)
+	sum := sha256.Sum256([]byte(raw))
+	return flightClawLegCacheKeyPrefix + hex.EncodeToString(sum[:12])
+}
+
+func (s *flightClawRequestSearcher) searchLeg(ctx context.Context, fc *flightclaw.Client, tok *flightclaw.Token, p flightclaw.SearchParams, directOnly bool, budget *flightSearchBudget) ([]flightclaw.FlightOffer, error) {
+	legKey := flightLegCacheKey(p.Origin, p.Destination, p.DepartureDate, p.ReturnDate, p.CabinClass, p.Adults, directOnly)
+	kv := s.api.kvStore()
+	if kv != nil {
+		cached, err := kv.GetValue(legKey)
+		if err != nil {
+			return nil, fmt.Errorf("%w: leg cache read failed: %v", llm.ErrCacheUnavailable, err)
+		}
+		if cached != "" {
+			var offers []flightclaw.FlightOffer
+			if jsonErr := json.Unmarshal([]byte(cached), &offers); jsonErr == nil && len(offers) > 0 {
+				telemetry.Log("info", "flightclaw.leg_cache_hit", map[string]any{
+					"origin":      p.Origin,
+					"destination": p.Destination,
+					"offer_count": len(offers),
+				})
+				return offers, nil
+			}
+		}
+	}
+
+	if budget != nil && !budget.TryAcquire() {
+		return nil, errFlightSearchBudgetExhausted
+	}
+
+	// Give each leg a bounded slice of the remaining prompt time cap.
+	legCtx := ctx
+	if budget != nil {
+		remaining := budget.TimeLeft()
+		if remaining <= 0 {
+			return nil, context.DeadlineExceeded
+		}
+		perLeg := flightClawPerLegTimeout
+		if remaining < perLeg {
+			perLeg = remaining
+		}
+		var cancel context.CancelFunc
+		legCtx, cancel = context.WithTimeout(ctx, perLeg)
+		defer cancel()
+	}
+
+	offers, err := fc.SearchFlights(legCtx, tok.AccessToken, p)
+	if err != nil {
+		return nil, err
+	}
+
+	if kv != nil && len(offers) > 0 {
+		if raw, err := json.Marshal(offers); err == nil {
+			_ = kv.SetValue(legKey, string(raw), flightClawSearchCacheTTL)
+		}
+	}
+	return offers, nil
+}
+
 func flightSearchCacheKey(intent *llm.FlightSearchIntent) string {
 	raw := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v|%d|%d",
 		strings.ToUpper(intent.Origin),
@@ -444,10 +582,17 @@ func flightSearchCacheKey(intent *llm.FlightSearchIntent) string {
 
 func (s *flightClawRequestSearcher) Search(ctx context.Context, intent *llm.FlightSearchIntent) ([]llm.FlightResult, error) {
 	cacheKey := flightSearchCacheKey(intent)
-	if cached, err := s.api.kvStore().GetValue(cacheKey); err == nil && cached != "" {
-		var results []llm.FlightResult
-		if err := json.Unmarshal([]byte(cached), &results); err == nil && len(results) > 0 {
-			return results, nil
+	kv := s.api.kvStore()
+	if kv != nil {
+		cached, err := kv.GetValue(cacheKey)
+		if err != nil {
+			return nil, fmt.Errorf("%w: leg cache read failed: %v", llm.ErrCacheUnavailable, err)
+		}
+		if cached != "" {
+			var results []llm.FlightResult
+			if err := json.Unmarshal([]byte(cached), &results); err == nil && len(results) > 0 {
+				return results, nil
+			}
 		}
 	}
 
@@ -467,24 +612,40 @@ func (s *flightClawRequestSearcher) Search(ctx context.Context, intent *llm.Flig
 		params.MaxConnections = &zero
 	}
 
+	callBudget := defaultFlightClawPromptCallBudget
+	if envBudget := os.Getenv("FLIGHTCLAW_PROMPT_BUDGET"); envBudget != "" {
+		if b, err := strconv.Atoi(envBudget); err == nil && b > 0 {
+			callBudget = b
+		}
+	}
+	timeCap := defaultFlightClawPromptTimeCap
+	if envTime := os.Getenv("FLIGHTCLAW_TIME_CAP_SECS"); envTime != "" {
+		if s, err := strconv.Atoi(envTime); err == nil && s > 0 {
+			timeCap = time.Duration(s) * time.Second
+		}
+	}
+
 	searchStart := time.Now()
 	searchCtx := ctx
 	var cancel context.CancelFunc
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		searchCtx, cancel = context.WithTimeout(ctx, flightClawSearchTimeout)
+		searchCtx, cancel = context.WithTimeout(ctx, timeCap)
 		defer cancel()
 	}
+	budget := newFlightSearchBudget(callBudget, timeCap)
 
-	offers, err := fc.SearchFlights(searchCtx, tok.AccessToken, params)
-	isTimeout := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
-	if !isTimeout && (err != nil || len(offers) == 0) && (len(intent.OriginAirports) > 1 || len(intent.DestinationAirports) > 1) {
-		// If FlightClaw rejected a metro code (e.g. NYC/CHI) or returned 0 offers,
-		// fan out across constituent airports (e.g. JFK/LGA/EWR x ORD/MDW) in parallel
-		// only if we did not already time out against FlightClaw.
-		if fanOffers, fanErr := s.searchConstituentAirports(searchCtx, fc, s.tok, intent, params); fanErr == nil && len(fanOffers) > 0 {
+	// Step 1: Prefer metro-code / primary route search first (e.g. CHI -> NYC)
+	offers, err := s.searchLeg(searchCtx, fc, tok, params, intent.DirectOnly, budget)
+	isTimeout := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || searchCtx.Err() != nil
+	hasConstituents := len(intent.OriginAirports) > 1 || len(intent.DestinationAirports) > 1
+
+	// Step 2: If metro-code search returned 0 offers or failed, prune smartly under hard budget across constituent hubs
+	if !isTimeout && (err != nil || len(offers) == 0) && hasConstituents {
+		fanOffers, fanErr := s.searchConstituentAirports(searchCtx, fc, s.tok, intent, params, budget)
+		if fanErr == nil && len(fanOffers) > 0 {
 			offers = fanOffers
 			err = nil
-		} else if fanErr != nil {
+		} else if fanErr != nil && !errors.Is(fanErr, errFlightSearchBudgetExhausted) {
 			elapsed := time.Since(searchStart)
 			log.Printf("flightclaw: constituent fan-out %s->%s failed after %s: %v", intent.Origin, intent.Destination, elapsed.Round(time.Millisecond), fanErr)
 			telemetry.Log("error", "flightclaw.fanout_failed", map[string]any{
@@ -512,24 +673,25 @@ func (s *flightClawRequestSearcher) Search(ctx context.Context, intent *llm.Flig
 		return nil, err
 	}
 	elapsed := time.Since(searchStart)
-	log.Printf("flightclaw: search %s->%s completed with %d offer(s) in %s", intent.Origin, intent.Destination, len(offers), elapsed.Round(time.Millisecond))
+	log.Printf("flightclaw: search %s->%s completed with %d offer(s) in %s (calls made: %d)", intent.Origin, intent.Destination, len(offers), elapsed.Round(time.Millisecond), budget.CallsMade())
 	telemetry.Log("info", "flightclaw.search_completed", map[string]any{
 		"origin":      intent.Origin,
 		"destination": intent.Destination,
 		"offer_count": len(offers),
+		"calls_made":  budget.CallsMade(),
 		"duration_ms": float64(elapsed.Microseconds()) / 1000.0,
 	})
 
 	results := offersToFlightResults(offers, intent)
-	if len(results) > 0 {
+	if len(results) > 0 && kv != nil {
 		if raw, err := json.Marshal(results); err == nil {
-			_ = s.api.kvStore().SetValue(cacheKey, string(raw), flightClawSearchCacheTTL)
+			_ = kv.SetValue(cacheKey, string(raw), flightClawSearchCacheTTL)
 		}
 	}
 	return results, nil
 }
 
-func (s *flightClawRequestSearcher) searchConstituentAirports(ctx context.Context, fc *flightclaw.Client, tok *flightclaw.Token, intent *llm.FlightSearchIntent, base flightclaw.SearchParams) ([]flightclaw.FlightOffer, error) {
+func (s *flightClawRequestSearcher) searchConstituentAirports(ctx context.Context, fc *flightclaw.Client, tok *flightclaw.Token, intent *llm.FlightSearchIntent, base flightclaw.SearchParams, budget *flightSearchBudget) ([]flightclaw.FlightOffer, error) {
 	origins := intent.OriginAirports
 	if len(origins) == 0 {
 		origins = []string{intent.Origin}
@@ -538,56 +700,96 @@ func (s *flightClawRequestSearcher) searchConstituentAirports(ctx context.Contex
 	if len(dests) == 0 {
 		dests = []string{intent.Destination}
 	}
-	// Cap constituent fan-out to at most 3 origins x 2 destinations to stay responsive.
-	if len(origins) > 3 {
-		origins = origins[:3]
-	}
-	if len(dests) > 2 {
-		dests = dests[:2]
-	}
 
-	type pairResult struct {
-		offers []flightclaw.FlightOffer
-		err    error
+	type airportPair struct {
+		origin string
+		dest   string
+		score  int
 	}
-	pairs := make([][2]string, 0, len(origins)*len(dests))
+	pairs := make([]airportPair, 0, len(origins)*len(dests))
 	for _, o := range origins {
 		for _, d := range dests {
 			if strings.EqualFold(o, d) {
 				continue
 			}
-			pairs = append(pairs, [2]string{o, d})
+			score := traveldata.AirportPairHubScore(o, d, intent.PreferredAirlines)
+			pairs = append(pairs, airportPair{origin: o, dest: d, score: score})
 		}
 	}
 	if len(pairs) == 0 {
 		return nil, nil
 	}
 
-	ch := make(chan pairResult, len(pairs))
-	var wg sync.WaitGroup
-	for _, p := range pairs {
-		wg.Add(1)
-		go func(orig, dst string) {
-			defer wg.Done()
-			pParams := base
-			pParams.Origin = orig
-			pParams.Destination = dst
-			res, err := fc.SearchFlights(ctx, tok.AccessToken, pParams)
-			ch <- pairResult{offers: res, err: err}
-		}(p[0], p[1])
-	}
-	wg.Wait()
-	close(ch)
+	// Sort pairs descending by carrier hub priority score (prefer AA hubs like ORD for AA, etc.)
+	sort.SliceStable(pairs, func(i, j int) bool {
+		return pairs[i].score > pairs[j].score
+	})
 
 	seen := make(map[string]bool)
 	var merged []flightclaw.FlightOffer
 	var lastErr error
-	for pr := range ch {
-		if pr.err != nil {
-			lastErr = pr.err
+
+	for _, p := range pairs {
+		if ctx.Err() != nil {
+			break
+		}
+		// Respect the per-prompt time cap before spending another FlightClaw call.
+		if budget != nil && budget.TimeLeft() <= 0 {
+			telemetry.Log("warn", "flightclaw.time_cap_pruning", map[string]any{
+				"origin":      p.origin,
+				"destination": p.dest,
+				"calls_made":  budget.CallsMade(),
+			})
+			break
+		}
+		// If leg is cached, retrieve without consuming call budget
+		legKey := flightLegCacheKey(p.origin, p.dest, base.DepartureDate, base.ReturnDate, base.CabinClass, base.Adults, intent.DirectOnly)
+		kv := s.api.kvStore()
+		if kv != nil {
+			cached, err := kv.GetValue(legKey)
+			if err != nil {
+				return nil, fmt.Errorf("%w: leg cache read failed: %v", llm.ErrCacheUnavailable, err)
+			}
+			if cached != "" {
+				var cachedOffers []flightclaw.FlightOffer
+				if jsonErr := json.Unmarshal([]byte(cached), &cachedOffers); jsonErr == nil && len(cachedOffers) > 0 {
+					for _, o := range cachedOffers {
+						key := o.ID
+						if key == "" {
+							key = fmt.Sprintf("%s|%s|%s|%s|%.2f", o.FlightNumber, o.Origin, o.Destination, o.DepartureTime, o.Price)
+						}
+						if !seen[key] {
+							seen[key] = true
+							merged = append(merged, o)
+						}
+					}
+					continue
+				}
+			}
+		}
+
+		// If uncached and call budget is exhausted, stop fan-out to stay within budget
+		if budget != nil && budget.Remaining() <= 0 {
+			telemetry.Log("warn", "flightclaw.budget_exhausted_pruning", map[string]any{
+				"origin":      p.origin,
+				"destination": p.dest,
+				"calls_made":  budget.CallsMade(),
+			})
+			break
+		}
+
+		pParams := base
+		pParams.Origin = p.origin
+		pParams.Destination = p.dest
+		legOffers, legErr := s.searchLeg(ctx, fc, tok, pParams, intent.DirectOnly, budget)
+		if legErr != nil {
+			if errors.Is(legErr, errFlightSearchBudgetExhausted) {
+				break
+			}
+			lastErr = legErr
 			continue
 		}
-		for _, o := range pr.offers {
+		for _, o := range legOffers {
 			key := o.ID
 			if key == "" {
 				key = fmt.Sprintf("%s|%s|%s|%s|%.2f", o.FlightNumber, o.Origin, o.Destination, o.DepartureTime, o.Price)

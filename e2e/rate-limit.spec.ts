@@ -35,6 +35,34 @@ test.describe('Rate limit client feedback', () => {
     expect(calls).toBe(1);
   });
 
+  test('flight search surfaces 503 when the cache/limiter store is unavailable', async ({ page }) => {
+    await page.route('**/api/auth/flightclaw/status**', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ connected: true, status: 'connected' }),
+      })
+    );
+    let calls = 0;
+    await page.route('**/api/llm/flights/search', async (route) => {
+      calls++;
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        headers: { 'Retry-After': '5' },
+        body: JSON.stringify({ error: 'Rate limit or cache temporarily unavailable', retryAfter: 5 }),
+      });
+    });
+
+    await page.goto('/');
+    await expect(page.locator('.fc-status-pill.connected')).toBeVisible();
+    await page.locator('.deal-card').first().click();
+    await expect(page.locator('.error-banner')).toContainText(
+      'Search is temporarily unavailable. Try again in 5 seconds'
+    );
+    expect(calls).toBe(1);
+  });
+
   test('flight lookup shows 429 retry time and does not auto-retry', async ({ page }) => {
     await page.goto('/bookings');
     await page.locator('.auth-gate-actions button', { hasText: 'Continue with Google' }).click();

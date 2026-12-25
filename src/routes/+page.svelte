@@ -9,7 +9,11 @@
     setFlightClawStatus
   } from '$lib/auth.svelte';
   import { reportClientError } from '$lib/telemetry';
-  import { parseRetryAfterSeconds, tooManyRequestsMessage } from '$lib/rateLimit';
+  import {
+    parseRetryAfterSeconds,
+    tooManyRequestsMessage,
+    temporarilyUnavailableMessage
+  } from '$lib/rateLimit';
 
   // Types
   interface FlightResult {
@@ -634,6 +638,9 @@
         const errData = await res.json().catch(() => ({}));
         if (res.status === 429) {
           throw new Error(tooManyRequestsMessage(parseRetryAfterSeconds(res, errData)));
+        }
+        if (res.status === 503) {
+          throw new Error(temporarilyUnavailableMessage(parseRetryAfterSeconds(res, errData)));
         }
         throw new Error(errData.error || `HTTP error ${res.status}`);
       }

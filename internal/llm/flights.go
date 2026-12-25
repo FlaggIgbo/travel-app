@@ -2,6 +2,9 @@ package llm
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -11,6 +14,40 @@ import (
 
 	"travel-app/internal/traveldata"
 )
+
+// KVStore defines key-value caching operations used by LLM flight search pipelines.
+type KVStore interface {
+	GetValue(key string) (string, error)
+	SetValue(key, value string, ttl time.Duration) error
+}
+
+type kvStoreContextKey struct{}
+
+// WithKVStore attaches a KVStore (e.g. Valkey) to the context for prompt and search caching.
+func WithKVStore(ctx context.Context, kv KVStore) context.Context {
+	return context.WithValue(ctx, kvStoreContextKey{}, kv)
+}
+
+func kvStoreFromContext(ctx context.Context) KVStore {
+	if ctx == nil {
+		return nil
+	}
+	if kv, ok := ctx.Value(kvStoreContextKey{}).(KVStore); ok && kv != nil {
+		return kv
+	}
+	return nil
+}
+
+const (
+	searchReadingCachePrefix = "search_reading:"
+	searchReadingCacheTTL    = 60 * time.Second
+)
+
+func searchReadingCacheKey(prompt string) string {
+	clean := strings.ToLower(strings.TrimSpace(prompt))
+	sum := sha256.Sum256([]byte(clean))
+	return searchReadingCachePrefix + hex.EncodeToString(sum[:12])
+}
 
 // FlightResult represents a single flight offer.
 type FlightResult struct {
@@ -45,18 +82,18 @@ type FlightSearchIntent struct {
 	DestinationCity     string   `json:"destinationCity,omitempty"`
 	DestinationAirports []string `json:"destinationAirports,omitempty"`
 	DepartureDate       string   `json:"departureDate"`
-	ReturnDate        string   `json:"returnDate,omitempty"`
-	CabinClass        string   `json:"cabinClass"`
-	TripType          string   `json:"tripType"` // "roundtrip", "oneway"
-	MaxPrice          float64  `json:"maxPrice,omitempty"`
-	DirectOnly        bool     `json:"directOnly"`
-	Passengers        int      `json:"passengers,omitempty"`
-	CarryOnBags       int      `json:"carryOnBags,omitempty"`
-	CheckedBags       int      `json:"checkedBags,omitempty"`
-	PreferredAirlines []string `json:"preferredAirlines,omitempty"`
-	MaxStops          int      `json:"maxStops,omitempty"`
-	FlexibleDates     bool     `json:"flexibleDates"`
-	RawPrompt         string   `json:"rawPrompt"`
+	ReturnDate          string   `json:"returnDate,omitempty"`
+	CabinClass          string   `json:"cabinClass"`
+	TripType            string   `json:"tripType"` // "roundtrip", "oneway"
+	MaxPrice            float64  `json:"maxPrice,omitempty"`
+	DirectOnly          bool     `json:"directOnly"`
+	Passengers          int      `json:"passengers,omitempty"`
+	CarryOnBags         int      `json:"carryOnBags,omitempty"`
+	CheckedBags         int      `json:"checkedBags,omitempty"`
+	PreferredAirlines   []string `json:"preferredAirlines,omitempty"`
+	MaxStops            int      `json:"maxStops,omitempty"`
+	FlexibleDates       bool     `json:"flexibleDates"`
+	RawPrompt           string   `json:"rawPrompt"`
 }
 
 // LLMSearchRequest is the input payload for an AI flight search.
@@ -90,6 +127,10 @@ type LLMSearchResponse struct {
 // ErrSearcherUnauthorized indicates the user's live flight provider token is expired or revoked.
 var ErrSearcherUnauthorized = errors.New("flight searcher unauthorized")
 
+// ErrCacheUnavailable indicates the shared Valkey cache could not be reached, so
+// request budgets and cached readings could not be enforced.
+var ErrCacheUnavailable = errors.New("search cache unavailable")
+
 // FlightSearcher fetches live flight candidates for a parsed search intent.
 type FlightSearcher interface {
 	Search(ctx context.Context, intent *FlightSearchIntent) ([]FlightResult, error)
@@ -101,6 +142,7 @@ type FlightSearcher interface {
 
 // ParseNaturalLanguagePrompt analyzes free-form user text and converts it into
 // structured flight search parameters (FlightSearchIntent).
+// Repeated readings of identical search text are cached in Valkey for 60 seconds.
 //
 // TODO(llm-parser):
 //  1. Connect to an LLM provider (e.g. Google Gemini 1.5/2.0 Flash or OpenAI GPT-4o-mini).
@@ -108,11 +150,46 @@ type FlightSearcher interface {
 //     - Extract departure and destination cities/airports.
 //     - Resolve colloquial names (e.g. "NYC" -> ["JFK", "EWR", "LGA"], "Tokyo" -> ["HND", "NRT"]).
 //     - Resolve relative dates (e.g. "next Friday", "in 2 weeks", "Memorial Day weekend")
-//       against current wall-clock reference time.
+//     against current wall-clock reference time.
 //     - Parse budget caps ("under $800"), cabin constraints ("business class"),
-//       and layover tolerances.
+//     and layover tolerances.
 //  3. Validate extracted fields and set safe defaults when optional fields are omitted.
 func ParseNaturalLanguagePrompt(ctx context.Context, prompt string) (*FlightSearchIntent, error) {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" {
+		return parsePromptText(prompt), nil
+	}
+
+	kv := kvStoreFromContext(ctx)
+	var cacheKey string
+	if kv != nil {
+		cacheKey = searchReadingCacheKey(trimmed)
+		cached, err := kv.GetValue(cacheKey)
+		if err != nil {
+			return nil, fmt.Errorf("%w: search reading read failed: %v", ErrCacheUnavailable, err)
+		}
+		if cached != "" {
+			var cachedIntent FlightSearchIntent
+			if err := json.Unmarshal([]byte(cached), &cachedIntent); err == nil {
+				return &cachedIntent, nil
+			}
+		}
+	}
+
+	intent := parsePromptText(trimmed)
+
+	if kv != nil && cacheKey != "" {
+		if raw, err := json.Marshal(intent); err == nil {
+			if setErr := kv.SetValue(cacheKey, string(raw), searchReadingCacheTTL); setErr != nil {
+				return nil, fmt.Errorf("%w: search reading write failed: %v", ErrCacheUnavailable, setErr)
+			}
+		}
+	}
+
+	return intent, nil
+}
+
+func parsePromptText(prompt string) *FlightSearchIntent {
 	intent := &FlightSearchIntent{
 		RawPrompt:     prompt,
 		CabinClass:    "Economy",
@@ -168,7 +245,7 @@ func ParseNaturalLanguagePrompt(ctx context.Context, prompt string) (*FlightSear
 		intent.Destination = "LHR"
 	}
 
-	return intent, nil
+	return intent
 }
 
 // SearchAirlineAggregators queries external flight data sources (Skyscanner,
