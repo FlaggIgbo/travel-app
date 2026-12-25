@@ -48,6 +48,10 @@ func TestExecuteLLMFlightSearchWithSearcher_PropagatesBagsToKayakURL(t *testing.
 }
 
 func TestExecuteLLMFlightSearchWithSearcher_AISearchRespectsOneWay(t *testing.T) {
+	t.Setenv("ENV", "production")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("OLLAMA_API_KEY", "")
+
 	resp, err := ExecuteLLMFlightSearchWithSearcher(context.Background(), LLMSearchRequest{
 		Prompt:        "flights from NYC to ORD on 2026-12-19",
 		Origin:        "NYC",

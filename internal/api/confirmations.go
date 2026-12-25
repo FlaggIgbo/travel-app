@@ -100,7 +100,13 @@ func (a *API) ParseConfirmationPDF(c *gin.Context) {
 		objectKey = ""
 	}
 
-	parsed, err := llm.ParseConfirmationPDF(c.Request.Context(), pdfBytes, originalName)
+	if a.DB != nil {
+		llm.SetUsageRecorder(a.DB)
+	}
+
+	// Attribute LLM token usage/cost for this parse to the user's confirmation-import session.
+	parseCtx := llm.WithChatSessionID(c.Request.Context(), "confirmation-import:"+user.ID)
+	parsed, err := llm.ParseConfirmationPDF(parseCtx, pdfBytes, originalName)
 	if err != nil {
 		a.deleteStoredConfirmationPDF(c.Request.Context(), user.ID, "", objectKey)
 		_ = c.Error(err)

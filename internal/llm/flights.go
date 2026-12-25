@@ -98,6 +98,7 @@ type FlightSearchIntent struct {
 
 // LLMSearchRequest is the input payload for an AI flight search.
 type LLMSearchRequest struct {
+	ChatSessionID string  `json:"chatSessionId,omitempty"`
 	Prompt        string  `json:"prompt"`
 	Origin        string  `json:"origin,omitempty"`
 	Destination   string  `json:"destination,omitempty"`
@@ -137,27 +138,56 @@ type FlightSearcher interface {
 }
 
 // ----------------------------------------------------------------------
-// LLM Pipeline Function Stubs & TODOs
+// LLM Pipeline Schema & Prompt Parsing
 // ----------------------------------------------------------------------
 
+const (
+	// flightParseAttemptTimeout bounds a single provider attempt when parsing a search prompt.
+	flightParseAttemptTimeout = 20 * time.Second
+	// flightParseBudget bounds all attempts + retries before falling back to heuristics.
+	flightParseBudget = 45 * time.Second
+)
+
+const flightSearchSystemPrompt = `You parse natural language flight search queries into structured search criteria.
+Return ONLY a valid JSON object with the requested schema keys (use empty string "" or 0 if unknown).
+- Extract 3-letter IATA airport or metro codes for origin and destination (e.g. NYC, JFK, LHR, SFO, ORD).
+- Set tripType to "oneway" if the user mentions one-way or only specifies departure; otherwise "roundtrip".
+- Dates must be in YYYY-MM-DD format.
+- Set cabinClass to "Economy", "Premium Economy", "Business", or "First".`
+
+var flightSearchIntentSchema = &JSONSchema{
+	Type:        "object",
+	Description: "Structured flight search parameters parsed from natural language query",
+	Properties: map[string]Property{
+		"origin":          {Type: "string", Description: "3-letter IATA origin airport or metro code (e.g. JFK, SFO, LON)"},
+		"originCity":      {Type: "string", Description: "City name of departure (e.g. New York, London)"},
+		"destination":     {Type: "string", Description: "3-letter IATA destination airport or metro code (e.g. LHR, LAX, TYO)"},
+		"destinationCity": {Type: "string", Description: "City name of arrival (e.g. London, Los Angeles)"},
+		"departureDate":   {Type: "string", Description: "Departure date in YYYY-MM-DD format"},
+		"returnDate":      {Type: "string", Description: "Return date in YYYY-MM-DD format (empty if oneway)"},
+		"cabinClass":      {Type: "string", Description: "Economy|Premium Economy|Business|First"},
+		"tripType":        {Type: "string", Description: "oneway|roundtrip"},
+		"maxPrice":        {Type: "number", Description: "Maximum budget or price cap in USD (0 if none)"},
+		"directOnly":      {Type: "boolean", Description: "True if nonstop / direct only"},
+		"passengers":      {Type: "integer", Description: "Number of passengers"},
+	},
+	Required: []string{
+		"origin",
+		"destination",
+		"departureDate",
+		"cabinClass",
+		"tripType",
+	},
+}
+
 // ParseNaturalLanguagePrompt analyzes free-form user text and converts it into
-// structured flight search parameters (FlightSearchIntent).
+// structured flight search parameters (FlightSearchIntent) using the LLM gateway
+// with JSON schema enforcement. Falls back to deterministic heuristic parsing if LLM is unavailable.
 // Repeated readings of identical search text are cached in Valkey for 60 seconds.
-//
-// TODO(llm-parser):
-//  1. Connect to an LLM provider (e.g. Google Gemini 1.5/2.0 Flash or OpenAI GPT-4o-mini).
-//  2. Provide system prompt with schema enforcement (Structured Outputs / JSON Mode):
-//     - Extract departure and destination cities/airports.
-//     - Resolve colloquial names (e.g. "NYC" -> ["JFK", "EWR", "LGA"], "Tokyo" -> ["HND", "NRT"]).
-//     - Resolve relative dates (e.g. "next Friday", "in 2 weeks", "Memorial Day weekend")
-//     against current wall-clock reference time.
-//     - Parse budget caps ("under $800"), cabin constraints ("business class"),
-//     and layover tolerances.
-//  3. Validate extracted fields and set safe defaults when optional fields are omitted.
 func ParseNaturalLanguagePrompt(ctx context.Context, prompt string) (*FlightSearchIntent, error) {
 	trimmed := strings.TrimSpace(prompt)
 	if trimmed == "" {
-		return parsePromptText(prompt), nil
+		return parseNaturalLanguagePromptFallback(prompt), nil
 	}
 
 	kv := kvStoreFromContext(ctx)
@@ -170,13 +200,13 @@ func ParseNaturalLanguagePrompt(ctx context.Context, prompt string) (*FlightSear
 		}
 		if cached != "" {
 			var cachedIntent FlightSearchIntent
-			if err := json.Unmarshal([]byte(cached), &cachedIntent); err == nil {
+			if unmarshalErr := json.Unmarshal([]byte(cached), &cachedIntent); unmarshalErr == nil {
 				return &cachedIntent, nil
 			}
 		}
 	}
 
-	intent := parsePromptText(trimmed)
+	intent := parsePromptWithGateway(ctx, trimmed)
 
 	if kv != nil && cacheKey != "" {
 		if raw, err := json.Marshal(intent); err == nil {
@@ -189,7 +219,79 @@ func ParseNaturalLanguagePrompt(ctx context.Context, prompt string) (*FlightSear
 	return intent, nil
 }
 
-func parsePromptText(prompt string) *FlightSearchIntent {
+// parsePromptWithGateway runs the schema-enforced LLM parse and falls back to the
+// deterministic heuristic parser when the provider is unavailable or returns invalid JSON.
+func parsePromptWithGateway(ctx context.Context, prompt string) *FlightSearchIntent {
+	sessionID := chatSessionIDFromContext(ctx)
+	gw := DefaultGateway()
+
+	// Bound the whole parse (attempts + retries) so flight search stays responsive;
+	// the deterministic heuristic parser is the fallback if the budget is exhausted.
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, flightParseBudget)
+		defer cancel()
+	}
+
+	req := GatewayRequest{
+		ChatSessionID: sessionID,
+		SystemPrompt:  flightSearchSystemPrompt,
+		Prompt:        prompt,
+		Schema:        flightSearchIntentSchema,
+		Timeout:       flightParseAttemptTimeout,
+	}
+
+	resp, err := gw.Execute(ctx, req)
+	if err == nil && resp != nil && len(resp.RawJSON) > 0 {
+		var intent FlightSearchIntent
+		if unmarshalErr := json.Unmarshal(resp.RawJSON, &intent); unmarshalErr == nil {
+			intent.RawPrompt = prompt
+			normalizeFlightSearchIntent(&intent, prompt)
+			return &intent
+		}
+	}
+
+	// Fallback to deterministic heuristic parser if LLM provider is unavailable or fails
+	return parseNaturalLanguagePromptFallback(prompt)
+}
+
+func normalizeFlightSearchIntent(intent *FlightSearchIntent, prompt string) {
+	if intent == nil {
+		return
+	}
+	lower := strings.ToLower(prompt)
+	if strings.Contains(lower, "one-way") || strings.Contains(lower, "one way") || strings.Contains(lower, "oneway") {
+		intent.TripType = "oneway"
+		intent.ReturnDate = ""
+	}
+	if intent.CabinClass == "" {
+		intent.CabinClass = "Economy"
+	}
+	if intent.TripType == "" {
+		if intent.ReturnDate == "" {
+			intent.TripType = "oneway"
+		} else {
+			intent.TripType = "roundtrip"
+		}
+	}
+	if intent.DepartureDate == "" {
+		intent.DepartureDate = time.Now().AddDate(0, 1, 0).Format("2006-01-02")
+	}
+	if intent.TripType == "roundtrip" && intent.ReturnDate == "" {
+		intent.ReturnDate = time.Now().AddDate(0, 1, 7).Format("2006-01-02")
+	}
+	if intent.Passengers <= 0 {
+		intent.Passengers = 1
+	}
+	if intent.Origin == "" {
+		intent.Origin = "JFK"
+	}
+	if intent.Destination == "" {
+		intent.Destination = "LHR"
+	}
+}
+
+func parseNaturalLanguagePromptFallback(prompt string) *FlightSearchIntent {
 	intent := &FlightSearchIntent{
 		RawPrompt:     prompt,
 		CabinClass:    "Economy",
@@ -347,6 +449,9 @@ func ExecuteLLMFlightSearch(ctx context.Context, req LLMSearchRequest) (*LLMSear
 
 // ExecuteLLMFlightSearchWithSearcher orchestrates prompt parsing -> live searcher (with mock fallback) -> ranking.
 func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchRequest, searcher FlightSearcher) (*LLMSearchResponse, error) {
+	if req.ChatSessionID != "" {
+		ctx = WithChatSessionID(ctx, req.ChatSessionID)
+	}
 	var intent *FlightSearchIntent
 	var err error
 

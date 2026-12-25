@@ -470,3 +470,30 @@ func TestRoundTripAndMultiCitySegments(t *testing.T) {
 		t.Fatalf("unexpected multicity update: %+v", updated)
 	}
 }
+
+func TestRecordLLMUsage(t *testing.T) {
+	database, cleanup := openTestDB(t)
+	defer cleanup()
+
+	sessionID := "test-session-123"
+	if err := database.RecordLLMUsage(t.Context(), sessionID, 150, 0.00045); err != nil {
+		t.Fatalf("RecordLLMUsage failed: %v", err)
+	}
+	if err := database.RecordLLMUsage(t.Context(), sessionID, 200, 0.00060); err != nil {
+		t.Fatalf("RecordLLMUsage second record failed: %v", err)
+	}
+
+	records, err := database.GetLLMUsageBySession(t.Context(), sessionID)
+	if err != nil {
+		t.Fatalf("GetLLMUsageBySession failed: %v", err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("expected 2 usage records, got %d", len(records))
+	}
+	if records[0].ChatSessionID != sessionID || records[0].TokensUsed != 150 || records[0].EstimatedCost != 0.00045 {
+		t.Fatalf("unexpected record 0: %+v", records[0])
+	}
+	if records[1].ChatSessionID != sessionID || records[1].TokensUsed != 200 || records[1].EstimatedCost != 0.00060 {
+		t.Fatalf("unexpected record 1: %+v", records[1])
+	}
+}

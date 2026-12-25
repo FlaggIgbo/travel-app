@@ -82,6 +82,10 @@ func TestDeleteStoredConfirmationPDF_EnforcesOwnerPrefix(t *testing.T) {
 }
 
 func TestParseConfirmationPDF_AutoCreateFailureCleansUpUploadedPDF(t *testing.T) {
+	t.Setenv("ENV", "production")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("OLLAMA_API_KEY", "")
+
 	gin.SetMode(gin.TestMode)
 	store := newSpyStorage()
 	a := &API{Storage: store}

@@ -1,10 +1,10 @@
-# [ADR-0012] Short-Term Valkey Caches and Per-Prompt FlightClaw Call Budgets
+# [ADR-0013] Short-Term Valkey Caches and Per-Prompt FlightClaw Call Budgets
 
 ## Metadata
 - **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: Ogechukwu Flagg-Igbo
-- **Related**: [ADR-0011](./0011-atomic-valkey-rate-limiting.md) (fixed-window Valkey counters), [ADR-0009](./0009-aiven-valkey-sessions.md) (Valkey as sole session store), [ADR-0006](./0006-flightaware-and-opentraveldata-flight-lookup.md) (FlightAware live lookup), PR #35
+- **Related**: [ADR-0011](./0011-atomic-valkey-rate-limiting.md) (fixed-window Valkey counters), [ADR-0012](./0012-internal-llm-gateway.md) (internal LLM gateway the prompt reading cache fronts), [ADR-0009](./0009-aiven-valkey-sessions.md) (Valkey as sole session store), [ADR-0006](./0006-flightaware-and-opentraveldata-flight-lookup.md) (FlightAware live lookup), PR #41
 
 ---
 
@@ -109,6 +109,6 @@ Cache keys are derived from a SHA-256 of normalized, uppercased inputs, so no ra
 - [ADR-0011](./0011-atomic-valkey-rate-limiting.md) — atomic fixed-window Valkey counters
 - `internal/api/flightclaw.go` (`flightSearchBudget`, `searchLeg`, `searchConstituentAirports`)
 - `internal/api/traveldata.go` (`flightStatusCacheKey`, `LookupFlight`)
-- `internal/llm/flights.go` (`WithKVStore`, `ParseNaturalLanguagePrompt` reading cache)
+- `internal/llm/flights.go` (`WithKVStore`, `ParseNaturalLanguagePrompt` reading cache around `parsePromptWithGateway`)
 - `internal/traveldata/traveldata.go` (`AirportPairHubScore`)
 - `src/lib/rateLimit.ts`, `tests/rateLimit.test.mjs`
