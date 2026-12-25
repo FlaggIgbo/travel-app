@@ -13,6 +13,8 @@
     options?: RouteOption[];
   }
 
+  import { reportClientError } from '$lib/telemetry';
+
   let input = $state('');
   let loading = $state(false);
   let messages = $state<ChatMessage[]>([
@@ -131,28 +133,17 @@
       };
     }
 
+    // No canned route matched: report to telemetry so fallback usage is observable,
+    // and ask the user to rephrase instead of fabricating routing options.
+    reportClientError(
+      'client.route_finder_unmatched_question',
+      `No sample route matched question: "${question.trim().slice(0, 120)}"`,
+      'warn'
+    );
+
     return {
-      text: `Here are recommended routing options for "${question.trim()}":`,
-      options: [
-        {
-          mode: 'Direct Flight',
-          summary: 'Fastest for distances over 400 miles / 650 km',
-          duration: '1h 30m – 4h flight',
-          estimatedCost: '$120 – $380'
-        },
-        {
-          mode: 'Intercity Rail',
-          summary: 'Best city-center convenience for regional corridors',
-          duration: '2h – 5h',
-          estimatedCost: '$45 – $160'
-        },
-        {
-          mode: 'Express Bus',
-          summary: 'Most budget-friendly option with flexible departures',
-          duration: '3h – 7h',
-          estimatedCost: '$20 – $60'
-        }
-      ]
+      text: 'I can\'t understand your question. Please try asking travel-specific questions like "Best way from NYC to Boston?"',
+      options: []
     };
   }
 
@@ -223,11 +214,11 @@
       {#each messages as msg (msg.id)}
         <div class="message-row" class:user={msg.role === 'user'} class:assistant={msg.role === 'assistant'}>
           <div class="message-bubble">
-            <div class="message-role">{msg.role === 'user' ? 'You' : 'AI Route Assistant'}</div>
+            <div class="message-role">{msg.role === 'user' ? 'You' : 'Route Assistant'}</div>
             <p class="message-text">{msg.text}</p>
 
             {#if msg.options && msg.options.length > 0}
-              <div class="options-grid">
+              <div class="options-grid sample-options">
                 {#each msg.options as opt}
                   <div class="option-card">
                     <div class="option-mode">{opt.mode}</div>
@@ -236,6 +227,7 @@
                       <span>⏱ {opt.duration}</span>
                       <span>💵 {opt.estimatedCost}</span>
                     </div>
+                    <span class="sample-badge">Sample data — not live pricing</span>
                   </div>
                 {/each}
               </div>
@@ -247,7 +239,7 @@
       {#if loading}
         <div class="message-row assistant">
           <div class="message-bubble">
-            <div class="message-role">AI Route Assistant</div>
+            <div class="message-role">Route Assistant</div>
             <p class="message-text muted">Finding routing options…</p>
           </div>
         </div>
@@ -424,6 +416,22 @@
     font-variant-numeric: tabular-nums;
     color: var(--text-muted);
     margin-top: 0.25rem;
+  }
+
+  .sample-badge {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 0.35rem;
+    margin-top: 0.5rem;
+    padding: 0.2rem 0.5rem;
+    border-radius: 999px;
+    border: 1px dashed var(--border);
+    background-color: var(--surface);
+    color: var(--text-muted);
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
   }
 
   .chat-input-bar {
