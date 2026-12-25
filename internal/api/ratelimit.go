@@ -29,6 +29,7 @@ type rateLimitScope int
 const (
 	rateLimitByIP rateLimitScope = iota
 	rateLimitByUser
+	rateLimitByUserOrIP
 )
 
 // rateLimitRule is one entry in the live rate-limit configuration table.
@@ -39,16 +40,29 @@ type rateLimitRule struct {
 	Window     time.Duration
 	Scope      rateLimitScope
 	FailClosed bool
+	// AnonymousLimit applies when Scope is rateLimitByUserOrIP and the caller is a
+	// signed-out visitor. Zero means "use Limit" (i.e. an anonymous visitor gets the
+	// same allowance as a signed-in user).
+	AnonymousLimit int64
+}
+
+// limitFor returns the request budget for a signed-in user or a signed-out visitor.
+func (r rateLimitRule) limitFor(isUser bool) int64 {
+	if !isUser && r.Scope == rateLimitByUserOrIP && r.AnonymousLimit > 0 {
+		return r.AnonymousLimit
+	}
+	return r.Limit
 }
 
 // rateLimitRules is the single configuration table for the four limited routes.
 var rateLimitRules = map[rateLimitRoute]rateLimitRule{
 	rateLimitLLMSearch: {
-		Endpoint:   "POST /api/llm/flights/search",
-		Limit:      10,
-		Window:     time.Minute,
-		Scope:      rateLimitByIP,
-		FailClosed: true,
+		Endpoint:       "POST /api/llm/flights/search",
+		Limit:          10,
+		Window:         time.Minute,
+		Scope:          rateLimitByUserOrIP,
+		FailClosed:     true,
+		AnonymousLimit: 6,
 	},
 	rateLimitFlightLookup: {
 		Endpoint:   "GET /api/flights/lookup",
@@ -110,13 +124,17 @@ func normalizeRateLimitIP(raw string) string {
 	return masked.String()
 }
 
-func rateLimitKey(rule rateLimitRule, rawIdentity string) string {
+func rateLimitKey(rule rateLimitRule, rawIdentity string, isUserOption ...bool) string {
 	identity := strings.TrimSpace(rawIdentity)
+	isUser := rule.Scope == rateLimitByUser
+	if len(isUserOption) > 0 {
+		isUser = isUserOption[0]
+	}
 	scopeLabel := "ip"
-	if rule.Scope == rateLimitByIP {
-		identity = normalizeRateLimitIP(identity)
-	} else {
+	if isUser {
 		scopeLabel = "user"
+	} else {
+		identity = normalizeRateLimitIP(identity)
 	}
 	sum := sha256.Sum256([]byte(identity))
 	hash := hex.EncodeToString(sum[:rateLimitHashBytes])
@@ -138,6 +156,7 @@ func (a *API) rateLimit(route rateLimitRoute) gin.HandlerFunc {
 	rule := rateLimitRules[route]
 	return func(c *gin.Context) {
 		var identity string
+		isUser := false
 		switch rule.Scope {
 		case rateLimitByUser:
 			user, ok := currentUser(c)
@@ -146,8 +165,18 @@ func (a *API) rateLimit(route rateLimitRoute) gin.HandlerFunc {
 				return
 			}
 			identity = user.ID
+			isUser = true
+		case rateLimitByUserOrIP:
+			if user, ok := currentUser(c); ok && user != nil && user.ID != "" {
+				identity = user.ID
+				isUser = true
+			} else {
+				identity = c.ClientIP()
+				isUser = false
+			}
 		default:
 			identity = c.ClientIP()
+			isUser = false
 		}
 
 		store := a.counterStore()
@@ -155,15 +184,17 @@ func (a *API) rateLimit(route rateLimitRoute) gin.HandlerFunc {
 			a.rateLimitUnavailable(c, rule, errors.New("counter store is not configured"))
 			return
 		}
-		count, retryAfter, err := store.IncrementWindow(rateLimitKey(rule, identity), rule.Window)
+		count, retryAfter, err := store.IncrementWindow(rateLimitKey(rule, identity, isUser), rule.Window)
 		if err != nil {
 			a.rateLimitUnavailable(c, rule, err)
 			return
 		}
-		if count > rule.Limit {
+		limit := rule.limitFor(isUser)
+		if count > limit {
 			seconds := retryAfterSeconds(retryAfter)
 			telemetry.Log("warn", "ratelimit.exceeded", map[string]any{
 				"endpoint":            rule.Endpoint,
+				"scope":               map[bool]string{true: "user", false: "ip"}[isUser],
 				"retry_after_seconds": seconds,
 			})
 			c.Header("Retry-After", strconv.FormatInt(seconds, 10))

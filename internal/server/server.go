@@ -81,6 +81,8 @@ func Run() {
 	apiHandler := &api.API{
 		DB:         database,
 		Sessions:   sessionStore,
+		Counters:   sessionStore,
+		KV:         sessionStore,
 		OAuth:      oauthConfig,
 		FlightClaw: fcClient,
 		Storage:    objectStore,

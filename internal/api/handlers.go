@@ -223,6 +223,7 @@ type API struct {
 	DB         *db.DB
 	Sessions   session.Store
 	Counters   session.CounterStore
+	KV         session.KVStore
 	OAuth      *OAuthConfig
 	FlightClaw *flightclaw.Client
 	Storage    storage.Store
@@ -258,16 +259,25 @@ func (a *API) LLMFlightSearch(c *gin.Context) {
 		return
 	}
 
-	searcher := a.flightClawSearcherForRequest(c)
-
-	searchCtx := c.Request.Context()
+	ctx := llm.WithKVStore(c.Request.Context(), a.kvStore())
 	if user, ok := currentUser(c); ok {
-		searchCtx = llm.WithChatSessionID(searchCtx, "flight-search:"+user.ID)
+		ctx = llm.WithChatSessionID(ctx, "flight-search:"+user.ID)
 	}
 
-	resp, err := llm.ExecuteLLMFlightSearchWithSearcher(searchCtx, req, searcher)
+	searcher := a.flightClawSearcherForRequest(c)
+	resp, err := llm.ExecuteLLMFlightSearchWithSearcher(ctx, req, searcher)
 	if err != nil {
 		_ = c.Error(err)
+		if errors.Is(err, llm.ErrCacheUnavailable) {
+			// Valkey backs both the request budget and the short-term caches; if it is
+			// unreachable we fail closed instead of silently spending provider quota.
+			c.Header("Retry-After", "5")
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+				"error":      "Rate limit or cache temporarily unavailable",
+				"retryAfter": 5,
+			})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "LLM search failed: " + err.Error()})
 		return
 	}

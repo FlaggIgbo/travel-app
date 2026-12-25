@@ -128,7 +128,7 @@ func TestRateLimitBudgetsAnd429Response(t *testing.T) {
 		userID     string
 		auth       bool
 	}{
-		{"llm_search", rateLimitLLMSearch, http.MethodPost, "/api/llm/flights/search", 10, ipA, ipA, "", false},
+		{"llm_search", rateLimitLLMSearch, http.MethodPost, "/api/llm/flights/search", int(rateLimitRules[rateLimitLLMSearch].limitFor(false)), ipA, ipA, "", false},
 		{"flight_lookup", rateLimitFlightLookup, http.MethodGet, "/api/flights/lookup", 20, ipB, ipB, "", false},
 		{"telemetry", rateLimitTelemetry, http.MethodPost, "/api/telemetry", 60, ipA, ipA, "", false},
 		{"parse_confirmation", rateLimitParseConfirmation, http.MethodPost, "/api/bookings/parse-confirmation", 5, user, ipA, user, true},
@@ -219,7 +219,7 @@ func TestRateLimitCountsMalformedRequests(t *testing.T) {
 		userID     string
 		remoteAddr string
 	}{
-		{"llm_search", rateLimitLLMSearch, http.MethodPost, "/api/llm/flights/search", `{"prompt":`, 10, "", "198.51.100.1:1234"},
+		{"llm_search", rateLimitLLMSearch, http.MethodPost, "/api/llm/flights/search", `{"prompt":`, int(rateLimitRules[rateLimitLLMSearch].limitFor(false)), "", "198.51.100.1:1234"},
 		{"flight_lookup", rateLimitFlightLookup, http.MethodGet, "/api/flights/lookup", "", 20, "", "198.51.100.2:1234"},
 		{"telemetry", rateLimitTelemetry, http.MethodPost, "/api/telemetry", `{"message":`, 60, "", "198.51.100.3:1234"},
 		{"parse_confirmation", rateLimitParseConfirmation, http.MethodPost, "/api/bookings/parse-confirmation", "not multipart", 5, "user-malformed", "198.51.100.4:1234"},
@@ -283,8 +283,10 @@ func TestRateLimitBucketIndependence(t *testing.T) {
 		ipv6Diff = "[2001:db8:abcd:1235::1]:1234"
 	)
 
+	anonSearchLimit := int(rateLimitRules[rateLimitLLMSearch].limitFor(false))
+
 	// Exhaust search for IP A.
-	for i := 0; i < 10; i++ {
+	for i := 0; i < anonSearchLimit; i++ {
 		if rec := testRequest(router, http.MethodPost, "/api/llm/flights/search", "", ipA); rec.Code != http.StatusOK {
 			t.Fatalf("search request %d: got %d", i+1, rec.Code)
 		}
@@ -302,7 +304,7 @@ func TestRateLimitBucketIndependence(t *testing.T) {
 	}
 
 	// IPv6 addresses in the same /64 share a bucket.
-	for i := 0; i < 10; i++ {
+	for i := 0; i < anonSearchLimit; i++ {
 		if rec := testRequest(router, http.MethodPost, "/api/llm/flights/search", "", ipv6A); rec.Code != http.StatusOK {
 			t.Fatalf("ipv6 request %d: got %d", i+1, rec.Code)
 		}
@@ -643,9 +645,9 @@ func TestRateLimitConcurrentExactlyAllowedRequestsPass(t *testing.T) {
 
 	const (
 		totalRequests = 40
-		allowed       = 10
 		remoteAddr    = "203.0.113.200:4321"
 	)
+	allowed := rateLimitRules[rateLimitLLMSearch].limitFor(false)
 	results := make(chan *httptest.ResponseRecorder, totalRequests)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -687,7 +689,7 @@ func TestRateLimitConcurrentExactlyAllowedRequestsPass(t *testing.T) {
 			t.Fatalf("unexpected concurrent response status %d: %s", rec.Code, rec.Body.String())
 		}
 	}
-	if passed != allowed || limited != totalRequests-allowed {
+	if int64(passed) != allowed || int64(limited) != int64(totalRequests)-allowed {
 		t.Fatalf("expected exactly %d allowed and %d limited, got %d allowed and %d limited", allowed, totalRequests-allowed, passed, limited)
 	}
 	callsMu.Lock()
