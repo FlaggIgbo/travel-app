@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand"
 	"net/url"
 	"regexp"
 	"strings"
@@ -501,18 +500,6 @@ func normalizeFlightSearchIntent(intent *FlightSearchIntent, prompt string) {
 	intent.MissingFields = missing
 }
 
-// SearchAirlineAggregators queries external flight data sources (Skyscanner,
-// Amadeus, Google Flights, or airline MCP servers).
-//
-// TODO(aggregator-integration):
-//  1. Implement client adapter for flight aggregator APIs.
-//  2. Alternatively, invoke MCP tool 'flights-search' in an agentic loop.
-//  3. Normalize disparate provider responses into standard FlightResult slice.
-//  4. Add Redis / in-memory cache to respect rate limits and reduce latency.
-func SearchAirlineAggregators(ctx context.Context, intent *FlightSearchIntent) ([]FlightResult, error) {
-	return generateRealisticMockFlights(intent), nil
-}
-
 // RankAndExplainWithLLM runs an LLM evaluation over candidate flight results to
 // score them against the user's implicit preferences and output personalized reasoning.
 //
@@ -598,8 +585,8 @@ func ExecuteLLMFlightSearch(ctx context.Context, req LLMSearchRequest) (*LLMSear
 	return ExecuteLLMFlightSearchWithSearcher(ctx, req, nil)
 }
 
-// PrepareFlightSearchIntent runs Stage 1 (LLM prompt parsing or structured extraction)
-// and Stage 2 (deterministic Go validation against traveldata and calendar rules).
+// PrepareFlightSearchIntent parses the natural-language prompt (or structured fields)
+// and validates the resulting intent against traveldata and calendar rules.
 // It is exposed separately so SSE handlers can validate synchronously before flushing headers.
 func PrepareFlightSearchIntent(ctx context.Context, req LLMSearchRequest) (*FlightSearchIntent, error) {
 	if req.ChatSessionID != "" {
@@ -700,19 +687,19 @@ func PrepareFlightSearchIntent(ctx context.Context, req LLMSearchRequest) (*Flig
 	return intent, nil
 }
 
-// ExecuteLLMFlightSearchWithSearcher orchestrates prompt parsing -> validation -> live searcher -> ranking.
-func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchRequest, searcher FlightSearcher) (*LLMSearchResponse, error) {
-	if req.ChatSessionID != "" {
-		ctx = WithChatSessionID(ctx, req.ChatSessionID)
-	}
-	if req.Timezone != "" {
-		ctx = WithUserTimezone(ctx, req.Timezone)
-	}
-	intent, err := PrepareFlightSearchIntent(ctx, req)
-	if err != nil {
-		return nil, err
-	}
+// FlightFetchOutcome captures candidate flight retrieval results and provenance.
+type FlightFetchOutcome struct {
+	Candidates []FlightResult
+	Source     string
+	SourceNote string
+	PartnerURL string
+}
 
+// FetchFlightCandidates fetches live fares from the cache-backed
+// FlightSearcher (FlightClaw) and falls back to the real operating route directory
+// and KAYAK deep links when live offers are unavailable. Synthetic/mock flights are
+// never generated.
+func FetchFlightCandidates(ctx context.Context, intent *FlightSearchIntent, searcher FlightSearcher) FlightFetchOutcome {
 	kayakURL := BuildKayakSearchURLWithOptions(KayakSearchOptions{
 		Origin:        intent.Origin,
 		Destination:   intent.Destination,
@@ -769,16 +756,39 @@ func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchReques
 		}
 	}
 
-	resp, err := RankAndExplainWithLLM(ctx, intent, candidates)
+	return FlightFetchOutcome{
+		Candidates: candidates,
+		Source:     source,
+		SourceNote: sourceNote,
+		PartnerURL: kayakURL,
+	}
+}
+
+// ExecuteLLMFlightSearchWithSearcher orchestrates prompt parsing -> validation -> live searcher -> ranking.
+func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchRequest, searcher FlightSearcher) (*LLMSearchResponse, error) {
+	if req.ChatSessionID != "" {
+		ctx = WithChatSessionID(ctx, req.ChatSessionID)
+	}
+	if req.Timezone != "" {
+		ctx = WithUserTimezone(ctx, req.Timezone)
+	}
+	intent, err := PrepareFlightSearchIntent(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	resp.Source = source
-	resp.SourceNote = sourceNote
-	resp.PartnerURL = kayakURL
-	if source == "route_directory" {
-		resp.Summary = fmt.Sprintf("Found %d valid operating route(s) for %s → %s on %s.", len(candidates), intent.Origin, intent.Destination, intent.DepartureDate)
-	} else if source == "not_connected" {
+
+	fetched := FetchFlightCandidates(ctx, intent, searcher)
+
+	resp, err := RankAndExplainWithLLM(ctx, intent, fetched.Candidates)
+	if err != nil {
+		return nil, err
+	}
+	resp.Source = fetched.Source
+	resp.SourceNote = fetched.SourceNote
+	resp.PartnerURL = fetched.PartnerURL
+	if fetched.Source == "route_directory" {
+		resp.Summary = fmt.Sprintf("Found %d valid operating route(s) for %s → %s on %s.", len(fetched.Candidates), intent.Origin, intent.Destination, intent.DepartureDate)
+	} else if fetched.Source == "not_connected" {
 		resp.Summary = fmt.Sprintf("Ready to search %s → %s on %s. Connect FlightClaw to load live fares.", intent.Origin, intent.Destination, intent.DepartureDate)
 		resp.Reasoning = "Live flight results require a connected FlightClaw account so we only show real, bookable flights rather than synthetic estimates."
 	}
@@ -921,11 +931,6 @@ func BuildKayakSearchURL(origin, dest, depDate, retDate, cabin string, passenger
 	})
 }
 
-// Helper: build direct partner search URL for user convenience
-func buildPartnerSearchURL(origin, dest, depDate, retDate, cabin string) string {
-	return BuildKayakSearchURL(origin, dest, depDate, retDate, cabin, 1)
-}
-
 func airportCodes(aps []traveldata.Airport) []string {
 	if len(aps) == 0 {
 		return nil
@@ -937,149 +942,4 @@ func airportCodes(aps []traveldata.Airport) []string {
 		}
 	}
 	return codes
-}
-
-// generateRealisticMockFlights produces realistic candidate flights
-// matching the specified intent so the UI is fully functional right away.
-func generateRealisticMockFlights(intent *FlightSearchIntent) []FlightResult {
-	r := rand.New(rand.NewSource(time.Now().UnixNano()))
-
-	type carrierPreset struct {
-		Name      string
-		Code      string
-		BasePrice float64
-	}
-
-	carriers := []carrierPreset{
-		{"Delta Air Lines", "DL", 420.0},
-		{"United Airlines", "UA", 410.0},
-		{"American Airlines", "AA", 395.0},
-		{"JetBlue Airways", "B6", 365.0},
-		{"British Airways", "BA", 580.0},
-		{"Lufthansa", "LH", 610.0},
-	}
-
-	originCity := intent.Origin
-	if ap, ok := traveldata.GetAirport(intent.Origin); ok && ap.City != "" {
-		originCity = ap.City
-	}
-	destCity := intent.Destination
-	if ap, ok := traveldata.GetAirport(intent.Destination); ok && ap.City != "" {
-		destCity = ap.City
-	}
-
-	results := make([]FlightResult, 0, 5)
-
-	cabinMultiplier := 1.0
-	switch strings.ToLower(intent.CabinClass) {
-	case "premium economy":
-		cabinMultiplier = 1.6
-	case "business":
-		cabinMultiplier = 3.2
-	case "first":
-		cabinMultiplier = 5.0
-	}
-
-	partnerLink := buildPartnerSearchURL(intent.Origin, intent.Destination, intent.DepartureDate, intent.ReturnDate, intent.CabinClass)
-
-	// 1. Direct "Best" option
-	dlPrice := float64(int(carriers[0].BasePrice*cabinMultiplier + float64(r.Intn(40)-20)))
-	results = append(results, FlightResult{
-		ID:                      "fl-best-1",
-		Airline:                 carriers[0].Name,
-		AirlineCode:             carriers[0].Code,
-		FlightNumber:            fmt.Sprintf("%s %d", carriers[0].Code, 100+r.Intn(800)),
-		Origin:                  intent.Origin,
-		OriginCity:              originCity,
-		Destination:             intent.Destination,
-		DestinationCity:         destCity,
-		DepartureTime:           "08:15",
-		ArrivalTime:             "11:40",
-		Duration:                "5h 25m",
-		Stops:                   0,
-		Price:                   dlPrice,
-		Currency:                "USD",
-		CabinClass:              intent.CabinClass,
-		BookingLink:             partnerLink,
-		PartnerURL:              partnerLink,
-		LLMRecommendationReason: "Best overall balance: Nonstop, highly rated on-time arrival, free Wi-Fi and seat selection included.",
-		Tags:                    []string{"Best", "AI Pick"},
-	})
-
-	// 2. Direct "Cheapest" option
-	jbPrice := float64(int(carriers[3].BasePrice*cabinMultiplier - float64(r.Intn(30)+10)))
-	results = append(results, FlightResult{
-		ID:                      "fl-cheapest-2",
-		Airline:                 carriers[3].Name,
-		AirlineCode:             carriers[3].Code,
-		FlightNumber:            fmt.Sprintf("%s %d", carriers[3].Code, 400+r.Intn(400)),
-		Origin:                  intent.Origin,
-		OriginCity:              originCity,
-		Destination:             intent.Destination,
-		DestinationCity:         destCity,
-		DepartureTime:           "06:30",
-		ArrivalTime:             "09:50",
-		Duration:                "5h 20m",
-		Stops:                   0,
-		Price:                   jbPrice,
-		Currency:                "USD",
-		CabinClass:              intent.CabinClass,
-		BookingLink:             partnerLink,
-		PartnerURL:              partnerLink,
-		LLMRecommendationReason: "Lowest fare available: Early morning departure with generous seat pitch and carry-on included.",
-		Tags:                    []string{"Cheapest"},
-	})
-
-	// 3. Quickest / Afternoon direct
-	uaPrice := float64(int(carriers[1].BasePrice*cabinMultiplier + float64(r.Intn(35))))
-	results = append(results, FlightResult{
-		ID:                      "fl-quickest-3",
-		Airline:                 carriers[1].Name,
-		AirlineCode:             carriers[1].Code,
-		FlightNumber:            fmt.Sprintf("%s %d", carriers[1].Code, 200+r.Intn(500)),
-		Origin:                  intent.Origin,
-		OriginCity:              originCity,
-		Destination:             intent.Destination,
-		DestinationCity:         destCity,
-		DepartureTime:           "14:00",
-		ArrivalTime:             "17:10",
-		Duration:                "5h 10m",
-		Stops:                   0,
-		Price:                   uaPrice,
-		Currency:                "USD",
-		CabinClass:              intent.CabinClass,
-		BookingLink:             partnerLink,
-		PartnerURL:              partnerLink,
-		LLMRecommendationReason: "Fastest non-stop flight duration with convenient afternoon departure time.",
-		Tags:                    []string{"Quickest"},
-	})
-
-	// 4. Connecting option (if DirectOnly is not strictly required)
-	if !intent.DirectOnly {
-		aaPrice := float64(int((carriers[2].BasePrice*cabinMultiplier)*0.85 + float64(r.Intn(20))))
-		results = append(results, FlightResult{
-			ID:                      "fl-layover-4",
-			Airline:                 carriers[2].Name,
-			AirlineCode:             carriers[2].Code,
-			FlightNumber:            fmt.Sprintf("%s %d", carriers[2].Code, 800+r.Intn(200)),
-			Origin:                  intent.Origin,
-			OriginCity:              originCity,
-			Destination:             intent.Destination,
-			DestinationCity:         destCity,
-			DepartureTime:           "10:45",
-			ArrivalTime:             "17:55",
-			Duration:                "8h 10m",
-			Stops:                   1,
-			StopAirports:            []string{"DFW"},
-			Price:                   aaPrice,
-			Currency:                "USD",
-			CabinClass:              intent.CabinClass,
-			BookingLink:             partnerLink,
-			PartnerURL:              partnerLink,
-			LLMRecommendationReason: "Budget 1-stop option: 1h 25m layover at Dallas/Fort Worth, saving $75 compared to direct.",
-			Tags:                    []string{"Budget Option"},
-		})
-	}
-
-	return results
 }

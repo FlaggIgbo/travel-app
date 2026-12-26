@@ -325,3 +325,52 @@ func TestParseNaturalLanguagePrompt_NoSilentDefaultsWhenFieldsOmitted(t *testing
 		t.Fatalf("expected flexible date mode, got flexible=%v mode=%q", intent.FlexibleDates, intent.DateMode)
 	}
 }
+
+type stubFlightSearcher struct {
+	results []FlightResult
+	err     error
+}
+
+func (s *stubFlightSearcher) Search(ctx context.Context, intent *FlightSearchIntent) ([]FlightResult, error) {
+	return s.results, s.err
+}
+
+func TestFetchFlightCandidates_NeverSynthesizesFakePrices(t *testing.T) {
+	intent := &FlightSearchIntent{
+		Origin:              "JFK",
+		OriginAirports:      []string{"JFK"},
+		Destination:         "LHR",
+		DestinationAirports: []string{"LHR"},
+		DepartureDate:       "2027-02-15",
+		CabinClass:          "Economy",
+		Passengers:          1,
+	}
+
+	// Without a live searcher, route directory results must have zero synthetic price and valid KAYAK links.
+	outcome := FetchFlightCandidates(context.Background(), intent, nil)
+	if outcome.Source != "route_directory" && outcome.Source != "not_connected" {
+		t.Fatalf("unexpected source without searcher: %q", outcome.Source)
+	}
+	if !strings.HasPrefix(outcome.PartnerURL, "https://www.kayak.com/flights/JFK-LHR/2027-02-15") {
+		t.Fatalf("expected KAYAK backup link, got %q", outcome.PartnerURL)
+	}
+	for _, r := range outcome.Candidates {
+		if r.Price != 0 {
+			t.Fatalf("expected zero synthetic price on route directory fallback, got %v on %s", r.Price, r.ID)
+		}
+	}
+
+	// With a live searcher returning offers, those live offers are returned directly.
+	live := &stubFlightSearcher{
+		results: []FlightResult{{
+			ID:       "fc-1",
+			Airline:  "British Airways",
+			Price:    640,
+			Currency: "USD",
+		}},
+	}
+	liveOutcome := FetchFlightCandidates(context.Background(), intent, live)
+	if liveOutcome.Source != "flightclaw" || len(liveOutcome.Candidates) != 1 || liveOutcome.Candidates[0].ID != "fc-1" {
+		t.Fatalf("expected live flightclaw offer, got %+v", liveOutcome)
+	}
+}
