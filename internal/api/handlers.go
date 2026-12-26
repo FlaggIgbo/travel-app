@@ -262,6 +262,14 @@ func (a *API) LLMFlightSearch(c *gin.Context) {
 	ctx := llm.WithKVStore(c.Request.Context(), a.kvStore())
 	if user, ok := currentUser(c); ok {
 		ctx = llm.WithChatSessionID(ctx, "flight-search:"+user.ID)
+		if a.DB != nil {
+			statuses, _ := a.DB.ListLoyaltyStatuses(user.ID)
+			cards, _ := a.DB.ListPaymentCards(user.ID)
+			ctx = llm.WithUserTravelProfile(ctx, llm.UserTravelProfile{
+				LoyaltyStatuses: statuses,
+				PaymentCards:    cards,
+			})
+		}
 	}
 
 	searcher := a.flightClawSearcherForRequest(c)
