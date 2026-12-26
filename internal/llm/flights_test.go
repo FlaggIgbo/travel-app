@@ -229,8 +229,70 @@ func TestBuildFlightSearchSystemPrompt_IncludesReferenceDateAndNoFabricationRule
 	if !strings.Contains(prompt, "2026-12-25 (Friday) in America/Chicago") {
 		t.Fatalf("expected reference date and timezone in system prompt, got: %s", prompt)
 	}
+	if !strings.Contains(prompt, "Tomorrow: 2026-12-26 (Saturday)") {
+		t.Fatalf("expected tomorrow calendar anchor in system prompt, got: %s", prompt)
+	}
+	if !strings.Contains(prompt, "In two weeks (+14d): 2027-01-08") {
+		t.Fatalf("expected +14d calendar anchor in system prompt, got: %s", prompt)
+	}
 	if !strings.Contains(prompt, "NEVER invent or guess") {
 		t.Fatalf("expected no-fabrication rule in system prompt")
+	}
+}
+
+func TestFlightSearchIntentSchema_HasEnumsAndNoMissingFields(t *testing.T) {
+	if _, hasMissing := flightSearchIntentSchema.Properties["missingFields"]; hasMissing {
+		t.Fatalf("expected missingFields to be computed deterministically in Go rather than in LLM schema")
+	}
+	for _, field := range []string{"cabinClass", "tripType", "dateMode"} {
+		prop, ok := flightSearchIntentSchema.Properties[field]
+		if !ok || len(prop.Enum) == 0 {
+			t.Fatalf("expected %s to define Enum constraints in flightSearchIntentSchema", field)
+		}
+	}
+}
+
+func TestNormalizeFlightSearchIntent_GuardsAndDeterministicFields(t *testing.T) {
+	// 1. Clamps invalid tripType ("nonstop" or leaked prose), strips hallucinated returnDate
+	//    on one-way prompts, and resolves airline names/aliases to 2-letter IATA codes.
+	intent := &FlightSearchIntent{
+		Origin:            "sfo",
+		Destination:       "sin",
+		DepartureDate:     "2027-04-01",
+		ReturnDate:        "2027-04-08",
+		TripType:          "nonstop",
+		PreferredAirlines: []string{"Singapore Airlines", "SIA", "AK", "United"},
+		MissingFields:     []string{"maxPrice", "carryOnBags"}, // noisy LLM output must be replaced
+	}
+	normalizeFlightSearchIntent(intent, "First class nonstop from SFO to Singapore on 2027-04-01 on Singapore Airlines")
+
+	if intent.TripType != "oneway" || intent.ReturnDate != "" {
+		t.Fatalf("expected invalid tripType clamped to oneway and hallucinated returnDate stripped, got tripType=%q returnDate=%q", intent.TripType, intent.ReturnDate)
+	}
+	wantAirlines := []string{"SQ", "AS", "UA"}
+	if len(intent.PreferredAirlines) != len(wantAirlines) {
+		t.Fatalf("expected normalized airlines %v, got %v", wantAirlines, intent.PreferredAirlines)
+	}
+	for i, want := range wantAirlines {
+		if intent.PreferredAirlines[i] != want {
+			t.Fatalf("preferredAirlines[%d] = %q, want %q", i, intent.PreferredAirlines[i], want)
+		}
+	}
+	if len(intent.MissingFields) != 0 {
+		t.Fatalf("expected empty missingFields for complete one-way intent, got %v", intent.MissingFields)
+	}
+
+	// 2. Preserves returnDate when the prompt has an explicit round-trip / date-range cue,
+	//    and computes missingFields deterministically when required fields are omitted.
+	rt := &FlightSearchIntent{
+		Origin:        "BOS",
+		Destination:   "LHR",
+		DepartureDate: "2027-01-10",
+		TripType:      "roundtrip",
+	}
+	normalizeFlightSearchIntent(rt, "Round-trip from Boston to London leaving January 10, 2027")
+	if len(rt.MissingFields) != 1 || rt.MissingFields[0] != "returnDate" {
+		t.Fatalf("expected missingFields=[returnDate], got %v", rt.MissingFields)
 	}
 }
 
