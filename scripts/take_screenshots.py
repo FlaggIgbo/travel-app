@@ -115,10 +115,135 @@ def capture_suite(
         }
         if (url.includes('/api/llm/flights/search')) {
           const encoder = new TextEncoder();
-          const intentChunk = 'event: intent\\ndata: {"origin":"ORD","destination":"JFK","departureDate":"2027-03-10","cabinClass":"Economy","tripType":"oneway","directOnly":false}\\n\\n';
+          let reqBody = {};
+          try { reqBody = JSON.parse((init && init.body) || '{}'); } catch {}
+          const isRoundTrip = Boolean(reqBody.returnDate);
+
+          const intentObj = isRoundTrip
+            ? { origin: 'JFK', destination: 'LHR', departureDate: '2027-06-10', returnDate: '2027-06-17', cabinClass: 'Economy', tripType: 'roundtrip', directOnly: false }
+            : { origin: 'ORD', destination: 'JFK', departureDate: '2027-03-10', cabinClass: 'Economy', tripType: 'oneway', directOnly: false };
+          const intentChunk = 'event: intent\\ndata: ' + JSON.stringify(intentObj) + '\\n\\n';
           const stageChunk = 'event: stage\\ndata: {"stage":"fetching","message":"Searching live fares and routes..."}\\n\\n';
-          const resultsPayload = {
-            queryIntent: { origin: 'ORD', destination: 'JFK', departureDate: '2027-03-10', cabinClass: 'Economy', tripType: 'oneway', directOnly: false },
+          const resultsPayload = isRoundTrip ? {
+            queryIntent: intentObj,
+            results: [
+              {
+                id: 'off_rt_1',
+                airline: 'Delta Air Lines',
+                airlineCode: 'DL',
+                flightNumber: 'DL 2',
+                origin: 'JFK',
+                originCity: 'New York',
+                destination: 'LHR',
+                destinationCity: 'London',
+                departureDate: '2027-06-10',
+                departureTime: '18:30',
+                arrivalDate: '2027-06-11',
+                arrivalTime: '06:45',
+                duration: '7h 15m',
+                stops: 0,
+                legs: [
+                  {
+                    airline: 'Delta Air Lines',
+                    airlineCode: 'DL',
+                    flightNumber: 'DL 2',
+                    origin: 'JFK',
+                    originCity: 'New York',
+                    destination: 'LHR',
+                    destinationCity: 'London',
+                    departureDate: '2027-06-10',
+                    departureTime: '18:30',
+                    arrivalDate: '2027-06-11',
+                    arrivalTime: '06:45',
+                    duration: '7h 15m',
+                    stops: 0,
+                  },
+                  {
+                    airline: 'Virgin Atlantic',
+                    airlineCode: 'VS',
+                    flightNumber: 'VS 11',
+                    origin: 'LHR',
+                    originCity: 'London',
+                    destination: 'JFK',
+                    destinationCity: 'New York',
+                    departureDate: '2027-06-17',
+                    departureTime: '10:15',
+                    arrivalDate: '2027-06-17',
+                    arrivalTime: '14:40',
+                    duration: '8h 25m',
+                    stops: 1,
+                    stopAirports: ['BOS'],
+                  },
+                ],
+                price: 642,
+                currency: 'USD',
+                cabinClass: 'Economy',
+                bookingLink: 'https://www.kayak.com/flights/JFK-LHR/2027-06-10/2027-06-17',
+                partnerUrl: 'https://www.kayak.com/flights/JFK-LHR/2027-06-10/2027-06-17',
+                llmRecommendationReason: 'Lowest round-trip fare via FlightClaw (nonstop outbound, 1-stop return via BOS).',
+                tags: ['Best', 'Cheapest'],
+              },
+              {
+                id: 'off_rt_2',
+                airline: 'British Airways',
+                airlineCode: 'BA',
+                flightNumber: 'BA 178',
+                origin: 'JFK',
+                originCity: 'New York',
+                destination: 'LHR',
+                destinationCity: 'London',
+                departureDate: '2027-06-10',
+                departureTime: '20:05',
+                arrivalDate: '2027-06-11',
+                arrivalTime: '08:10',
+                duration: '7h 05m',
+                stops: 0,
+                legs: [
+                  {
+                    airline: 'British Airways',
+                    airlineCode: 'BA',
+                    flightNumber: 'BA 178',
+                    origin: 'JFK',
+                    originCity: 'New York',
+                    destination: 'LHR',
+                    destinationCity: 'London',
+                    departureDate: '2027-06-10',
+                    departureTime: '20:05',
+                    arrivalDate: '2027-06-11',
+                    arrivalTime: '08:10',
+                    duration: '7h 05m',
+                    stops: 0,
+                  },
+                  {
+                    airline: 'British Airways',
+                    airlineCode: 'BA',
+                    flightNumber: 'BA 177',
+                    origin: 'LHR',
+                    originCity: 'London',
+                    destination: 'JFK',
+                    destinationCity: 'New York',
+                    departureDate: '2027-06-17',
+                    departureTime: '13:15',
+                    arrivalDate: '2027-06-17',
+                    arrivalTime: '16:10',
+                    duration: '7h 55m',
+                    stops: 0,
+                  },
+                ],
+                price: 718,
+                currency: 'USD',
+                cabinClass: 'Economy',
+                bookingLink: 'https://www.kayak.com/flights/JFK-LHR/2027-06-10/2027-06-17',
+                partnerUrl: 'https://www.kayak.com/flights/JFK-LHR/2027-06-10/2027-06-17',
+                llmRecommendationReason: 'Nonstop both ways on British Airways.',
+                tags: ['Nonstop', 'Quickest'],
+              },
+            ],
+            source: 'flightclaw',
+            sourceNote: '',
+            partnerUrl: 'https://www.kayak.com/flights/JFK-LHR/2027-06-10/2027-06-17',
+          } : {
+            queryIntent: intentObj,
             results: [
               {
                 id: 'off_demo_1',
@@ -167,7 +292,11 @@ def capture_suite(
             sourceNote: '',
             partnerUrl: 'https://www.kayak.com/flights/ORD-JFK/2027-03-10',
           };
-          const expPayload = {
+          const expPayload = isRoundTrip ? {
+            summary: 'Found 2 round-trip options from JFK to LHR (2027-06-10 – 2027-06-17).',
+            reasoning: 'Delta / Virgin Atlantic is lowest at $642 USD; British Airways offers nonstop service both ways for $718 USD.',
+            suggestedFollowUps: ['Filter to nonstop-only both ways', 'Compare Premium Economy fares'],
+          } : {
             summary: 'Found 2 nonstop live options from ORD to JFK on 2027-03-10.',
             reasoning: 'American Airlines AA 100 offers the lowest nonstop fare at $220 USD.',
             suggestedFollowUps: ['Compare evening departures', 'Check return flights on 2027-03-14'],
@@ -226,6 +355,33 @@ def capture_suite(
         driver.save_screenshot(str(pages_dir / "01d-home-flightclaw-checkout-modal.png"))
         if components_dir is not None:
             modal_card.screenshot(str(components_dir / "component-flightclaw-checkout-modal.png"))
+
+        # 1e. Round-trip search results showing Outbound + Return legs stacked per card
+        driver.get(f"{BASE_URL}/")
+        wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".fc-status-pill.connected")))
+        driver.find_element(By.CSS_SELECTOR, "#flight-origin").send_keys("JFK")
+        driver.find_element(By.CSS_SELECTOR, "#flight-destination").send_keys("LHR")
+        driver.execute_script(
+            """
+            const dep = document.querySelector('#flight-depart');
+            dep.value = '2027-06-10';
+            dep.dispatchEvent(new Event('input', { bubbles: true }));
+            const ret = document.querySelector('#flight-return');
+            ret.value = '2027-06-17';
+            ret.dispatchEvent(new Event('input', { bubbles: true }));
+            """
+        )
+        js_click(driver, driver.find_element(By.CSS_SELECTOR, ".search-submit-btn"))
+        wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".search-progress-card")))
+        driver.execute_script("window.__releaseScreenshotResults && window.__releaseScreenshotResults();")
+        rt_card = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".flight-card:not(.skeleton-itinerary) .has-multi-legs")))
+        wait.until(lambda d: not d.find_elements(By.CSS_SELECTOR, ".badge-explaining"))
+        rt_article = rt_card.find_element(By.XPATH, "./ancestor::article[contains(@class, 'flight-card')]")
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", rt_article)
+        time.sleep(0.35)
+        driver.save_screenshot(str(pages_dir / "01e-home-flight-results-roundtrip.png"))
+        if components_dir is not None:
+            rt_article.screenshot(str(components_dir / "component-flight-card-roundtrip.png"))
     finally:
         driver.execute_cdp_cmd("Page.removeScriptToEvaluateOnNewDocument", {"identifier": reg["identifier"]})
 

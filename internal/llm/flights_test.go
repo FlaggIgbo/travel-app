@@ -435,3 +435,33 @@ type urlErrorStub struct {
 func (e *urlErrorStub) Error() string   { return e.op + ` "` + e.url + `": ` + e.err.Error() }
 func (e *urlErrorStub) Unwrap() error   { return e.err }
 func (e *urlErrorStub) Timeout() bool   { return errors.Is(e.err, context.DeadlineExceeded) }
+
+func TestExecuteLLMFlightSearchWithSearcher_RoundTripRouteDirectoryIncludesReturnLeg(t *testing.T) {
+	depDate := time.Now().AddDate(0, 2, 0).Format("2006-01-02")
+	retDate := time.Now().AddDate(0, 2, 7).Format("2006-01-02")
+
+	resp, err := ExecuteLLMFlightSearchWithSearcher(context.Background(), LLMSearchRequest{
+		Origin:        "JFK",
+		Destination:   "LHR",
+		DepartureDate: depDate,
+		ReturnDate:    retDate,
+		TripType:      "roundtrip",
+		Passengers:    1,
+	}, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(resp.Results) == 0 {
+		t.Fatal("expected route directory results for JFK-LHR")
+	}
+	r := resp.Results[0]
+	if len(r.Legs) != 2 {
+		t.Fatalf("expected 2 legs on round-trip route_directory result, got %d", len(r.Legs))
+	}
+	if r.Legs[0].Origin != "JFK" || r.Legs[0].Destination != "LHR" || r.Legs[0].DepartureDate != depDate {
+		t.Fatalf("unexpected outbound leg: %+v", r.Legs[0])
+	}
+	if r.Legs[1].Origin != "LHR" || r.Legs[1].Destination != "JFK" || r.Legs[1].DepartureDate != retDate {
+		t.Fatalf("unexpected return leg: %+v", r.Legs[1])
+	}
+}

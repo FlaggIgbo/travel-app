@@ -53,9 +53,10 @@ type explainFlightFact struct {
 	AirlineCode         string   `json:"airlineCode,omitempty"`
 	Origin              string   `json:"origin"`
 	Destination         string   `json:"destination"`
-	Duration            string   `json:"duration,omitempty"`
-	Stops               int      `json:"stops"`
-	Price               float64  `json:"price"`
+	Duration            string      `json:"duration,omitempty"`
+	Stops               int         `json:"stops"`
+	Legs                []FlightLeg `json:"legs,omitempty"`
+	Price               float64     `json:"price"`
 	Currency            string   `json:"currency,omitempty"`
 	EffectivePrice      float64  `json:"effectivePrice,omitempty"`
 	EstimatedBagFee     float64  `json:"estimatedBagFee,omitempty"`
@@ -95,6 +96,7 @@ func ExplainRankedFlightsWithLLM(ctx context.Context, intent *FlightSearchIntent
 			Destination:         f.Destination,
 			Duration:            f.Duration,
 			Stops:               f.Stops,
+			Legs:                f.Legs,
 			Price:               f.Price,
 			Currency:            f.Currency,
 			EffectivePrice:      f.EffectivePrice,
@@ -196,8 +198,18 @@ func deterministicFlightExplanation(intent *FlightSearchIntent, flights []Flight
 		"Found %d option(s) from %s to %s for %s.",
 		len(flights), intent.Origin, intent.Destination, intent.DepartureDate,
 	)
+	if strings.EqualFold(intent.TripType, "roundtrip") && intent.ReturnDate != "" {
+		summary = fmt.Sprintf(
+			"Found %d round-trip option(s) from %s to %s (%s – %s).",
+			len(flights), intent.Origin, intent.Destination, intent.DepartureDate, intent.ReturnDate,
+		)
+	}
 	if source == "route_directory" {
-		summary = fmt.Sprintf("Found %d valid operating route(s) for %s → %s on %s.", len(flights), intent.Origin, intent.Destination, intent.DepartureDate)
+		if strings.EqualFold(intent.TripType, "roundtrip") && intent.ReturnDate != "" {
+			summary = fmt.Sprintf("Found %d valid round-trip operating route(s) for %s ⇄ %s (%s – %s).", len(flights), intent.Origin, intent.Destination, intent.DepartureDate, intent.ReturnDate)
+		} else {
+			summary = fmt.Sprintf("Found %d valid operating route(s) for %s → %s on %s.", len(flights), intent.Origin, intent.Destination, intent.DepartureDate)
+		}
 	}
 
 	reasoning := "No matching flights were returned for these dates and filters. Try adjacent dates or nearby airports."
@@ -209,11 +221,12 @@ func deterministicFlightExplanation(intent *FlightSearchIntent, flights []Flight
 			if hasKnownAirline {
 				carrierPart = " on " + top.Airline
 			}
+			totalStops := totalFlightStops(top)
 			stopPart := ""
-			if top.Stops == 0 {
+			if totalStops == 0 {
 				stopPart = " nonstop"
-			} else if top.Stops > 0 {
-				stopPart = fmt.Sprintf(" with %d stop(s)", top.Stops)
+			} else if totalStops > 0 {
+				stopPart = fmt.Sprintf(" with %d stop(s)", totalStops)
 			}
 			reasoning = fmt.Sprintf("Top ranked option%s%s starts at %.0f %s.", carrierPart, stopPart, top.Price, top.Currency)
 			if top.EffectivePrice > 0 && top.EffectivePrice != top.Price {

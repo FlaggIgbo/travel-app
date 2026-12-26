@@ -52,6 +52,37 @@ func parseDurationMinutes(raw string) int {
 	return hours*60 + mins
 }
 
+func totalFlightStops(f FlightResult) int {
+	if len(f.Legs) == 0 {
+		return f.Stops
+	}
+	total := 0
+	known := false
+	for _, leg := range f.Legs {
+		if leg.Stops >= 0 {
+			total += leg.Stops
+			known = true
+		}
+	}
+	if !known {
+		return f.Stops
+	}
+	return total
+}
+
+func totalFlightDurationMinutes(f FlightResult) int {
+	if len(f.Legs) > 0 {
+		total := 0
+		for _, leg := range f.Legs {
+			total += parseDurationMinutes(leg.Duration)
+		}
+		if total > 0 {
+			return total
+		}
+	}
+	return parseDurationMinutes(f.Duration)
+}
+
 // estimatedCheckedBagFeePerLeg returns standard US/international main-cabin checked bag fees
 // ($35 for 1st bag, $45 for each additional bag).
 func estimatedCheckedBagFeePerLeg(bags int) float64 {
@@ -175,10 +206,10 @@ func RankFlights(intent *FlightSearchIntent, flights []FlightResult, profile Use
 			if isPreferredAirline(f.AirlineCode, preferredAirlines) {
 				score -= 100
 			}
-			if f.Stops > 0 {
-				score += float64(f.Stops) * 50
+			if totalStops := totalFlightStops(*f); totalStops > 0 {
+				score += float64(totalStops) * 50
 			}
-			if mins := parseDurationMinutes(f.Duration); mins > 0 {
+			if mins := totalFlightDurationMinutes(*f); mins > 0 {
 				score += float64(mins) / 10.0
 			}
 			f.RankScore = round2(score)
@@ -240,10 +271,10 @@ func RankFlights(intent *FlightSearchIntent, flights []FlightResult, profile Use
 
 		// 5. Composite deterministic rank score (lower is better).
 		score := f.EffectivePrice + budgetPenalty
-		if f.Stops > 0 {
-			score += float64(f.Stops) * 45.0
+		if totalStops := totalFlightStops(*f); totalStops > 0 {
+			score += float64(totalStops) * 45.0
 		}
-		if mins := parseDurationMinutes(f.Duration); mins > 0 {
+		if mins := totalFlightDurationMinutes(*f); mins > 0 {
 			score += (float64(mins) / 60.0) * 12.0
 		}
 		if benefits.LoungeAccess {
@@ -291,7 +322,7 @@ func RankFlights(intent *FlightSearchIntent, flights []FlightResult, profile Use
 			if cheapestIdx == -1 || out[i].EffectivePrice < out[cheapestIdx].EffectivePrice {
 				cheapestIdx = i
 			}
-			if mins := parseDurationMinutes(out[i].Duration); mins > 0 && mins < bestMin {
+			if mins := totalFlightDurationMinutes(out[i]); mins > 0 && mins < bestMin {
 				bestMin = mins
 				quickestIdx = i
 			}

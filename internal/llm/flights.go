@@ -76,22 +76,43 @@ func searchReadingCacheKey(prompt, localDate, tzName string) string {
 	return searchReadingCachePrefix + hex.EncodeToString(sum[:12])
 }
 
+// FlightLeg represents a single directional leg of a flight itinerary (e.g., outbound or return).
+type FlightLeg struct {
+	Airline         string   `json:"airline,omitempty"`
+	AirlineCode     string   `json:"airlineCode,omitempty"`
+	FlightNumber    string   `json:"flightNumber,omitempty"`
+	Origin          string   `json:"origin"`
+	OriginCity      string   `json:"originCity,omitempty"`
+	Destination     string   `json:"destination"`
+	DestinationCity string   `json:"destinationCity,omitempty"`
+	DepartureDate   string   `json:"departureDate,omitempty"`
+	DepartureTime   string   `json:"departureTime"`
+	ArrivalDate     string   `json:"arrivalDate,omitempty"`
+	ArrivalTime     string   `json:"arrivalTime"`
+	Duration        string   `json:"duration"`
+	Stops           int      `json:"stops"` // 0 = nonstop / direct; -1 = unknown
+	StopAirports    []string `json:"stopAirports,omitempty"`
+}
+
 // FlightResult represents a single flight offer.
 type FlightResult struct {
-	ID                      string   `json:"id"`
-	Airline                 string   `json:"airline"`
-	AirlineCode             string   `json:"airlineCode"`
-	FlightNumber            string   `json:"flightNumber"`
-	Origin                  string   `json:"origin"`
-	OriginCity              string   `json:"originCity"`
-	Destination             string   `json:"destination"`
-	DestinationCity         string   `json:"destinationCity"`
-	DepartureTime           string   `json:"departureTime"`
-	ArrivalTime             string   `json:"arrivalTime"`
-	Duration                string   `json:"duration"`
-	Stops                   int      `json:"stops"` // 0 = nonstop / direct
-	StopAirports            []string `json:"stopAirports,omitempty"`
-	Price                   float64  `json:"price"`
+	ID                      string      `json:"id"`
+	Airline                 string      `json:"airline"`
+	AirlineCode             string      `json:"airlineCode"`
+	FlightNumber            string      `json:"flightNumber"`
+	Origin                  string      `json:"origin"`
+	OriginCity              string      `json:"originCity"`
+	Destination             string      `json:"destination"`
+	DestinationCity         string      `json:"destinationCity"`
+	DepartureDate           string      `json:"departureDate,omitempty"`
+	DepartureTime           string      `json:"departureTime"`
+	ArrivalDate             string      `json:"arrivalDate,omitempty"`
+	ArrivalTime             string      `json:"arrivalTime"`
+	Duration                string      `json:"duration"`
+	Stops                   int         `json:"stops"` // 0 = nonstop / direct
+	StopAirports            []string    `json:"stopAirports,omitempty"`
+	Legs                    []FlightLeg `json:"legs,omitempty"`
+	Price                   float64     `json:"price"`
 	Currency                string   `json:"currency"`
 	CabinClass              string   `json:"cabinClass"`
 	BookingLink             string   `json:"bookingLink"`
@@ -795,6 +816,44 @@ func routeOptionsToFlightResults(opts []traveldata.RouteOption, intent *FlightSe
 			reason = fmt.Sprintf("%s serves %s → %s with 1 stop via %s. Check live fares on KAYAK or connect FlightClaw.", opt.AirlineName, opt.Origin, opt.Destination, opt.StopAirports[0])
 		}
 
+		legs := []FlightLeg{
+			{
+				Airline:         opt.AirlineName,
+				AirlineCode:     opt.AirlineCode,
+				FlightNumber:    opt.Frequency,
+				Origin:          opt.Origin,
+				OriginCity:      origCity,
+				Destination:     opt.Destination,
+				DestinationCity: destCity,
+				DepartureDate:   intent.DepartureDate,
+				Duration:        opt.Duration,
+				Stops:           opt.Stops,
+				StopAirports:    opt.StopAirports,
+			},
+		}
+		if strings.EqualFold(intent.TripType, "roundtrip") && intent.ReturnDate != "" {
+			var retStopAirports []string
+			if len(opt.StopAirports) > 0 {
+				retStopAirports = make([]string, len(opt.StopAirports))
+				for idx, code := range opt.StopAirports {
+					retStopAirports[len(opt.StopAirports)-1-idx] = code
+				}
+			}
+			legs = append(legs, FlightLeg{
+				Airline:         opt.AirlineName,
+				AirlineCode:     opt.AirlineCode,
+				FlightNumber:    opt.Frequency,
+				Origin:          opt.Destination,
+				OriginCity:      destCity,
+				Destination:     opt.Origin,
+				DestinationCity: origCity,
+				DepartureDate:   intent.ReturnDate,
+				Duration:        opt.Duration,
+				Stops:           opt.Stops,
+				StopAirports:    retStopAirports,
+			})
+		}
+
 		out = append(out, FlightResult{
 			ID:                      fmt.Sprintf("route-%s-%s-%s", strings.ToLower(opt.AirlineCode), opt.Origin, opt.Destination),
 			Airline:                 opt.AirlineName,
@@ -804,11 +863,13 @@ func routeOptionsToFlightResults(opts []traveldata.RouteOption, intent *FlightSe
 			OriginCity:              origCity,
 			Destination:             opt.Destination,
 			DestinationCity:         destCity,
+			DepartureDate:           intent.DepartureDate,
 			DepartureTime:           "",
 			ArrivalTime:             "",
 			Duration:                opt.Duration,
 			Stops:                   opt.Stops,
 			StopAirports:            opt.StopAirports,
+			Legs:                    legs,
 			Price:                   0,
 			Currency:                "",
 			CabinClass:              intent.CabinClass,

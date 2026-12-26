@@ -139,3 +139,58 @@ func TestRankFlights_UnpricedRouteDirectoryPrefersLoyaltyAndNonstop(t *testing.T
 		t.Fatalf("expected LoyaltyTierMatched populated on UA route")
 	}
 }
+
+func TestRankFlights_RoundTripAccountsForReturnLegStopsAndDuration(t *testing.T) {
+	intent := &FlightSearchIntent{
+		Origin:        "JFK",
+		Destination:   "LHR",
+		DepartureDate: "2027-06-10",
+		ReturnDate:    "2027-06-17",
+		TripType:      "roundtrip",
+	}
+	candidates := []FlightResult{
+		{
+			ID:       "slow-return-2stops",
+			Airline:  "Airline A",
+			Origin:   "JFK",
+			Duration: "7h 00m",
+			Stops:    0,
+			Price:    600,
+			Currency: "USD",
+			Legs: []FlightLeg{
+				{Origin: "JFK", Destination: "LHR", Duration: "7h 00m", Stops: 0},
+				{Origin: "LHR", Destination: "JFK", Duration: "12h 00m", Stops: 2},
+			},
+		},
+		{
+			ID:       "clean-nonstop-rt",
+			Airline:  "Airline B",
+			Origin:   "JFK",
+			Duration: "7h 15m",
+			Stops:    0,
+			Price:    610,
+			Currency: "USD",
+			Legs: []FlightLeg{
+				{Origin: "JFK", Destination: "LHR", Duration: "7h 15m", Stops: 0},
+				{Origin: "LHR", Destination: "JFK", Duration: "7h 45m", Stops: 0},
+			},
+		},
+	}
+
+	ranked := RankFlights(intent, candidates, UserTravelProfile{})
+	if len(ranked) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(ranked))
+	}
+	if ranked[0].ID != "clean-nonstop-rt" {
+		t.Fatalf("expected clean nonstop round-trip to rank first despite $10 higher fare, got %s", ranked[0].ID)
+	}
+	hasQuickest := false
+	for _, tag := range ranked[0].Tags {
+		if tag == "Quickest" {
+			hasQuickest = true
+		}
+	}
+	if !hasQuickest {
+		t.Fatalf("expected Quickest tag on shorter total round-trip duration, got %v", ranked[0].Tags)
+	}
+}

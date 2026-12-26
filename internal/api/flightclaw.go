@@ -989,6 +989,50 @@ func offersToFlightResults(offers []flightclaw.FlightOffer, intent *llm.FlightSe
 
 	out := make([]llm.FlightResult, 0, len(offers))
 	for i, o := range offers {
+		legs := make([]llm.FlightLeg, 0, len(o.Legs))
+		allNonstop := o.Stops == 0
+		hasUnknownStops := o.Stops < 0
+		maxStops := o.Stops
+		if len(o.Legs) > 0 {
+			allNonstop = true
+			hasUnknownStops = false
+			maxStops = 0
+			for legIdx, leg := range o.Legs {
+				depDate := leg.DepartureDate
+				if depDate == "" {
+					if legIdx == 0 {
+						depDate = intent.DepartureDate
+					} else if legIdx == 1 {
+						depDate = intent.ReturnDate
+					}
+				}
+				legs = append(legs, llm.FlightLeg{
+					Airline:         leg.Airline,
+					AirlineCode:     leg.AirlineCode,
+					FlightNumber:    leg.FlightNumber,
+					Origin:          leg.Origin,
+					OriginCity:      leg.OriginCity,
+					Destination:     leg.Destination,
+					DestinationCity: leg.DestinationCity,
+					DepartureDate:   depDate,
+					DepartureTime:   leg.DepartureTime,
+					ArrivalDate:     leg.ArrivalDate,
+					ArrivalTime:     leg.ArrivalTime,
+					Duration:        leg.Duration,
+					Stops:           leg.Stops,
+					StopAirports:    leg.StopAirports,
+				})
+				if leg.Stops != 0 {
+					allNonstop = false
+				}
+				if leg.Stops < 0 {
+					hasUnknownStops = true
+				} else if leg.Stops > maxStops {
+					maxStops = leg.Stops
+				}
+			}
+		}
+
 		tags := []string{}
 		if i == 0 {
 			tags = append(tags, "Best")
@@ -996,30 +1040,39 @@ func offersToFlightResults(offers []flightclaw.FlightOffer, intent *llm.FlightSe
 		if o.Price > 0 && o.Price == lowestPrice {
 			tags = append(tags, "Cheapest")
 		}
-		if o.Stops == 0 {
+		if allNonstop {
 			tags = append(tags, "Nonstop")
 		}
 		airlineLabel := o.Airline
 		hasKnownAirline := airlineLabel != "" && !strings.EqualFold(airlineLabel, "Airline")
+		isRoundTrip := len(legs) == 2
+		tripLabel := "fare"
+		if isRoundTrip {
+			tripLabel = "round-trip fare"
+		}
 		reason := o.Notes
 		if reason == "" {
-			if o.Stops == 0 {
+			if allNonstop {
 				if hasKnownAirline {
-					reason = fmt.Sprintf("Live nonstop fare on %s via FlightClaw.", airlineLabel)
+					reason = fmt.Sprintf("Live nonstop %s on %s via FlightClaw.", tripLabel, airlineLabel)
 				} else {
-					reason = "Live nonstop fare via FlightClaw."
+					reason = fmt.Sprintf("Live nonstop %s via FlightClaw.", tripLabel)
 				}
-			} else if o.Stops > 0 {
+			} else if !hasUnknownStops && maxStops > 0 {
+				itinWord := "itinerary"
+				if isRoundTrip {
+					itinWord = "round-trip itinerary"
+				}
 				if hasKnownAirline {
-					reason = fmt.Sprintf("Live %d-stop itinerary on %s via FlightClaw.", o.Stops, airlineLabel)
+					reason = fmt.Sprintf("Live %d-stop %s on %s via FlightClaw.", maxStops, itinWord, airlineLabel)
 				} else {
-					reason = fmt.Sprintf("Live %d-stop itinerary via FlightClaw.", o.Stops)
+					reason = fmt.Sprintf("Live %d-stop %s via FlightClaw.", maxStops, itinWord)
 				}
 			} else {
 				if hasKnownAirline {
-					reason = fmt.Sprintf("Live fare on %s via FlightClaw.", airlineLabel)
+					reason = fmt.Sprintf("Live %s on %s via FlightClaw.", tripLabel, airlineLabel)
 				} else {
-					reason = "Live fare via FlightClaw."
+					reason = fmt.Sprintf("Live %s via FlightClaw.", tripLabel)
 				}
 			}
 		}
@@ -1036,13 +1089,18 @@ func offersToFlightResults(offers []flightclaw.FlightOffer, intent *llm.FlightSe
 			CabinClass:    o.CabinClass,
 			Passengers:    intent.Passengers,
 			AirlineCode:   kayakAirline,
-			NonstopOnly:   o.Stops == 0,
+			NonstopOnly:   allNonstop,
 			CarryOnBags:   intent.CarryOnBags,
 			CheckedBags:   intent.CheckedBags,
 		})
 		bookingLink := o.BookingLink
 		if bookingLink == "" {
 			bookingLink = kayakURL
+		}
+
+		depDate := o.DepartureDate
+		if depDate == "" {
+			depDate = intent.DepartureDate
 		}
 
 		out = append(out, llm.FlightResult{
@@ -1054,11 +1112,14 @@ func offersToFlightResults(offers []flightclaw.FlightOffer, intent *llm.FlightSe
 			OriginCity:              o.OriginCity,
 			Destination:             o.Destination,
 			DestinationCity:         o.DestinationCity,
+			DepartureDate:           depDate,
 			DepartureTime:           o.DepartureTime,
+			ArrivalDate:             o.ArrivalDate,
 			ArrivalTime:             o.ArrivalTime,
 			Duration:                o.Duration,
 			Stops:                   o.Stops,
 			StopAirports:            o.StopAirports,
+			Legs:                    legs,
 			Price:                   o.Price,
 			Currency:                o.Currency,
 			CabinClass:              o.CabinClass,
