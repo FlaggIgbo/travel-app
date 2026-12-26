@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -195,20 +196,62 @@ const (
 	flightParseBudget = 45 * time.Second
 )
 
+func buildFlightSearchCalendar(refTime time.Time, tzName string) string {
+	tomorrow := refTime.AddDate(0, 0, 1)
+	daysUntilSat := (int(time.Saturday) - int(refTime.Weekday()) + 7) % 7
+	weekendSat := refTime.AddDate(0, 0, daysUntilSat)
+	weekendSun := weekendSat.AddDate(0, 0, 1)
+
+	next7 := make([]string, 0, 7)
+	for i := 1; i <= 7; i++ {
+		d := refTime.AddDate(0, 0, i)
+		next7 = append(next7, fmt.Sprintf("%s=%s", d.Weekday().String()[:3], d.Format("2006-01-02")))
+	}
+	inTwoWeeks := refTime.AddDate(0, 0, 14)
+
+	return fmt.Sprintf(
+		"Reference date: Today is %s (%s) in %s.\nCalendar:\n- Tomorrow: %s (%s)\n- This weekend: %s (Sat) to %s (Sun)\n- Next 7 days: %s\n- In two weeks (+14d): %s",
+		refTime.Format("2006-01-02"), refTime.Weekday().String(), tzName,
+		tomorrow.Format("2006-01-02"), tomorrow.Weekday().String(),
+		weekendSat.Format("2006-01-02"), weekendSun.Format("2006-01-02"),
+		strings.Join(next7, ", "),
+		inTwoWeeks.Format("2006-01-02"),
+	)
+}
+
 func buildFlightSearchSystemPrompt(refTime time.Time, tzName string) string {
-	return fmt.Sprintf(`You parse natural language flight search queries into structured search criteria.
-Reference date: Today is %s (%s) in %s.
-Return ONLY a valid JSON object matching the requested schema (use "" for unknown strings, 0 for unknown numbers, false for unknown booleans, [] for unknown arrays).
-- Extract 3-letter IATA airport or metro codes for origin and destination (e.g. NYC, JFK, LHR, SFO, ORD), plus originCity and destinationCity when mentioned.
-- Resolve relative dates ("tomorrow", "next Friday", "this weekend", "in two weeks") against the reference date above and output YYYY-MM-DD.
-- NEVER invent or guess missing origin, destination, or dates. Leave unknown fields as "" and list their names in missingFields (e.g. ["origin", "departureDate"]).
-- If the user asks for flexible/best/cheapest dates without giving a concrete date, set flexibleDates to true, dateMode to "flexible", and leave departureDate as "". Otherwise set dateMode to "exact".
-- Set tripType to "oneway" if the user mentions one-way or only specifies a departure date; set "roundtrip" if a return date or round-trip is mentioned.
-- Extract maxPrice (USD budget cap), carryOnBags, checkedBags, directOnly, passengers, maxStops, and preferredAirlines (2-letter IATA airline codes) whenever mentioned.
-- Set cabinClass to "Economy", "Premium Economy", "Business", or "First" (default "" if unmentioned).`,
-		refTime.Format("2006-01-02"),
-		refTime.Weekday().String(),
-		tzName,
+	cal := buildFlightSearchCalendar(refTime, tzName)
+	daysUntilWed := (int(time.Wednesday) - int(refTime.Weekday()) + 7) % 7
+	if daysUntilWed == 0 {
+		daysUntilWed = 7
+	}
+	nextWed := refTime.AddDate(0, 0, daysUntilWed)
+
+	return fmt.Sprintf(`You parse natural language flight search queries into structured JSON.
+%s
+
+Rules:
+- Return ONLY valid JSON matching the schema. Use "" for unknown strings, 0 for unknown numbers, false for unknown booleans, [] for unknown arrays.
+- NEVER invent or guess missing origin, destination, departureDate, or returnDate. Leave omitted fields as "".
+- Put 3-letter IATA airport/metro codes in origin and destination (e.g. NYC, JFK, LHR, SFO, ORD, TYO, PAR), and city names in originCity / destinationCity.
+- Resolve relative dates ("tomorrow", "next Tuesday", "next Friday", "this weekend", "in two weeks", "for N days") strictly using the Calendar above and output YYYY-MM-DD.
+- Nonstop / direct: if the user says "nonstop" or "direct", set directOnly=true (never put "nonstop" in tripType).
+- Bags: extract carryOnBags and checkedBags as integers whenever mentioned (e.g. "1 checked bag and 1 carry-on" -> checkedBags=1, carryOnBags=1).
+- Flexible dates: if the user asks for "best", "cheapest", or "flexible" dates without a concrete date, set flexibleDates=true, dateMode="flexible", and leave departureDate="". Otherwise dateMode="exact".
+- Trip type: "roundtrip" ONLY if the user mentions round-trip, return, a date range, or a trip duration ("for 7 days"); otherwise "oneway" with returnDate="".
+- Extract maxPrice (USD), passengers, maxStops (only for flight stops/layovers, never trip days), cabinClass, and preferredAirlines (airline names or 2-letter IATA codes).
+
+Examples:
+User: "Nonstop Denver to Madrid next Wednesday under $850 with 1 checked bag and 1 carry-on on Iberia"
+JSON: {"origin":"DEN","originCity":"Denver","destination":"MAD","destinationCity":"Madrid","departureDate":"%s","returnDate":"","cabinClass":"","tripType":"oneway","maxPrice":850,"directOnly":true,"passengers":0,"carryOnBags":1,"checkedBags":1,"preferredAirlines":["IB"],"maxStops":0,"flexibleDates":false,"dateMode":"exact"}
+
+User: "Find cheapest dates to Rome under $600"
+JSON: {"origin":"","originCity":"","destination":"ROM","destinationCity":"Rome","departureDate":"","returnDate":"","cabinClass":"","tripType":"oneway","maxPrice":600,"directOnly":false,"passengers":0,"carryOnBags":0,"checkedBags":0,"preferredAirlines":[],"maxStops":0,"flexibleDates":true,"dateMode":"flexible"}
+
+User: "Round-trip from Atlanta to Dublin leaving 2027-05-10"
+JSON: {"origin":"ATL","originCity":"Atlanta","destination":"DUB","destinationCity":"Dublin","departureDate":"2027-05-10","returnDate":"","cabinClass":"","tripType":"roundtrip","maxPrice":0,"directOnly":false,"passengers":0,"carryOnBags":0,"checkedBags":0,"preferredAirlines":[],"maxStops":0,"flexibleDates":false,"dateMode":"exact"}`,
+		cal,
+		nextWed.Format("2006-01-02"),
 	)
 }
 
@@ -222,18 +265,17 @@ var flightSearchIntentSchema = &JSONSchema{
 		"destinationCity":   {Type: "string", Description: "City name of arrival (e.g. London, Los Angeles), empty if unspecified"},
 		"departureDate":     {Type: "string", Description: "Departure date in YYYY-MM-DD format, empty if unspecified or flexible"},
 		"returnDate":        {Type: "string", Description: "Return date in YYYY-MM-DD format (empty if oneway or unspecified)"},
-		"cabinClass":        {Type: "string", Description: "Economy|Premium Economy|Business|First"},
-		"tripType":          {Type: "string", Description: "oneway|roundtrip"},
+		"cabinClass":        {Type: "string", Description: "Cabin class if mentioned, else empty string", Enum: []string{"", "Economy", "Premium Economy", "Business", "First"}},
+		"tripType":          {Type: "string", Description: "oneway or roundtrip", Enum: []string{"", "oneway", "roundtrip"}},
 		"maxPrice":          {Type: "number", Description: "Maximum budget or price cap in USD (0 if none)"},
 		"directOnly":        {Type: "boolean", Description: "True if nonstop / direct only"},
 		"passengers":        {Type: "integer", Description: "Number of passengers (0 if unspecified)"},
 		"carryOnBags":       {Type: "integer", Description: "Number of carry-on bags requested (0 if unspecified)"},
 		"checkedBags":       {Type: "integer", Description: "Number of checked bags requested (0 if unspecified)"},
-		"preferredAirlines": {Type: "array", Description: "Preferred 2-letter IATA airline codes (e.g. AA, DL, UA)", Items: &Property{Type: "string"}},
+		"preferredAirlines": {Type: "array", Description: "Preferred airline names or 2-letter IATA codes (e.g. AA, DL, UA)", Items: &Property{Type: "string"}},
 		"maxStops":          {Type: "integer", Description: "Maximum stops allowed (0 if unspecified)"},
 		"flexibleDates":     {Type: "boolean", Description: "True if user asked for best/cheapest/flexible dates"},
-		"dateMode":          {Type: "string", Description: "exact|flexible"},
-		"missingFields":     {Type: "array", Description: "Required fields omitted by the user (e.g. origin, destination, departureDate)", Items: &Property{Type: "string"}},
+		"dateMode":          {Type: "string", Description: "exact or flexible", Enum: []string{"exact", "flexible"}},
 	},
 	Required: []string{
 		"origin",
@@ -365,16 +407,36 @@ func parsePromptWithGateway(ctx context.Context, prompt string, refTime time.Tim
 	}
 }
 
+var (
+	roundTripCueRE = regexp.MustCompile(`(?i)\b(round[\s-]?trip|return|returning|back on|for \d+\s+(day|days|night|nights|week|weeks)|weekend)\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}\s+(to|-|through)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\d{4}-\d{2}-\d{2}\s+(to|-|through)\s+\d{4}-\d{2}-\d{2}`)
+	airlineAliases = map[string]string{
+		"ak":  "AS",
+		"alp": "AS",
+		"asa": "AS",
+		"sia": "SQ",
+		"dal": "DL",
+		"ual": "UA",
+		"aal": "AA",
+		"swa": "WN",
+		"jbu": "B6",
+		"baw": "BA",
+		"ibe": "IB",
+	}
+)
+
 func normalizeFlightSearchIntent(intent *FlightSearchIntent, prompt string) {
 	if intent == nil {
 		return
 	}
 	intent.Origin = strings.ToUpper(strings.TrimSpace(intent.Origin))
+	intent.OriginCity = strings.TrimSpace(intent.OriginCity)
 	intent.Destination = strings.ToUpper(strings.TrimSpace(intent.Destination))
+	intent.DestinationCity = strings.TrimSpace(intent.DestinationCity)
 	intent.DepartureDate = strings.TrimSpace(intent.DepartureDate)
 	intent.ReturnDate = strings.TrimSpace(intent.ReturnDate)
 
 	lower := strings.ToLower(prompt)
+	hasRoundTripCue := roundTripCueRE.MatchString(prompt)
 	if strings.Contains(lower, "one-way") || strings.Contains(lower, "one way") || strings.Contains(lower, "oneway") {
 		intent.TripType = "oneway"
 		intent.ReturnDate = ""
@@ -382,13 +444,17 @@ func normalizeFlightSearchIntent(intent *FlightSearchIntent, prompt string) {
 	if intent.CabinClass == "" {
 		intent.CabinClass = "Economy"
 	}
-	if intent.TripType == "" {
-		if intent.ReturnDate == "" {
-			intent.TripType = "oneway"
-		} else {
+
+	// Defense-in-depth: clamp tripType to valid enum values.
+	intent.TripType = strings.ToLower(strings.TrimSpace(intent.TripType))
+	if intent.TripType != "oneway" && intent.TripType != "roundtrip" {
+		if intent.ReturnDate != "" && hasRoundTripCue {
 			intent.TripType = "roundtrip"
+		} else {
+			intent.TripType = "oneway"
 		}
 	}
+
 	if intent.TripType == "oneway" {
 		intent.ReturnDate = ""
 	}
@@ -402,9 +468,49 @@ func normalizeFlightSearchIntent(intent *FlightSearchIntent, prompt string) {
 			intent.DateMode = "exact"
 		}
 	}
+
+	// Deterministically normalize preferred airline names/codes via traveldata + common aliases.
+	if len(intent.PreferredAirlines) > 0 {
+		normalized := make([]string, 0, len(intent.PreferredAirlines))
+		seen := make(map[string]bool, len(intent.PreferredAirlines))
+		for _, raw := range intent.PreferredAirlines {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				continue
+			}
+			code := ""
+			if alias, ok := airlineAliases[strings.ToLower(trimmed)]; ok {
+				code = alias
+			} else {
+				code = traveldata.ResolveCarrierCode(trimmed, "")
+			}
+			code = strings.ToUpper(strings.TrimSpace(code))
+			if code != "" && !seen[code] {
+				normalized = append(normalized, code)
+				seen[code] = true
+			}
+		}
+		intent.PreferredAirlines = normalized
+	}
+
+	// Compute missingFields deterministically in Go instead of relying on LLM output.
+	var missing []string
+	if intent.Origin == "" && intent.OriginCity == "" {
+		missing = append(missing, "origin")
+	}
+	if intent.Destination == "" && intent.DestinationCity == "" {
+		missing = append(missing, "destination")
+	}
+	if intent.DepartureDate == "" {
+		missing = append(missing, "departureDate")
+	}
+	if intent.TripType == "roundtrip" && intent.ReturnDate == "" {
+		missing = append(missing, "returnDate")
+	}
+	intent.MissingFields = missing
 }
 
-// RankAndExplainWithLLM runs Stage 5: generates dynamic, grounded trade-off reasoning
+// RankAndExplainWithLLM generates dynamic, grounded trade-off reasoning
 // and contextual follow-ups over the pre-ranked candidate flights (degrading gracefully
 // to a concise factual fallback if the explanation LLM call fails).
 func RankAndExplainWithLLM(ctx context.Context, intent *FlightSearchIntent, flights []FlightResult) (*LLMSearchResponse, error) {
@@ -423,8 +529,8 @@ func ExecuteLLMFlightSearch(ctx context.Context, req LLMSearchRequest) (*LLMSear
 	return ExecuteLLMFlightSearchWithSearcher(ctx, req, nil)
 }
 
-// PrepareFlightSearchIntent runs Stage 1 (LLM prompt parsing or structured extraction)
-// and Stage 2 (deterministic Go validation against traveldata and calendar rules).
+// PrepareFlightSearchIntent parses the natural-language prompt (or structured fields)
+// and validates the resulting intent against traveldata and calendar rules.
 // It is exposed separately so SSE handlers can validate synchronously before flushing headers.
 func PrepareFlightSearchIntent(ctx context.Context, req LLMSearchRequest) (*FlightSearchIntent, error) {
 	if req.ChatSessionID != "" {
@@ -525,7 +631,7 @@ func PrepareFlightSearchIntent(ctx context.Context, req LLMSearchRequest) (*Flig
 	return intent, nil
 }
 
-// FlightFetchOutcome captures Stage 3 candidate retrieval results and provenance.
+// FlightFetchOutcome captures candidate flight retrieval results and provenance.
 type FlightFetchOutcome struct {
 	Candidates []FlightResult
 	Source     string
@@ -533,7 +639,7 @@ type FlightFetchOutcome struct {
 	PartnerURL string
 }
 
-// FetchFlightCandidates executes Stage 3: fetches live fares from the cache-backed
+// FetchFlightCandidates fetches live fares from the cache-backed
 // FlightSearcher (FlightClaw) and falls back to the real operating route directory
 // and KAYAK deep links when live offers are unavailable. Synthetic/mock flights are
 // never generated.

@@ -278,7 +278,7 @@ func (a *API) LLMFlightSearch(c *gin.Context) {
 
 	searcher := a.flightClawSearcherForRequest(c)
 
-	// When the client accepts text/event-stream, run Stage 1+2 synchronously first so
+	// When the client accepts text/event-stream, parse and validate the intent synchronously first so
 	// 422/502/503 return real HTTP status codes before flushing SSE headers.
 	if strings.Contains(strings.ToLower(c.GetHeader("Accept")), "text/event-stream") {
 		a.streamLLMFlightSearch(c, ctx, req, searcher, profile)

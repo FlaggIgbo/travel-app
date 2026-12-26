@@ -39,7 +39,7 @@ type flightExplanationPayload struct {
 	SuggestedFollowUps []string `json:"suggestedFollowUps"`
 }
 
-// FlightExplanation captures Stage 5 output plus whether it degraded to a deterministic fallback.
+// FlightExplanation captures the generated flight trade-off explanation plus whether it degraded to a deterministic fallback.
 type FlightExplanation struct {
 	Summary            string   `json:"summary"`
 	Reasoning          string   `json:"reasoning"`
@@ -69,7 +69,7 @@ type explainFlightFact struct {
 	Tags                []string `json:"tags,omitempty"`
 }
 
-// ExplainRankedFlightsWithLLM runs Stage 5: generates a grounded trade-off explanation
+// ExplainRankedFlightsWithLLM generates a grounded trade-off explanation
 // and contextual follow-up prompts from the pre-ranked flights via the LLM gateway.
 // If the LLM call fails after fares have already been fetched and ranked, it degrades
 // gracefully to a concise factual fallback instead of discarding bookable flights.
