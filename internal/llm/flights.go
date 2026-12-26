@@ -96,7 +96,17 @@ type FlightResult struct {
 	BookingLink             string   `json:"bookingLink"`
 	PartnerURL              string   `json:"partnerUrl"`
 	LLMRecommendationReason string   `json:"llmRecommendationReason"`
-	Tags                    []string `json:"tags"` // "Cheapest", "Best", "Quickest", "AI Pick"
+	Tags                    []string `json:"tags"` // "Cheapest", "Best Value", "Quickest", "Loyalty Match"
+	EffectivePrice          float64  `json:"effectivePrice,omitempty"`
+	EstimatedBagFee         float64  `json:"estimatedBagFee,omitempty"`
+	BagFeeSavings           float64  `json:"bagFeeSavings,omitempty"`
+	CardRewardsValueUSD     float64  `json:"cardRewardsValueUsd,omitempty"`
+	RecommendedCard         string   `json:"recommendedCard,omitempty"`
+	LoyaltyTierMatched      string   `json:"loyaltyTierMatched,omitempty"`
+	LoyaltyPerks            []string `json:"loyaltyPerks,omitempty"`
+	WithinBudget            *bool    `json:"withinBudget,omitempty"`
+	BudgetDeltaUSD          float64  `json:"budgetDeltaUsd,omitempty"`
+	RankScore               float64  `json:"rankScore,omitempty"`
 }
 
 // FlightSearchIntent captures structured criteria extracted from natural language prompts.
@@ -672,8 +682,9 @@ func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchReques
 	}
 
 	fetched := FetchFlightCandidates(ctx, intent, searcher)
+	ranked := RankFlights(intent, fetched.Candidates, userTravelProfileFromContext(ctx))
 
-	resp, err := RankAndExplainWithLLM(ctx, intent, fetched.Candidates)
+	resp, err := RankAndExplainWithLLM(ctx, intent, ranked)
 	if err != nil {
 		return nil, err
 	}
