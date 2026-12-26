@@ -470,28 +470,7 @@ func normalizeFlightSearchIntent(intent *FlightSearchIntent, prompt string) {
 	}
 
 	// Deterministically normalize preferred airline names/codes via traveldata + common aliases.
-	if len(intent.PreferredAirlines) > 0 {
-		normalized := make([]string, 0, len(intent.PreferredAirlines))
-		seen := make(map[string]bool, len(intent.PreferredAirlines))
-		for _, raw := range intent.PreferredAirlines {
-			trimmed := strings.TrimSpace(raw)
-			if trimmed == "" {
-				continue
-			}
-			code := ""
-			if alias, ok := airlineAliases[strings.ToLower(trimmed)]; ok {
-				code = alias
-			} else {
-				code = traveldata.ResolveCarrierCode(trimmed, "")
-			}
-			code = strings.ToUpper(strings.TrimSpace(code))
-			if code != "" && !seen[code] {
-				normalized = append(normalized, code)
-				seen[code] = true
-			}
-		}
-		intent.PreferredAirlines = normalized
-	}
+	intent.PreferredAirlines = normalizePreferredAirlines(intent.PreferredAirlines)
 
 	// Compute missingFields deterministically in Go instead of relying on LLM output.
 	var missing []string
@@ -508,6 +487,35 @@ func normalizeFlightSearchIntent(intent *FlightSearchIntent, prompt string) {
 		missing = append(missing, "returnDate")
 	}
 	intent.MissingFields = missing
+}
+
+func normalizePreferredAirlines(airlines []string) []string {
+	if len(airlines) == 0 {
+		return nil
+	}
+	normalized := make([]string, 0, len(airlines))
+	seen := make(map[string]bool, len(airlines))
+	for _, raw := range airlines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		code := ""
+		if alias, ok := airlineAliases[strings.ToLower(trimmed)]; ok {
+			code = alias
+		} else {
+			code = traveldata.ResolveCarrierCode(trimmed, "")
+		}
+		code = strings.ToUpper(strings.TrimSpace(code))
+		if code != "" && !seen[code] {
+			normalized = append(normalized, code)
+			seen[code] = true
+		}
+	}
+	if len(normalized) == 0 {
+		return nil
+	}
+	return normalized
 }
 
 // RankAndExplainWithLLM generates dynamic, grounded trade-off reasoning
