@@ -619,6 +619,13 @@
    *  4. Save search query into browser history / recent searches cache.
    */
   function cancelFlightSearch() {
+    if (originDebounceTimer) clearTimeout(originDebounceTimer);
+    if (destDebounceTimer) clearTimeout(destDebounceTimer);
+    originAbort?.abort();
+    destAbort?.abort();
+    originDropdownOpen = false;
+    destDropdownOpen = false;
+
     searchAbortController?.abort();
   }
 
@@ -630,6 +637,13 @@
       }
       return;
     }
+
+    if (originDebounceTimer) clearTimeout(originDebounceTimer);
+    if (destDebounceTimer) clearTimeout(destDebounceTimer);
+    originAbort?.abort();
+    destAbort?.abort();
+    originDropdownOpen = false;
+    destDropdownOpen = false;
 
     searchAbortController?.abort();
     const controller = new AbortController();
