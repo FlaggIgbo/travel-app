@@ -92,6 +92,7 @@ func Run() {
 	router.GET("/healthz", api.Healthz)
 	router.POST("/api/telemetry", apiHandler.RateLimitTelemetry(), apiHandler.ClientTelemetry)
 	router.POST("/api/llm/flights/search", apiHandler.RateLimitLLMSearch(), apiHandler.LLMFlightSearch)
+	router.POST("/api/llm/scenarios/search", apiHandler.RateLimitScenarioSearch(), apiHandler.LLMScenarioSearch)
 	router.GET("/api/flights/lookup", apiHandler.RateLimitFlightLookup(), apiHandler.LookupFlight)
 	router.GET("/api/airports/search", apiHandler.SearchAirports)
 	router.GET("/api/airports/city/:code", apiHandler.CityAirports)
