@@ -33,14 +33,16 @@
   let activeStatusFilter = $state<string>('all');
   let searchQuery = $state<string>('');
 
-  // Expanded reservation details (progressive disclosure)
-  let expandedBookingIds = $state<Record<string, boolean>>({});
+  // Selected reservation for responsive side drawer (desktop) / bottom sheet (mobile)
+  let selectedBookingId = $state<string | null>(null);
+  let selectedBooking = $derived(bookings.find((b) => b.id === selectedBookingId) ?? null);
 
-  function toggleBookingDetails(id: string) {
-    expandedBookingIds = {
-      ...expandedBookingIds,
-      [id]: !expandedBookingIds[id],
-    };
+  function openBookingDetails(id: string) {
+    selectedBookingId = selectedBookingId === id ? null : id;
+  }
+
+  function closeBookingDetails() {
+    selectedBookingId = null;
   }
 
   function seatMapItemsFor(b: Booking): SeatMapItem[] {
@@ -736,6 +738,9 @@
       }
       if (!res.ok) throw new Error('Delete failed');
       bookings = bookings.filter((b) => b.id !== id);
+      if (selectedBookingId === id) {
+        selectedBookingId = null;
+      }
       void loadTrips();
       showToast(`Reservation ${confirmationCode} cancelled.`);
     } catch (err) {
@@ -852,6 +857,7 @@
   }
 
   function openEditModal(booking: Booking) {
+    selectedBookingId = null;
     modalMode = 'edit';
     editingId = booking.id;
     formType = booking.type;
@@ -1063,6 +1069,14 @@
     return () => controller.abort();
   });
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === 'Escape' && selectedBooking && !showModal) {
+      closeBookingDetails();
+    }
+  }}
+/>
 
 <svelte:head>
   <title>Manage Bookings — Travel App</title>
@@ -1457,16 +1471,17 @@
       {:else}
         <div class="bookings-grid">
           {#each bookings as b (b.id)}
-            {@const isExpanded = !!expandedBookingIds[b.id]}
-            <div class="booking-card" class:cancelled-card={b.status === 'cancelled'} class:expanded-card={isExpanded}>
-              <!-- Summary (click to toggle full reservation details) -->
+            {@const isSelected = selectedBookingId === b.id}
+            <div class="booking-card" class:cancelled-card={b.status === 'cancelled'} class:selected-card={isSelected}>
+              <!-- Summary (click to open details drawer/sheet) -->
               <div
                 class="card-summary"
                 role="button"
                 tabindex="0"
-                aria-expanded={isExpanded}
-                onclick={() => toggleBookingDetails(b.id)}
-                onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleBookingDetails(b.id); } }}
+                aria-haspopup="dialog"
+                aria-expanded={isSelected}
+                onclick={() => openBookingDetails(b.id)}
+                onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openBookingDetails(b.id); } }}
               >
                 <!-- Card Header -->
                 <div class="card-header">
@@ -1506,7 +1521,7 @@
                       <span>PNR: {b.confirmationCode}</span>
                       <span class="copy-hint">📋</span>
                     </button>
-                    <span class="expand-indicator">{isExpanded ? '▴' : '▾'}</span>
+                    <span class="expand-indicator" aria-hidden="true">›</span>
                   </div>
                 </div>
 
@@ -1529,180 +1544,269 @@
                   </div>
                 </div>
               </div>
-
-              {#if isExpanded}
-                {@const seatMapItems = seatMapItemsFor(b)}
-                <div class="card-details">
-                  <!-- Passenger & Meta Info -->
-                  <div class="meta-row">
-                    <div class="meta-item">
-                      <span class="meta-label">Passenger / Guest</span>
-                      <span class="meta-val">{b.passengerName}</span>
-                    </div>
-                    <div class="meta-item">
-                      <span class="meta-label">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Room / Unit' : 'Seat Assignment'}</span>
-                      <span class="meta-val">{b.seat || 'Unassigned'}</span>
-                    </div>
-                    <div class="meta-item">
-                      <span class="meta-label">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Lodging Type' : 'Cabin / Class'}</span>
-                      <span class="meta-val">{b.cabinClass || 'Standard'}{b.bookingClass ? ` (${b.bookingClass})` : ''}</span>
-                    </div>
-                    <div class="meta-item">
-                      <span class="meta-label">Price Paid</span>
-                      <span class="meta-val price-val">${b.price.toFixed(2)}</span>
-                    </div>
-                  </div>
-
-                  {#if b.segments && b.segments.length > 1}
-                    <div class="itinerary-legs">
-                      <span class="benefits-title">Itinerary Legs ({b.segments.length})</span>
-                      {#each b.segments as seg, idx}
-                        <div class="itinerary-leg-row">
-                          <span class="leg-badge">Leg {idx + 1}</span>
-                          <strong>{seg.vehicleNumber || seg.carrier}</strong>
-                          <span>{seg.origin} → {seg.destination}</span>
-                          <span class="leg-times">{formatWallClock(seg.departureUtc, seg.departureTime, seg.departureTz)}{b.segmentTimezones?.[idx]?.originTimezone ? ` ${b.segmentTimezones[idx].originTimezone}` : ''} – {formatWallClock(seg.arrivalUtc, seg.arrivalTime, seg.arrivalTz)}{b.segmentTimezones?.[idx]?.destinationTimezone ? ` ${b.segmentTimezones[idx].destinationTimezone}` : ''}</span>
-                          {#if b.segmentBenefits?.[idx]?.matchedAirlineCode}
-                            <span class="benefits-badge">
-                              {b.segmentBenefits[idx].matchedAirlineCode} {b.segmentBenefits[idx].matchedTier}
-                            </span>
-                          {/if}
-                        </div>
-                      {/each}
-                    </div>
-                  {/if}
-
-                  {#if b.benefits}
-                    <div class="benefits-box">
-                      <div class="benefits-header">
-                        <span class="benefits-title">Included Benefits</span>
-                        {#if b.benefits.matchedAirlineCode}
-                          <span class="benefits-badge">
-                            {b.benefits.matchedAirlineCode} {b.benefits.matchedTier}
-                            {#if b.benefits.allianceTier}
-                              · {formatAllianceTier(b.benefits.allianceTier)}
-                            {/if}
-                          </span>
-                        {:else}
-                          <span class="benefits-badge muted">Fare rules only</span>
-                        {/if}
-                      </div>
-                      <div class="benefits-pills">
-                        {#each b.benefits.highlights as item}
-                          <span class="benefit-pill">✓ {item}</span>
-                        {/each}
-                      </div>
-                    </div>
-                  {/if}
-
-                  {#if b.rewards}
-                    <div class="benefits-box">
-                      <div class="benefits-header">
-                        <span class="benefits-title">Estimated Rewards</span>
-                        <span class="benefits-badge muted">Estimated</span>
-                      </div>
-                      <div class="benefits-pills">
-                        {#if b.rewards.cardPoints}
-                          <span class="benefit-pill">
-                            💳 +{b.rewards.cardPoints.toLocaleString()} {b.rewards.cardCurrency}
-                            {#if b.rewards.cardValueUsd} (~${b.rewards.cardValueUsd.toFixed(2)}){/if}
-                          </span>
-                        {/if}
-                        {#if b.rewards.airlineMiles}
-                          <span class="benefit-pill">
-                            ✈️ +{b.rewards.airlineMiles.toLocaleString()} {b.rewards.airlineCurrency}
-                          </span>
-                        {/if}
-                        {#if b.rewards.tierPoints}
-                          <span class="benefit-pill">
-                            🏅 +{b.rewards.tierPoints.toLocaleString()} {b.rewards.tierPointsLabel}
-                          </span>
-                        {/if}
-                      </div>
-                      {#if b.rewards.cardProtections && b.rewards.cardProtections.length > 0}
-                        <div class="rewards-protections">
-                          {b.rewards.cardName}: {b.rewards.cardProtections.join(' · ')}
-                        </div>
-                      {/if}
-                    </div>
-                  {/if}
-
-                  {#if seatMapItems.length > 0}
-                    <SeatMap items={seatMapItems} />
-                  {:else if b.carrierMeta?.aeroLopaUrl}
-                    <div class="aerolopa-fallback-row">
-                      <a href={b.carrierMeta.aeroLopaUrl} target="_blank" rel="noopener noreferrer" class="aerolopa-fallback-link">
-                        🪑 View {b.carrier} Seat Maps on AeroLOPA ↗
-                      </a>
-                    </div>
-                  {/if}
-
-                  <!-- Notes Snippet -->
-                  {#if b.notes}
-                    <div class="notes-snippet">
-                      📝 {b.notes}
-                    </div>
-                  {/if}
-
-                  <!-- Actions Toolbar -->
-                  <div class="card-actions">
-                    <div class="status-toggle-group">
-                      <span class="action-label">Status:</span>
-                      <select
-                        value={b.status}
-                        class="status-select"
-                        onchange={(e) => handleToggleStatus(b, e.currentTarget.value as Booking['status'])}
-                      >
-                        <option value="confirmed">Confirmed</option>
-                        <option value="upcoming">Upcoming</option>
-                        <option value="completed">Completed</option>
-                        <option value="cancelled">Cancelled</option>
-                      </select>
-                    </div>
-
-                    <div class="buttons-right">
-                      {#if b.carrierMeta?.manageBookingUrl}
-                        <a
-                          href={b.carrierMeta.manageBookingUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="btn-manage"
-                          onclick={() => {
-                            navigator.clipboard?.writeText(b.confirmationCode);
-                            showToast(`Copied PNR ${b.confirmationCode} — opening ${b.carrier}`);
-                          }}
-                        >
-                          Manage Booking ↗
-                        </a>
-                      {/if}
-                      {#if b.confirmationPdfKey}
-                        <a
-                          href={`/api/bookings/${b.id}/confirmation-pdf`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="btn-subtle"
-                          style="text-decoration: none;"
-                          title={b.confirmationPdfName || 'View confirmation PDF'}
-                        >
-                          📄 Confirmation PDF ↗
-                        </a>
-                      {/if}
-                      <button class="btn-subtle" onclick={() => openEditModal(b)}>
-                        Edit
-                      </button>
-                      <button class="btn-danger" onclick={() => handleDeleteBooking(b.id, b.confirmationCode)}>
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              {/if}
             </div>
           {/each}
         </div>
       {/if}
     </div>
   </section>
+
+  <!-- Booking Details Drawer (desktop right slide-in) / Sheet (mobile bottom slide-in) -->
+  {#if selectedBooking}
+    {@const b = selectedBooking}
+    {@const seatMapItems = seatMapItemsFor(b)}
+    <div
+      class="booking-drawer-backdrop"
+      role="presentation"
+      onclick={(e) => { if (e.target === e.currentTarget) closeBookingDetails(); }}
+    >
+      <div
+        class="booking-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="booking-drawer-title"
+        tabindex="-1"
+      >
+        <div class="sheet-handle-row" aria-hidden="true">
+          <span class="sheet-handle"></span>
+        </div>
+
+        <div class="drawer-header">
+          <div class="drawer-header-main">
+            <div class="header-left">
+              <span class="mode-icon">
+                {#if b.carrierMeta?.logoUrl && !failedLogos[b.id]}
+                  <img
+                    src={b.carrierMeta.logoUrl}
+                    alt={b.carrier}
+                    class="carrier-logo"
+                    onerror={() => { failedLogos = { ...failedLogos, [b.id]: true }; }}
+                  />
+                {:else}
+                  {getModeIcon(b.type)}
+                {/if}
+              </span>
+              <div>
+                <h2 id="booking-drawer-title" class="drawer-title">{b.carrier} · {b.vehicleNumber}</h2>
+                <div class="drawer-badges">
+                  {#if b.tripType === 'roundtrip'}
+                    <span class="trip-type-pill">Round-trip</span>
+                  {:else if b.tripType === 'multicity'}
+                    <span class="trip-type-pill">Multi-city ({b.segments?.length || 2} legs)</span>
+                  {/if}
+                  <span class="status-badge status-{b.status}">
+                    {b.status}
+                  </span>
+                  <button
+                    type="button"
+                    class="pnr-badge"
+                    onclick={() => handleCopyConfirmation(b.confirmationCode)}
+                    title="Click to copy PNR"
+                  >
+                    <span>PNR: {b.confirmationCode}</span>
+                    <span class="copy-hint">📋</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="close-btn drawer-close-btn"
+              aria-label="Close booking details"
+              onclick={closeBookingDetails}
+            >
+              ✕
+            </button>
+          </div>
+
+          <div class="journey-row drawer-journey">
+            <div class="station-block">
+              <span class="station-code">{b.origin}</span>
+              <span class="station-name">{b.originName}</span>
+              <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-in: ' : 'Dep: '}{formatWallClock(b.departureUtc, b.departureTime, b.departureTz)}{b.originTimezone ? ` ${b.originTimezone}` : ''}</span>
+            </div>
+
+            <div class="journey-arrow">
+              <span class="arrow-line">{b.tripType === 'roundtrip' ? '⇄' : '➔'}</span>
+            </div>
+
+            <div class="station-block dest-align">
+              <span class="station-code">{b.destination}</span>
+              <span class="station-name">{b.destinationName}</span>
+              <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-out: ' : 'Arr: '}{formatWallClock(b.arrivalUtc, b.arrivalTime, b.arrivalTz)}{b.destinationTimezone ? ` ${b.destinationTimezone}` : ''}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="drawer-body">
+          <div class="card-details">
+            <!-- Passenger & Meta Info -->
+            <div class="meta-row">
+              <div class="meta-item">
+                <span class="meta-label">Passenger / Guest</span>
+                <span class="meta-val">{b.passengerName}</span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Room / Unit' : 'Seat Assignment'}</span>
+                <span class="meta-val">{b.seat || 'Unassigned'}</span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Lodging Type' : 'Cabin / Class'}</span>
+                <span class="meta-val">{b.cabinClass || 'Standard'}{b.bookingClass ? ` (${b.bookingClass})` : ''}</span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Price Paid</span>
+                <span class="meta-val price-val">${b.price.toFixed(2)}</span>
+              </div>
+            </div>
+
+            {#if b.segments && b.segments.length > 1}
+              <div class="itinerary-legs">
+                <span class="benefits-title">Itinerary Legs ({b.segments.length})</span>
+                {#each b.segments as seg, idx}
+                  <div class="itinerary-leg-row">
+                    <span class="leg-badge">Leg {idx + 1}</span>
+                    <strong>{seg.vehicleNumber || seg.carrier}</strong>
+                    <span>{seg.origin} → {seg.destination}</span>
+                    <span class="leg-times">{formatWallClock(seg.departureUtc, seg.departureTime, seg.departureTz)}{b.segmentTimezones?.[idx]?.originTimezone ? ` ${b.segmentTimezones[idx].originTimezone}` : ''} – {formatWallClock(seg.arrivalUtc, seg.arrivalTime, seg.arrivalTz)}{b.segmentTimezones?.[idx]?.destinationTimezone ? ` ${b.segmentTimezones[idx].destinationTimezone}` : ''}</span>
+                    {#if b.segmentBenefits?.[idx]?.matchedAirlineCode}
+                      <span class="benefits-badge">
+                        {b.segmentBenefits[idx].matchedAirlineCode} {b.segmentBenefits[idx].matchedTier}
+                      </span>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            {/if}
+
+            {#if b.benefits}
+              <div class="benefits-box">
+                <div class="benefits-header">
+                  <span class="benefits-title">Included Benefits</span>
+                  {#if b.benefits.matchedAirlineCode}
+                    <span class="benefits-badge">
+                      {b.benefits.matchedAirlineCode} {b.benefits.matchedTier}
+                      {#if b.benefits.allianceTier}
+                        · {formatAllianceTier(b.benefits.allianceTier)}
+                      {/if}
+                    </span>
+                  {:else}
+                    <span class="benefits-badge muted">Fare rules only</span>
+                  {/if}
+                </div>
+                <div class="benefits-pills">
+                  {#each b.benefits.highlights as item}
+                    <span class="benefit-pill">✓ {item}</span>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+
+            {#if b.rewards}
+              <div class="benefits-box">
+                <div class="benefits-header">
+                  <span class="benefits-title">Estimated Rewards</span>
+                  <span class="benefits-badge muted">Estimated</span>
+                </div>
+                <div class="benefits-pills">
+                  {#if b.rewards.cardPoints}
+                    <span class="benefit-pill">
+                      💳 +{b.rewards.cardPoints.toLocaleString()} {b.rewards.cardCurrency}
+                      {#if b.rewards.cardValueUsd} (~${b.rewards.cardValueUsd.toFixed(2)}){/if}
+                    </span>
+                  {/if}
+                  {#if b.rewards.airlineMiles}
+                    <span class="benefit-pill">
+                      ✈️ +{b.rewards.airlineMiles.toLocaleString()} {b.rewards.airlineCurrency}
+                    </span>
+                  {/if}
+                  {#if b.rewards.tierPoints}
+                    <span class="benefit-pill">
+                      🏅 +{b.rewards.tierPoints.toLocaleString()} {b.rewards.tierPointsLabel}
+                    </span>
+                  {/if}
+                </div>
+                {#if b.rewards.cardProtections && b.rewards.cardProtections.length > 0}
+                  <div class="rewards-protections">
+                    {b.rewards.cardName}: {b.rewards.cardProtections.join(' · ')}
+                  </div>
+                {/if}
+              </div>
+            {/if}
+
+            {#if seatMapItems.length > 0}
+              <SeatMap items={seatMapItems} />
+            {:else if b.carrierMeta?.aeroLopaUrl}
+              <div class="aerolopa-fallback-row">
+                <a href={b.carrierMeta.aeroLopaUrl} target="_blank" rel="noopener noreferrer" class="aerolopa-fallback-link">
+                  🪑 View {b.carrier} Seat Maps on AeroLOPA ↗
+                </a>
+              </div>
+            {/if}
+
+            <!-- Notes Snippet -->
+            {#if b.notes}
+              <div class="notes-snippet">
+                📝 {b.notes}
+              </div>
+            {/if}
+
+            <!-- Actions Toolbar -->
+            <div class="card-actions">
+              <div class="status-toggle-group">
+                <span class="action-label">Status:</span>
+                <select
+                  value={b.status}
+                  class="status-select"
+                  onchange={(e) => handleToggleStatus(b, e.currentTarget.value as Booking['status'])}
+                >
+                  <option value="confirmed">Confirmed</option>
+                  <option value="upcoming">Upcoming</option>
+                  <option value="completed">Completed</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+
+              <div class="buttons-right">
+                {#if b.carrierMeta?.manageBookingUrl}
+                  <a
+                    href={b.carrierMeta.manageBookingUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="btn-manage"
+                    onclick={() => {
+                      navigator.clipboard?.writeText(b.confirmationCode);
+                      showToast(`Copied PNR ${b.confirmationCode} — opening ${b.carrier}`);
+                    }}
+                  >
+                    Manage Booking ↗
+                  </a>
+                {/if}
+                {#if b.confirmationPdfKey}
+                  <a
+                    href={`/api/bookings/${b.id}/confirmation-pdf`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="btn-subtle"
+                    style="text-decoration: none;"
+                    title={b.confirmationPdfName || 'View confirmation PDF'}
+                  >
+                    📄 Confirmation PDF ↗
+                  </a>
+                {/if}
+                <button class="btn-subtle" onclick={() => openEditModal(b)}>
+                  Edit
+                </button>
+                <button class="btn-danger" onclick={() => handleDeleteBooking(b.id, b.confirmationCode)}>
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   <!-- Add / Edit Modal -->
   {#if showModal}
@@ -2534,6 +2638,7 @@
   .bookings-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+    align-items: start;
     gap: 1.25rem;
   }
 
@@ -2552,6 +2657,11 @@
   .booking-card:hover {
     border-color: var(--border-focus);
     box-shadow: var(--shadow-md);
+  }
+
+  .booking-card.selected-card {
+    border-color: var(--brand-primary);
+    box-shadow: 0 0 0 2px var(--brand-primary-soft), var(--shadow-md);
   }
 
   .cancelled-card {
@@ -3224,7 +3334,8 @@
   }
 
   .expand-indicator {
-    font-size: 0.85rem;
+    font-size: 1.1rem;
+    line-height: 1;
     color: var(--text-muted);
     padding-left: 0.25rem;
   }
@@ -3232,9 +3343,146 @@
   .card-details {
     display: flex;
     flex-direction: column;
+    gap: 0.9rem;
+  }
+
+  /* Booking Details Drawer (desktop right slide-in) / Bottom Sheet (mobile) */
+  .booking-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    background-color: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(2px);
+    z-index: 180;
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .booking-drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(560px, 92vw);
+    background-color: var(--surface);
+    border-left: 1px solid var(--border);
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.35);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: slideInRight 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes slideInRight {
+    from {
+      transform: translateX(100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+
+  @keyframes slideInBottom {
+    from {
+      transform: translateY(100%);
+    }
+    to {
+      transform: translateY(0);
+    }
+  }
+
+  .sheet-handle-row {
+    display: none;
+  }
+
+  .drawer-header {
+    padding: 1.25rem 1.35rem 1rem;
+    border-bottom: 1px solid var(--border);
+    background-color: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    flex-shrink: 0;
+  }
+
+  .drawer-header-main {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
     gap: 0.75rem;
-    padding-top: 0.75rem;
+  }
+
+  .drawer-title {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: 700;
+  }
+
+  .drawer-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    margin-top: 0.4rem;
+  }
+
+  .drawer-close-btn {
+    padding: 0.25rem 0.5rem;
+    border-radius: var(--radius-sm);
+    line-height: 1;
+  }
+
+  .drawer-close-btn:hover {
+    background-color: var(--surface-alt);
+    color: var(--text);
+  }
+
+  .drawer-journey {
+    padding-top: 0.65rem;
     border-top: 1px dashed var(--border);
+  }
+
+  .drawer-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 1.15rem 1.35rem 1.5rem;
+  }
+
+  @media (max-width: 640px) {
+    .booking-drawer {
+      top: auto;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      width: 100%;
+      max-height: 88vh;
+      border-left: none;
+      border-top: 1px solid var(--border);
+      border-radius: 18px 18px 0 0;
+      box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.35);
+      animation: slideInBottom 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .sheet-handle-row {
+      display: flex;
+      justify-content: center;
+      padding: 0.6rem 0 0.1rem;
+      flex-shrink: 0;
+    }
+
+    .sheet-handle {
+      width: 40px;
+      height: 4px;
+      border-radius: 999px;
+      background-color: var(--border);
+    }
+
+    .drawer-header {
+      padding: 0.75rem 1rem 0.85rem;
+    }
+
+    .drawer-body {
+      padding: 1rem 1rem 1.5rem;
+    }
   }
 
   .benefits-box {
