@@ -19,6 +19,7 @@ This directory documents the significant architectural and design decisions made
 | [0011](./0011-atomic-valkey-rate-limiting.md) | 2026-12-23 | Atomic Fixed-Window Rate Limiting via Valkey Lua Counters | Accepted |
 | [0012](./0012-internal-llm-gateway.md) | 2026-12-25 | Internal LLM Gateway for Schema-Enforced, Retried, Metered Provider Calls | Accepted |
 | [0013](./0013-short-term-caches-and-search-budgets.md) | 2026-12-25 | Short-Term Valkey Caches and Per-Prompt FlightClaw Call Budgets | Accepted |
+| [0014](./0014-core-flight-search-v1-pipeline.md) | 2026-12-25 | Core Flight Search v1 Pipeline: Structured Parsing, Deterministic Validation & Ranking, and SSE Streaming | Proposed |
 
 ## ADR Lifecycle
 

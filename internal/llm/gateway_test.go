@@ -331,7 +331,7 @@ func TestGateway_ParseNaturalLanguagePromptWithGateway(t *testing.T) {
 	}
 }
 
-func TestGateway_ParseNaturalLanguagePromptFallsBackWhenGatewayFails(t *testing.T) {
+func TestGateway_ParseNaturalLanguagePromptReturnsErrLLMUnavailableWhenGatewayFails(t *testing.T) {
 	origGw := DefaultGateway()
 	t.Cleanup(func() { SetDefaultGateway(origGw) })
 
@@ -348,13 +348,36 @@ func TestGateway_ParseNaturalLanguagePromptFallsBackWhenGatewayFails(t *testing.
 		WithRetryBackoff(1*time.Millisecond),
 	))
 
-	// Should seamlessly fall back to heuristic parser without returning error
-	intent, err := ParseNaturalLanguagePrompt(context.Background(), "Fly from NYC to London")
-	if err != nil {
-		t.Fatalf("expected fallback to succeed, got error: %v", err)
+	// Gateway outage must surface ErrLLMUnavailable instead of falling back to hardcoded JFK->LHR heuristics.
+	_, err := ParseNaturalLanguagePrompt(context.Background(), "Fly from NYC to London")
+	if !errors.Is(err, ErrLLMUnavailable) {
+		t.Fatalf("expected ErrLLMUnavailable, got: %v", err)
 	}
-	if intent.Origin != "JFK" || intent.Destination != "LHR" {
-		t.Fatalf("unexpected fallback route: %s -> %s", intent.Origin, intent.Destination)
+}
+
+func TestGateway_ParseNaturalLanguagePromptReturnsErrLLMInvalidOutputOnMalformedJSON(t *testing.T) {
+	origGw := DefaultGateway()
+	t.Cleanup(func() { SetDefaultGateway(origGw) })
+
+	// Provider returns a valid JSON object whose field types cannot unmarshal into FlightSearchIntent.
+	malformedProvider := &staticMockProvider{
+		name:  "gemini",
+		model: "gemini-3.5-flash-lite",
+		handler: func(attempt int) (*ProviderResult, error) {
+			return &ProviderResult{
+				Content: `{"origin":"NYC","destination":"LON","departureDate":"2027-01-15","cabinClass":"Economy","tripType":"oneway","maxPrice":"not-a-number"}`,
+			}, nil
+		},
+	}
+
+	SetDefaultGateway(NewGateway(
+		WithProviders(malformedProvider),
+		WithRetryBackoff(1*time.Millisecond),
+	))
+
+	_, err := ParseNaturalLanguagePrompt(context.Background(), "Fly from NYC to London on Jan 15")
+	if !errors.Is(err, ErrLLMInvalidOutput) {
+		t.Fatalf("expected ErrLLMInvalidOutput, got: %v", err)
 	}
 }
 
@@ -437,5 +460,34 @@ func TestGateway_UsesChatSessionIDFromContext(t *testing.T) {
 	}
 	if len(recorder.records) != 2 || !strings.HasPrefix(recorder.records[1].SessionID, "chat-") {
 		t.Fatalf("expected generated session id, got %+v", recorder.records)
+	}
+}
+
+func TestJSONSchema_ToOllamaSchemaForwardsEnumAndItems(t *testing.T) {
+	raw := flightSearchIntentSchema.ToOllamaSchema()
+	schemaMap, ok := raw.(map[string]any)
+	if !ok {
+		t.Fatalf("expected map[string]any, got %T", raw)
+	}
+	props, ok := schemaMap["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected properties map, got %T", schemaMap["properties"])
+	}
+
+	tripProp, ok := props["tripType"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected tripType property map")
+	}
+	if enumVals, ok := tripProp["enum"].([]string); !ok || len(enumVals) == 0 {
+		t.Fatalf("expected tripType enum forwarded in Ollama schema, got %#v", tripProp["enum"])
+	}
+
+	airlinesProp, ok := props["preferredAirlines"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected preferredAirlines property map")
+	}
+	itemsMap, ok := airlinesProp["items"].(map[string]any)
+	if !ok || itemsMap["type"] != "string" {
+		t.Fatalf("expected preferredAirlines items forwarded with type=string, got %#v", airlinesProp["items"])
 	}
 }
