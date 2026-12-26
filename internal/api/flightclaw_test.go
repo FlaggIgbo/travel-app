@@ -403,3 +403,83 @@ func TestFlightClawCreateCheckoutEndpoint(t *testing.T) {
 		t.Fatalf("expected 400 when missing passenger info, got %d", badRec.Code)
 	}
 }
+
+func TestOffersToFlightResults_RoundTripLegsAndNonstopGuard(t *testing.T) {
+	intent := &llm.FlightSearchIntent{
+		Origin:        "JFK",
+		Destination:   "LHR",
+		DepartureDate: "2027-06-10",
+		ReturnDate:    "2027-06-17",
+		TripType:      "roundtrip",
+		Passengers:    1,
+	}
+	offers := []flightclaw.FlightOffer{{
+		ID:            "off_rt_1",
+		Airline:       "Delta Air Lines",
+		AirlineCode:   "DL",
+		FlightNumber:  "DL 2",
+		Origin:        "JFK",
+		Destination:   "LHR",
+		DepartureDate: "2027-06-10",
+		DepartureTime: "18:30",
+		ArrivalDate:   "2027-06-11",
+		ArrivalTime:   "06:45",
+		Duration:      "7h 15m",
+		Stops:         0,
+		Price:         640,
+		Currency:      "USD",
+		CabinClass:    "Economy",
+		Legs: []flightclaw.FlightLeg{
+			{
+				Airline:       "Delta Air Lines",
+				AirlineCode:   "DL",
+				FlightNumber:  "DL 2",
+				Origin:        "JFK",
+				Destination:   "LHR",
+				DepartureDate: "2027-06-10",
+				DepartureTime: "18:30",
+				ArrivalDate:   "2027-06-11",
+				ArrivalTime:   "06:45",
+				Duration:      "7h 15m",
+				Stops:         0,
+			},
+			{
+				Airline:       "Delta Air Lines",
+				AirlineCode:   "DL",
+				FlightNumber:  "DL 3",
+				Origin:        "LHR",
+				Destination:   "JFK",
+				DepartureDate: "2027-06-17",
+				DepartureTime: "10:15",
+				ArrivalDate:   "2027-06-17",
+				ArrivalTime:   "14:40",
+				Duration:      "8h 25m",
+				Stops:         1,
+				StopAirports:  []string{"BOS"},
+			},
+		},
+	}}
+
+	results := offersToFlightResults(offers, intent)
+	if len(results) != 1 {
+		t.Fatalf("expected 1 result, got %d", len(results))
+	}
+	r := results[0]
+	if len(r.Legs) != 2 {
+		t.Fatalf("expected 2 legs on FlightResult, got %d", len(r.Legs))
+	}
+	if r.Legs[1].Origin != "LHR" || r.Legs[1].Destination != "JFK" || r.Legs[1].DepartureTime != "10:15" || r.Legs[1].Stops != 1 {
+		t.Fatalf("unexpected return leg: %+v", r.Legs[1])
+	}
+	for _, tag := range r.Tags {
+		if tag == "Nonstop" {
+			t.Fatalf("did not expect Nonstop tag when return leg has 1 stop, got %v", r.Tags)
+		}
+	}
+	if strings.Contains(r.PartnerURL, "stops%3D0") {
+		t.Fatalf("did not expect stops=0 KAYAK filter when return leg has 1 stop, got %q", r.PartnerURL)
+	}
+	if !strings.Contains(r.LLMRecommendationReason, "round-trip") {
+		t.Fatalf("expected round-trip in recommendation reason, got %q", r.LLMRecommendationReason)
+	}
+}

@@ -388,3 +388,145 @@ func TestCreateCheckout(t *testing.T) {
 		t.Fatalf("expected ErrUnauthorized for bad token, got %v", err)
 	}
 }
+
+func TestParseOffersJSON_RoundTripSlicesAndOutboundInboundAndLegs(t *testing.T) {
+	t.Run("Duffel slices with 2 legs", func(t *testing.T) {
+		raw := []byte(`{
+			"offers": [{
+				"id": "off_rt_slices",
+				"total_amount": "642.00",
+				"total_currency": "USD",
+				"owner": {"name": "Delta Air Lines", "iata_code": "DL"},
+				"slices": [
+					{
+						"duration": "PT7H15M",
+						"origin": {"iata_code": "JFK"},
+						"destination": {"iata_code": "LHR"},
+						"segments": [{
+							"departing_at": "2027-06-10T18:30:00",
+							"arriving_at": "2027-06-11T06:45:00",
+							"origin": {"iata_code": "JFK"},
+							"destination": {"iata_code": "LHR"},
+							"marketing_carrier": {"name": "Delta Air Lines", "iata_code": "DL"},
+							"marketing_carrier_flight_number": "2"
+						}]
+					},
+					{
+						"duration": "PT8H25M",
+						"origin": {"iata_code": "LHR"},
+						"destination": {"iata_code": "JFK"},
+						"segments": [
+							{
+								"departing_at": "2027-06-17T10:15:00",
+								"arriving_at": "2027-06-17T11:55:00",
+								"origin": {"iata_code": "LHR"},
+								"destination": {"iata_code": "BOS"},
+								"marketing_carrier": {"name": "Virgin Atlantic", "iata_code": "VS"},
+								"marketing_carrier_flight_number": "11"
+							},
+							{
+								"departing_at": "2027-06-17T13:30:00",
+								"arriving_at": "2027-06-17T14:40:00",
+								"origin": {"iata_code": "BOS"},
+								"destination": {"iata_code": "JFK"},
+								"marketing_carrier": {"name": "Delta Air Lines", "iata_code": "DL"},
+								"marketing_carrier_flight_number": "401"
+							}
+						]
+					}
+				]
+			}]
+		}`)
+		offers := parseOffersJSON(raw, SearchParams{
+			Origin:        "JFK",
+			Destination:   "LHR",
+			DepartureDate: "2027-06-10",
+			ReturnDate:    "2027-06-17",
+		})
+		if len(offers) != 1 {
+			t.Fatalf("expected 1 offer, got %d", len(offers))
+		}
+		o := offers[0]
+		if len(o.Legs) != 2 {
+			t.Fatalf("expected 2 legs for round-trip, got %d: %+v", len(o.Legs), o.Legs)
+		}
+		out := o.Legs[0]
+		if out.Origin != "JFK" || out.Destination != "LHR" || out.DepartureDate != "2027-06-10" || out.DepartureTime != "18:30" || out.ArrivalDate != "2027-06-11" || out.ArrivalTime != "06:45" || out.Stops != 0 || out.Duration != "7h 15m" {
+			t.Fatalf("unexpected outbound leg: %+v", out)
+		}
+		ret := o.Legs[1]
+		if ret.Origin != "LHR" || ret.Destination != "JFK" || ret.DepartureDate != "2027-06-17" || ret.DepartureTime != "10:15" || ret.ArrivalDate != "2027-06-17" || ret.ArrivalTime != "14:40" || ret.Stops != 1 || len(ret.StopAirports) != 1 || ret.StopAirports[0] != "BOS" || ret.Duration != "8h 25m" || ret.AirlineCode != "VS" || ret.FlightNumber != "VS 11" {
+			t.Fatalf("unexpected return leg: %+v", ret)
+		}
+	})
+
+	t.Run("outbound and inbound keys", func(t *testing.T) {
+		raw := []byte(`{
+			"offers": [{
+				"id": "off_rt_out_in",
+				"price": 410,
+				"currency": "USD",
+				"airline": "United Airlines",
+				"airline_code": "UA",
+				"outbound": {
+					"origin": "ORD",
+					"destination": "LGA",
+					"departure_time": "2027-07-01T08:00:00",
+					"arrival_time": "2027-07-01T11:10:00",
+					"duration": "2h 10m",
+					"stops": 0,
+					"flight_number": "UA 501"
+				},
+				"inbound": {
+					"origin": "LGA",
+					"destination": "ORD",
+					"departure_time": "2027-07-05T17:20:00",
+					"arrival_time": "2027-07-05T18:45:00",
+					"duration": "2h 25m",
+					"stops": 0,
+					"flight_number": "UA 508"
+				}
+			}]
+		}`)
+		offers := parseOffersJSON(raw, SearchParams{
+			Origin:        "ORD",
+			Destination:   "LGA",
+			DepartureDate: "2027-07-01",
+			ReturnDate:    "2027-07-05",
+		})
+		if len(offers) != 1 || len(offers[0].Legs) != 2 {
+			t.Fatalf("expected 1 offer with 2 legs, got %+v", offers)
+		}
+		ret := offers[0].Legs[1]
+		if ret.Origin != "LGA" || ret.Destination != "ORD" || ret.DepartureTime != "17:20" || ret.ArrivalTime != "18:45" || ret.FlightNumber != "UA 508" || ret.Duration != "2h 25m" {
+			t.Fatalf("unexpected inbound leg: %+v", ret)
+		}
+	})
+
+	t.Run("legs array", func(t *testing.T) {
+		raw := []byte(`{
+			"offers": [{
+				"id": "off_rt_legs",
+				"price": 325,
+				"currency": "USD",
+				"carrier": {"name": "American Airlines", "code": "AA"},
+				"legs": [
+					{"origin": "SFO", "destination": "LAX", "departure_time": "09:00", "arrival_time": "10:25", "duration": "1h 25m", "stops": 0},
+					{"origin": "LAX", "destination": "SFO", "departure_time": "19:15", "arrival_time": "20:40", "duration": "1h 25m", "stops": 0}
+				]
+			}]
+		}`)
+		offers := parseOffersJSON(raw, SearchParams{
+			Origin:        "SFO",
+			Destination:   "LAX",
+			DepartureDate: "2027-08-10",
+			ReturnDate:    "2027-08-12",
+		})
+		if len(offers) != 1 || len(offers[0].Legs) != 2 {
+			t.Fatalf("expected 1 offer with 2 legs, got %+v", offers)
+		}
+		if offers[0].Legs[0].DepartureDate != "2027-08-10" || offers[0].Legs[1].DepartureDate != "2027-08-12" {
+			t.Fatalf("expected fallback dates on legs, got %+v", offers[0].Legs)
+		}
+	})
+}

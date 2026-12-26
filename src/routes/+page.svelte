@@ -17,6 +17,23 @@
   import { streamFlightSearch } from '$lib/flightSearchStream';
 
   // Types
+  interface FlightLeg {
+    airline?: string;
+    airlineCode?: string;
+    flightNumber?: string;
+    origin: string;
+    originCity?: string;
+    destination: string;
+    destinationCity?: string;
+    departureDate?: string;
+    departureTime: string;
+    arrivalDate?: string;
+    arrivalTime: string;
+    duration: string;
+    stops: number;
+    stopAirports?: string[];
+  }
+
   interface FlightResult {
     id: string;
     airline: string;
@@ -26,11 +43,14 @@
     originCity: string;
     destination: string;
     destinationCity: string;
+    departureDate?: string;
     departureTime: string;
+    arrivalDate?: string;
     arrivalTime: string;
     duration: string;
     stops: number;
     stopAirports?: string[];
+    legs?: FlightLeg[];
     price: number;
     currency: string;
     cabinClass: string;
@@ -387,11 +407,69 @@
     return (h ? Number(h[1]) * 60 : 0) + (m ? Number(m[1]) : 0);
   }
 
+  function getDisplayLegs(flight: FlightResult): FlightLeg[] {
+    if (flight.legs && flight.legs.length > 0) {
+      return flight.legs;
+    }
+    return [
+      {
+        airline: flight.airline,
+        airlineCode: flight.airlineCode,
+        flightNumber: flight.flightNumber,
+        origin: flight.origin,
+        originCity: flight.originCity,
+        destination: flight.destination,
+        destinationCity: flight.destinationCity,
+        departureDate: flight.departureDate,
+        departureTime: flight.departureTime,
+        arrivalDate: flight.arrivalDate,
+        arrivalTime: flight.arrivalTime,
+        duration: flight.duration,
+        stops: flight.stops,
+        stopAirports: flight.stopAirports
+      }
+    ];
+  }
+
+  function totalDurationMinutes(flight: FlightResult): number {
+    if (flight.legs && flight.legs.length > 0) {
+      const total = flight.legs.reduce((sum, leg) => sum + parseDurationMinutes(leg.duration), 0);
+      if (total > 0) return total;
+    }
+    return parseDurationMinutes(flight.duration);
+  }
+
   function isOvernightFlight(depTime: string, arrTime: string): boolean {
     const depH = parseHour(depTime);
     const arrH = parseHour(arrTime);
     if (depH === null || arrH === null) return false;
     return arrH < depH;
+  }
+
+  function isOvernightLeg(leg: FlightLeg): boolean {
+    if (leg.departureDate && leg.arrivalDate) {
+      return leg.arrivalDate > leg.departureDate;
+    }
+    return isOvernightFlight(leg.departureTime, leg.arrivalTime);
+  }
+
+  function legDepartureDateLabel(flight: FlightResult, leg: FlightLeg, idx: number): string {
+    if (leg.departureDate) return leg.departureDate;
+    if (idx === 0) return flight.departureDate || departureDate || searchResponse?.queryIntent?.departureDate || '';
+    if (idx === 1) return searchResponse?.queryIntent?.returnDate || returnDate || '';
+    return '';
+  }
+
+  function legBadgeLabel(idx: number, totalLegs: number): string {
+    if (totalLegs === 2) return idx === 0 ? 'Outbound' : 'Return';
+    return `Leg ${idx + 1}`;
+  }
+
+  function addDaysISO(dateISO: string, days: number): string {
+    const [y, m, d] = dateISO.split('-').map(Number);
+    if (!y || !m || !d) return dateISO;
+    const dt = new Date(Date.UTC(y, m - 1, d + days));
+    return dt.toISOString().slice(0, 10);
   }
 
   // Sidebar filter & price-tracking state
@@ -416,7 +494,17 @@
 
   let availableAirlines = $derived.by(() => {
     const list = searchResponse?.results ?? [];
-    return Array.from(new Set(list.map((f) => f.airline))).sort();
+    const names = new Set<string>();
+    for (const f of list) {
+      if (f.legs && f.legs.length > 0) {
+        for (const leg of f.legs) {
+          if (leg.airline) names.add(leg.airline);
+        }
+      } else if (f.airline) {
+        names.add(f.airline);
+      }
+    }
+    return Array.from(names).sort();
   });
 
   let priceBounds = $derived.by(() => {
@@ -463,13 +551,19 @@
   let filteredResults = $derived.by(() => {
     const list = searchResponse?.results ?? [];
     return list.filter((flight) => {
-      if (stopsFilter === 'nonstop' && flight.stops !== 0) return false;
-      if (stopsFilter === '1stop' && (flight.stops < 0 || flight.stops > 1)) return false;
+      const legs = getDisplayLegs(flight);
+      if (stopsFilter === 'nonstop' && !legs.every((leg) => leg.stops === 0)) return false;
+      if (stopsFilter === '1stop' && !legs.every((leg) => leg.stops >= 0 && leg.stops <= 1)) return false;
       if (flight.price > 0 && flight.price > maxPriceFilter) return false;
-      if (selectedAirlines.length > 0 && !selectedAirlines.includes(flight.airline)) return false;
+      if (selectedAirlines.length > 0) {
+        const legAirlines = legs.map((leg) => leg.airline || flight.airline);
+        if (!legAirlines.some((a) => selectedAirlines.includes(a)) && !selectedAirlines.includes(flight.airline)) {
+          return false;
+        }
+      }
 
       if (departureWindow !== 'any') {
-        const hour = parseHour(flight.departureTime);
+        const hour = parseHour(legs[0]?.departureTime || flight.departureTime);
         if (hour !== null) {
           if (departureWindow === 'morning' && (hour < 5 || hour >= 12)) return false;
           if (departureWindow === 'afternoon' && (hour < 12 || hour >= 18)) return false;
@@ -822,7 +916,7 @@
       searchResponse.results.sort((a, b) => a.price - b.price);
     } else if (sortBy === 'duration') {
       searchResponse.results.sort(
-        (a, b) => parseDurationMinutes(a.duration) - parseDurationMinutes(b.duration)
+        (a, b) => totalDurationMinutes(a) - totalDurationMinutes(b)
       );
     } else {
       searchResponse.results.sort(
@@ -835,30 +929,68 @@
 
   async function handleBookFlight(flight: FlightResult) {
     try {
-      const flightDate = departureDate || searchResponse?.queryIntent?.departureDate || offsetDateISO(14);
+      const flightDate = flight.departureDate || departureDate || searchResponse?.queryIntent?.departureDate || offsetDateISO(14);
+      const retDate = searchResponse?.queryIntent?.returnDate || returnDate || '';
+      const displayLegs = getDisplayLegs(flight);
+      const isMultiLeg = displayLegs.length > 1;
+      const savedTripType = isMultiLeg ? (displayLegs.length === 2 ? 'roundtrip' : 'multicity') : 'oneway';
+
+      const buildLegTimes = (leg: FlightLeg, idx: number) => {
+        const depD = leg.departureDate || (idx === 0 ? flightDate : idx === 1 && retDate ? retDate : flightDate);
+        const arrD = leg.arrivalDate || (isOvernightLeg(leg) ? addDaysISO(depD, 1) : depD);
+        return {
+          departureTime: leg.departureTime ? `${depD} ${leg.departureTime}` : depD,
+          arrivalTime: leg.arrivalTime ? `${arrD} ${leg.arrivalTime}` : arrD
+        };
+      };
+
+      const firstTimes = buildLegTimes(displayLegs[0], 0);
+      const payload: Record<string, unknown> = {
+        type: 'flight',
+        tripType: savedTripType,
+        confirmationCode: `${flight.airlineCode || 'FL'}-${Math.floor(10000 + Math.random() * 90000)}`,
+        carrier: flight.airline,
+        vehicleNumber: flight.flightNumber,
+        origin: flight.origin,
+        originName: flight.originCity,
+        destination: flight.destination,
+        destinationName: flight.destinationCity,
+        departureTime: firstTimes.departureTime,
+        arrivalTime: firstTimes.arrivalTime,
+        seat: '14B',
+        cabinClass: flight.cabinClass,
+        passengerName: authState.user?.name || 'Traveler',
+        price: flight.price,
+        currency: flight.currency || 'USD',
+        status: 'confirmed',
+        notes: `Saved via Travel App: ${flight.llmRecommendationReason}`
+      };
+
+      if (isMultiLeg) {
+        payload.segments = displayLegs.map((leg, idx) => {
+          const times = buildLegTimes(leg, idx);
+          return {
+            segmentIndex: idx,
+            carrier: leg.airline || flight.airline,
+            vehicleNumber: leg.flightNumber || flight.flightNumber,
+            origin: leg.origin,
+            originName: leg.originCity || leg.origin,
+            destination: leg.destination,
+            destinationName: leg.destinationCity || leg.destination,
+            departureTime: times.departureTime,
+            arrivalTime: times.arrivalTime,
+            seat: '14B',
+            cabinClass: flight.cabinClass,
+            bookingClass: ''
+          };
+        });
+      }
+
       const res = await fetch('/api/bookings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({
-          type: 'flight',
-          confirmationCode: `${flight.airlineCode}-${Math.floor(10000 + Math.random() * 90000)}`,
-          carrier: flight.airline,
-          vehicleNumber: flight.flightNumber,
-          origin: flight.origin,
-          originName: flight.originCity,
-          destination: flight.destination,
-          destinationName: flight.destinationCity,
-          departureTime: `${flightDate} ${flight.departureTime}`,
-          arrivalTime: `${flightDate} ${flight.arrivalTime}`,
-          seat: '14B',
-          cabinClass: flight.cabinClass,
-          passengerName: authState.user?.name || 'Traveler',
-          price: flight.price,
-          currency: flight.currency || 'USD',
-          status: 'confirmed',
-          notes: `Saved via Travel App: ${flight.llmRecommendationReason}`
-        })
+        body: JSON.stringify(payload)
       });
 
       if (res.status === 401) {
@@ -1080,10 +1212,13 @@
       </div>
 
       {#if searchResponse && searchCollapsed}
+        {@const collapsedDep = departureDate || searchResponse.queryIntent.departureDate}
+        {@const collapsedRet = searchResponse.queryIntent.returnDate || (tripType !== 'oneway' ? returnDate : '')}
+        {@const collapsedTrip = searchResponse.queryIntent.tripType || tripType}
         <div class="collapsed-search-bar">
           <div class="collapsed-summary tabular-nums">
-            <strong>{searchResponse.queryIntent.origin} → {searchResponse.queryIntent.destination}</strong>
-            <span>{departureDate || searchResponse.queryIntent.departureDate}{tripType !== 'oneway' && returnDate ? ` – ${returnDate}` : ''}</span>
+            <strong>{searchResponse.queryIntent.origin} {collapsedTrip === 'roundtrip' ? '⇄' : '→'} {searchResponse.queryIntent.destination}</strong>
+            <span>{collapsedDep}{collapsedRet ? ` – ${collapsedRet}` : ''}</span>
             <span>{passengers} {passengers === 1 ? 'Traveler' : 'Travelers'} · {cabinClass}</span>
           </div>
           <button type="button" class="edit-search-btn" onclick={() => (searchCollapsed = false)}>
@@ -1653,9 +1788,9 @@
             {/if}
             <span class="route-badge">
               {searchResponse.queryIntent.origin}{#if (searchResponse.queryIntent.originAirports?.length ?? 0) > 1}{' '}({searchResponse.queryIntent.originAirports?.join(', ')}){/if}
-              ➔
+              {searchResponse.queryIntent.tripType === 'roundtrip' ? ' ⇄ ' : ' ➔ '}
               {searchResponse.queryIntent.destination}{#if (searchResponse.queryIntent.destinationAirports?.length ?? 0) > 1}{' '}({searchResponse.queryIntent.destinationAirports?.join(', ')}){/if}
-              ({searchResponse.queryIntent.cabinClass})
+              ({searchResponse.queryIntent.cabinClass}{#if searchResponse.queryIntent.returnDate}{' · '}Round-trip{/if})
             </span>
           </div>
           {#if searchResponse.sourceNote}
@@ -1945,6 +2080,8 @@
               <div class="flights-list">
                 {#each filteredResults as flight, idx (flight.id)}
                   {@const dealBadges = getDealBadges(flight, idx)}
+                  {@const displayLegs = getDisplayLegs(flight)}
+                  {@const isMultiLeg = displayLegs.length > 1}
                   <article class="flight-card">
                     {#if dealBadges.length > 0}
                       <div class="deal-badges-row">
@@ -1961,72 +2098,86 @@
                       </div>
                     {/if}
 
-                    <div class="itinerary-three-zone">
-                      <!-- Left Zone: Airline/Carrier Logo & Name -->
-                      <div class="zone-left">
-                        <div class="carrier-logo-box" aria-hidden="true">
-                          <span>{flight.airlineCode || '✈'}</span>
-                        </div>
-                        <div class="carrier-meta">
-                          <span class="carrier-title">{flight.airline}</span>
-                          <span class="flight-num tabular-nums">{flight.flightNumber ? `${flight.flightNumber} · ` : ''}{flight.cabinClass}</span>
-                        </div>
-                      </div>
+                    <div class="itinerary-three-zone" class:has-multi-legs={isMultiLeg}>
+                      <!-- Left & Center Zones: Outbound (and Return / Multi-city) Legs -->
+                      <div class="legs-stack">
+                        {#each displayLegs as leg, legIdx (legIdx)}
+                          {@const legAirline = leg.airline || flight.airline}
+                          {@const legCode = leg.airlineCode || flight.airlineCode}
+                          {@const legFlightNum = leg.flightNumber || (legIdx === 0 ? flight.flightNumber : '')}
+                          {@const legDate = legDepartureDateLabel(flight, leg, legIdx)}
+                          <div class="leg-row">
+                            <div class="zone-left">
+                              <div class="carrier-logo-box" aria-hidden="true">
+                                <span>{legCode || '✈'}</span>
+                              </div>
+                              <div class="carrier-meta">
+                                {#if isMultiLeg}
+                                  <span class="leg-direction-label">{legBadgeLabel(legIdx, displayLegs.length)}</span>
+                                {/if}
+                                <span class="carrier-title">{legAirline}</span>
+                                <span class="flight-num tabular-nums">{legFlightNum ? `${legFlightNum} · ` : ''}{flight.cabinClass}</span>
+                              </div>
+                            </div>
 
-                      <!-- Center Zone: Visual Route Timeline -->
-                      <div class="zone-center">
-                        <div class="schedule-endpoint">
-                          {#if flight.departureTime}
-                            <span class="flight-time tabular-nums">{flight.departureTime}</span>
-                            <span class="airport-code">{flight.origin}</span>
-                          {:else}
-                            <span class="flight-time tabular-nums">{flight.origin}</span>
-                            <span class="airport-code">{flight.originCity}</span>
-                          {/if}
-                          {#if departureDate || searchResponse?.queryIntent?.departureDate}
-                            <span class="flight-date-sub tabular-nums">{departureDate || searchResponse?.queryIntent?.departureDate}</span>
-                          {/if}
-                        </div>
+                            <div class="zone-center">
+                              <div class="schedule-endpoint">
+                                {#if leg.departureTime}
+                                  <span class="flight-time tabular-nums">{leg.departureTime}</span>
+                                  <span class="airport-code">{leg.origin}</span>
+                                {:else}
+                                  <span class="flight-time tabular-nums">{leg.origin}</span>
+                                  <span class="airport-code">{leg.originCity || leg.origin}</span>
+                                {/if}
+                                {#if legDate}
+                                  <span class="flight-date-sub tabular-nums">{legDate}</span>
+                                {/if}
+                              </div>
 
-                        <div class="route-line-block">
-                          <span class="duration-text tabular-nums">{flight.duration}</span>
-                          <div class="route-visual">
-                            <span class="dot"></span>
-                            <span class="line"></span>
-                            {#if flight.stops > 0}
-                              <span class="layover-dot" title="{flight.stops} stop: {flight.stopAirports?.join(', ')}"></span>
-                            {/if}
-                            <span class="dot"></span>
+                              <div class="route-line-block">
+                                <span class="duration-text tabular-nums">{leg.duration}</span>
+                                <div class="route-visual">
+                                  <span class="dot"></span>
+                                  <span class="line"></span>
+                                  {#if leg.stops > 0}
+                                    <span class="layover-dot" title="{leg.stops} stop: {leg.stopAirports?.join(', ')}"></span>
+                                  {/if}
+                                  <span class="dot"></span>
+                                </div>
+                                <span class="stops-text tabular-nums" class:nonstop={leg.stops === 0}>
+                                  {leg.stops < 0
+                                    ? 'Stops info on booking site'
+                                    : leg.stops === 0
+                                      ? 'Nonstop'
+                                      : `${leg.stops} stop · ${leg.stopAirports?.join(', ') || 'Layover'}`}
+                                </span>
+                              </div>
+
+                              <div class="schedule-endpoint align-end">
+                                {#if leg.arrivalTime}
+                                  <span class="flight-time tabular-nums">
+                                    {leg.arrivalTime}
+                                    {#if isOvernightLeg(leg)}
+                                      <sup class="next-day-badge" title="Arrives next day">+1 day</sup>
+                                    {/if}
+                                  </span>
+                                  <span class="airport-code">{leg.destination}</span>
+                                {:else}
+                                  <span class="flight-time tabular-nums">{leg.destination}</span>
+                                  <span class="airport-code">{leg.destinationCity || leg.destination}</span>
+                                {/if}
+                              </div>
+                            </div>
                           </div>
-                          <span class="stops-text tabular-nums" class:nonstop={flight.stops === 0}>
-                            {flight.stops < 0
-                              ? 'Stops info on booking site'
-                              : flight.stops === 0
-                                ? 'Nonstop'
-                                : `${flight.stops} stop · ${flight.stopAirports?.join(', ') || 'Layover'}`}
-                          </span>
-                        </div>
-
-                        <div class="schedule-endpoint align-end">
-                          {#if flight.arrivalTime}
-                            <span class="flight-time tabular-nums">
-                              {flight.arrivalTime}
-                              {#if isOvernightFlight(flight.departureTime, flight.arrivalTime)}
-                                <sup class="next-day-badge" title="Arrives next day">+1 day</sup>
-                              {/if}
-                            </span>
-                            <span class="airport-code">{flight.destination}</span>
-                          {:else}
-                            <span class="flight-time tabular-nums">{flight.destination}</span>
-                            <span class="airport-code">{flight.destinationCity}</span>
-                          {/if}
-                        </div>
+                        {/each}
                       </div>
 
                       <!-- Right Zone: Provider Summary, Tabular Price & Save / View Deal CTAs -->
                       <div class="zone-right">
                         {#if flight.price > 0}
-                          <span class="provider-summary">{flight.airline} · Direct fare</span>
+                          <span class="provider-summary">
+                            {flight.airline} · {displayLegs.length === 2 ? 'Round-trip' : displayLegs.length > 2 ? 'Multi-city' : 'Direct fare'}
+                          </span>
                           <div class="price-display tabular-nums">
                             <span class="currency-symbol">{currencySymbol(flight.currency)}</span>
                             <span class="price-amount">{flight.price.toFixed(0)}</span>
@@ -2063,7 +2214,9 @@
                             {/if}
                           </div>
                         {:else}
-                          <span class="provider-summary">{flight.airline} · Route info</span>
+                          <span class="provider-summary">
+                            {flight.airline} · {displayLegs.length === 2 ? 'Round-trip route info' : 'Route info'}
+                          </span>
                           <div class="price-unpriced">Live price on KAYAK</div>
                           <div class="actions-group">
                             <button
@@ -2171,7 +2324,7 @@
         <div>
           <h2 id="fc-checkout-title">Book Direct via FlightClaw</h2>
           <p class="fc-modal-subtitle tabular-nums">
-            {checkoutFlight.airline} ({checkoutFlight.flightNumber}) · {checkoutFlight.origin} → {checkoutFlight.destination} · {currencySymbol(checkoutFlight.currency)}{checkoutFlight.price.toFixed(0)}
+            {checkoutFlight.airline} ({checkoutFlight.flightNumber}) · {checkoutFlight.origin} {(checkoutFlight.legs?.length ?? 0) === 2 ? '⇄' : '→'} {checkoutFlight.destination} · {currencySymbol(checkoutFlight.currency)}{checkoutFlight.price.toFixed(0)}
           </p>
         </div>
         <button type="button" class="fc-modal-close" aria-label="Close checkout dialog" onclick={closeFlightClawCheckout}>
@@ -3628,9 +3781,42 @@
   /* Three-Zone Horizontal Itinerary Card */
   .itinerary-three-zone {
     display: grid;
-    grid-template-columns: minmax(150px, 1.1fr) minmax(240px, 2fr) minmax(175px, 1fr);
+    grid-template-columns: minmax(0, 3.1fr) minmax(175px, 1fr);
     align-items: center;
     gap: 1.25rem;
+  }
+
+  .legs-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    min-width: 0;
+  }
+
+  .leg-row {
+    display: grid;
+    grid-template-columns: minmax(150px, 1.1fr) minmax(240px, 2fr);
+    align-items: center;
+    gap: 1.25rem;
+  }
+
+  .has-multi-legs .leg-row + .leg-row {
+    padding-top: 0.9rem;
+    border-top: 1px dashed var(--border);
+  }
+
+  .leg-direction-label {
+    display: inline-block;
+    align-self: flex-start;
+    font-size: 0.68rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--brand-primary);
+    background-color: var(--brand-primary-soft);
+    padding: 0.08rem 0.45rem;
+    border-radius: 999px;
+    margin-bottom: 0.18rem;
   }
 
   .zone-left {
@@ -4332,6 +4518,7 @@
 
   @media (max-width: 768px) {
     .itinerary-three-zone,
+    .leg-row,
     .skeleton-itinerary {
       grid-template-columns: 1fr;
       gap: 1rem;
