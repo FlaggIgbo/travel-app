@@ -18,8 +18,8 @@ import (
 const (
 	scenarioReadingCachePrefix = "scenario_reading:"
 	scenarioReadingCacheTTL    = 60 * time.Second
-	scenarioParseAttemptBudget = 25 * time.Second
-	scenarioParseTotalBudget   = 50 * time.Second
+	scenarioParseAttemptBudget = 45 * time.Second
+	scenarioParseTotalBudget   = 95 * time.Second
 	scenarioParseMaxTokens     = 1536
 
 	// DefaultMaxScenarios caps candidate trips expanded from a single prompt.
@@ -245,7 +245,17 @@ var scenarioTemplateSchema = &JSONSchema{
 				"daysOfWeek":     {Type: "array", Items: &Property{Type: "string"}},
 				"tripLengthDays": {Type: "integer"},
 			},
-			Required: []string{"mode"},
+			Required: []string{
+				"mode",
+				"anchorYear",
+				"anchorMonth",
+				"anchorDays",
+				"outboundDayOffset",
+				"returnDayOffset",
+				"rangeStart",
+				"rangeEnd",
+				"frequency",
+			},
 		},
 		"anchorEvent": {
 			Type: "object",
@@ -300,18 +310,25 @@ func buildScenarioSystemPrompt(refTime time.Time, tzName string) string {
 %s
 
 Rules:
-- Return ONLY valid JSON matching the schema. Do NOT invent missing origin, destination, or dates.
-- Handle typos, shorthand, pseudo-code loops (e.g. "for i in [28, 29, 30, 31]: ... i-1"), street addresses, neighborhoods, and named venues faithfully.
-- Places: put the raw address/neighborhood/landmark in "query", the city name in "cityHint", and a 3-letter IATA airport/metro code in "metroHint" if clear (leave "" if unknown).
-- Lodging: if a hotel, apartment, or stay address is mentioned, set lodging.mentioned=true, put its name/address in nameOrAddress, and set kindHint to "hotel", "apartment", "home", or "unknown" if you are not certain whether it is a hotel or residence.
+- Return ONLY valid JSON matching the schema. Use "" for unused/unknown strings, 0 for unused/unknown numbers, false for unknown booleans, [] for unused/unknown arrays. Do NOT invent missing origin, destination, or dates.
+- Handle typos, shorthand, pseudo-code loops, street addresses, neighborhoods, and named venues faithfully.
+- Places: put the raw address/neighborhood/landmark in "query", the city name in "cityHint", and leave "metroHint" as "" unless the prompt explicitly states a 3-letter IATA airport/metro code.
+- Lodging: if a stay place is named, set lodging.mentioned=true, put its name/address in nameOrAddress, and set kindHint="unknown" unless the prompt explicitly says hotel, apartment, or home.
 - Schedule modes:
-  1. "anchor_loop": for indexed/looped or offset dates (e.g. "for i in [28,29,30,31]: leave Dec i-1, return Dec i"). Put day numbers in anchorDays + anchorMonth/anchorYear (or YYYY-MM-DD strings in anchorDates), and relative day offsets in outboundDayOffset / returnDayOffset. Do NOT manually compute calendar subtraction when an offset is given—preserve the anchor list and offset so the server computes cross-month/year boundaries safely.
-  2. "explicit_pairs": for concrete date pairs listed directly.
-  3. "recurring": for open-ended recurring ranges (e.g. "every day in 2027", "every Friday in March 2027") using rangeStart, rangeEnd, frequency, daysOfWeek, tripLengthDays.
+  1. "anchor_loop": for indexed/looped or relative-offset dates. Always populate anchorYear, anchorMonth (1-12), anchorDays (integers) or anchorDates (YYYY-MM-DD), outboundDayOffset (integer, e.g. -1), and returnDayOffset (integer, e.g. 0), and leave explicitPairs=[] and rangeStart=""/rangeEnd="". NEVER write arithmetic strings like "2027-01-01-1" in explicitPairs.
+  2. "explicit_pairs": for concrete date pairs listed directly in explicitPairs.
+  3. "recurring": for recurring date ranges. Always populate rangeStart (YYYY-MM-DD), rangeEnd (YYYY-MM-DD), frequency ("daily"|"weekly"|"weekdays"|"weekends"), daysOfWeek, and tripLengthDays.
   4. "missing": when no travel dates are provided.
-- Anchor event: if there is a meeting, flight-constrained event, or appointment window, capture its location, 24-hour startTimeLocal / endTimeLocal ("HH:MM"), and timezoneHint.
-- Carrier rules: capture outbound and return airline preferences separately. Set carrierMentioned=false on a leg if the prompt did not specify an airline for that leg.
-- Ambiguities: list any underspecified constraint (such as return airline unspecified when outbound specifies one, or unknown lodging type) with a clear defaultAssumption.`, cal)
+- Anchor event: if a meeting/event window is mentioned, populate location, 24h startTimeLocal/endTimeLocal ("HH:MM"), and timezoneHint.
+- Carrier rules: capture outbound and return airline preferences separately. Set carrierMentioned=false on a leg if no airline was specified for that leg.
+- Ambiguities: list underspecified constraints (e.g. return airline unspecified when outbound has one, or unknown lodging type) with defaultAssumption.
+
+Examples:
+User: "Compare trips from South Congress, Austin to Downtown Seattle staying at The Cedar. for i in [10, 11]: fly out Feb i-1 2027 night on Delta, workshop 9am-11am PST Feb i, return after"
+JSON: {"origin":{"query":"South Congress, Austin","cityHint":"Austin","metroHint":""},"destination":{"query":"Downtown Seattle","cityHint":"Seattle","metroHint":""},"lodging":{"mentioned":true,"nameOrAddress":"The Cedar","kindHint":"unknown"},"schedule":{"mode":"anchor_loop","anchorYear":2027,"anchorMonth":2,"anchorDays":[10,11],"outboundDayOffset":-1,"returnDayOffset":0,"rangeStart":"","rangeEnd":"","frequency":""},"anchorEvent":{"title":"workshop","location":{"query":"Downtown Seattle","cityHint":"Seattle","metroHint":""},"startTimeLocal":"09:00","endTimeLocal":"11:00","timezoneHint":"PST"},"outbound":{"timeWindow":"late_evening","preferredAirlines":["DL"],"carrierRequired":true,"carrierMentioned":true,"directOnly":false},"return":{"timeWindow":"after_anchor","earliestDepLocal":"","preferredAirlines":[],"carrierRequired":false,"carrierMentioned":false,"directOnly":false},"traveler":{"passengers":1,"cabinClass":"Economy"},"ambiguities":[{"field":"return.preferredAirlines","question":"Should the return flight also be on Delta?","defaultAssumption":"Search all airlines on return while keeping Delta on outbound."},{"field":"lodging","question":"Is The Cedar a hotel or private stay?","defaultAssumption":"Assume no hotel cost until lodging type is confirmed."}]}
+
+User: "Check flights from Boston to Miami for every day in 2028"
+JSON: {"origin":{"query":"Boston","cityHint":"Boston","metroHint":""},"destination":{"query":"Miami","cityHint":"Miami","metroHint":""},"lodging":{"mentioned":false,"nameOrAddress":"","kindHint":""},"schedule":{"mode":"recurring","rangeStart":"2028-01-01","rangeEnd":"2028-12-31","frequency":"daily","tripLengthDays":0},"outbound":{"timeWindow":"any","preferredAirlines":[],"carrierRequired":false,"carrierMentioned":false,"directOnly":false},"return":{"timeWindow":"any","preferredAirlines":[],"carrierRequired":false,"carrierMentioned":false,"directOnly":false},"traveler":{"passengers":1,"cabinClass":"Economy"}}`, cal)
 }
 
 // ParseScenarioPrompt parses a creative multi-date travel prompt into a ScenarioTemplate
@@ -448,6 +465,10 @@ func normalizeScenarioTemplate(tmpl *ScenarioTemplate, prompt string) {
 	}
 	tmpl.Schedule.Mode = strings.ToLower(strings.TrimSpace(tmpl.Schedule.Mode))
 	tmpl.Schedule.Frequency = strings.ToLower(strings.TrimSpace(tmpl.Schedule.Frequency))
+	if tmpl.Schedule.Mode != "recurring" &&
+		((len(tmpl.Schedule.AnchorDays) > 0 && tmpl.Schedule.AnchorMonth > 0) || len(tmpl.Schedule.AnchorDates) > 0) {
+		tmpl.Schedule.Mode = "anchor_loop"
+	}
 	tmpl.Outbound.PreferredAirlines = normalizePreferredAirlines(tmpl.Outbound.PreferredAirlines)
 	tmpl.Return.PreferredAirlines = normalizePreferredAirlines(tmpl.Return.PreferredAirlines)
 	if len(tmpl.Outbound.PreferredAirlines) > 0 {
@@ -922,7 +943,13 @@ func expandExplicitPairsSchedule(sched ScenarioDateSpec, maxScenarios int) ([]ex
 }
 
 func expandRecurringSchedule(sched ScenarioDateSpec, maxScenarios int) ([]expandedDatePair, error) {
-	startD, err := time.Parse("2006-01-02", strings.TrimSpace(sched.RangeStart))
+	rangeStart := strings.TrimSpace(sched.RangeStart)
+	rangeEnd := strings.TrimSpace(sched.RangeEnd)
+	if rangeStart == "" && rangeEnd == "" && sched.AnchorYear >= 1970 && sched.AnchorYear <= 2100 && sched.AnchorMonth == 0 {
+		rangeStart = fmt.Sprintf("%04d-01-01", sched.AnchorYear)
+		rangeEnd = fmt.Sprintf("%04d-12-31", sched.AnchorYear)
+	}
+	startD, err := time.Parse("2006-01-02", rangeStart)
 	if err != nil {
 		return nil, &IntentValidationError{
 			Message:               "Recurring schedule requires a valid start date (YYYY-MM-DD)",
@@ -930,7 +957,7 @@ func expandRecurringSchedule(sched ScenarioDateSpec, maxScenarios int) ([]expand
 			ClarificationQuestion: "What date range would you like to evaluate (start and end dates)?",
 		}
 	}
-	endD, err := time.Parse("2006-01-02", strings.TrimSpace(sched.RangeEnd))
+	endD, err := time.Parse("2006-01-02", rangeEnd)
 	if err != nil || endD.Before(startD) {
 		return nil, &IntentValidationError{
 			Message:               "Recurring schedule requires a valid end date on or after the start date",
