@@ -300,3 +300,91 @@ func TestCheckConnection(t *testing.T) {
 		t.Fatalf("expected nil for good token, got %v", err)
 	}
 }
+
+func TestCreateCheckout(t *testing.T) {
+	const baseURL = "https://mock.flightclaw.test"
+	var gotArgs map[string]any
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok-checkout" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			ID     any            `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "sess-co-1")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"protocolVersion": "2025-03-26"},
+			})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/call":
+			if req.Params["name"] != "create_checkout" {
+				t.Fatalf("expected create_checkout, got %v", req.Params["name"])
+			}
+			gotArgs, _ = req.Params["arguments"].(map[string]any)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{{
+						"type": "text",
+						"text": `{"checkout_id":"chk_123","checkout_url":"https://checkout.flightclaw.com/pay/chk_123","total_amount":"268.50","total_currency":"USD"}`,
+					}},
+				},
+			})
+		}
+	})
+
+	client := NewClient(baseURL+"/mcp", inMemoryHTTPClient(handler))
+
+	res, err := client.CreateCheckout(context.Background(), "tok-checkout", CheckoutParams{
+		OfferID: "off_999",
+		Passengers: []CheckoutPassenger{{
+			GivenName:   "Ada",
+			FamilyName:  "Lovelace",
+			BornOn:      "1990-01-01",
+			Gender:      "f",
+			Title:       "ms",
+			Email:       "ada@example.com",
+			PhoneNumber: "+15551234567",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckout failed: %v", err)
+	}
+	if res.CheckoutURL != "https://checkout.flightclaw.com/pay/chk_123" || res.CheckoutID != "chk_123" {
+		t.Fatalf("unexpected checkout result: %+v", res)
+	}
+	if res.TotalAmount != 268.50 || res.TotalCurrency != "USD" {
+		t.Fatalf("unexpected checkout total: %+v", res)
+	}
+	if gotArgs["offer_id"] != "off_999" {
+		t.Fatalf("expected offer_id off_999, got %v", gotArgs["offer_id"])
+	}
+
+	// Saved traveler names format also works.
+	_, err = client.CreateCheckout(context.Background(), "tok-checkout", CheckoutParams{
+		OfferID:        "off_888",
+		SavedTravelers: []string{"ada"},
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckout saved travelers failed: %v", err)
+	}
+	pax, ok := gotArgs["passengers"].([]any)
+	if !ok || len(pax) != 1 || pax[0] != "ada" {
+		t.Fatalf("expected saved traveler string slice [ada], got %#v", gotArgs["passengers"])
+	}
+
+	if _, err := client.CreateCheckout(context.Background(), "bad-tok", CheckoutParams{OfferID: "off_1"}); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for bad token, got %v", err)
+	}
+}

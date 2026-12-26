@@ -104,6 +104,7 @@ func Run() {
 	router.GET("/api/auth/flightclaw/callback", apiHandler.FlightClawCallback)
 	router.GET("/api/auth/flightclaw/status", apiHandler.FlightClawStatus)
 	router.POST("/api/auth/flightclaw/disconnect", apiHandler.FlightClawDisconnect)
+	router.POST("/api/flightclaw/checkout", apiHandler.FlightClawCreateCheckout)
 	if oauthConfig.Mock != nil {
 		router.GET("/api/auth/mock/google/authorize", apiHandler.MockOAuthAuthorize("google"))
 		router.POST("/api/auth/mock/google/approve", apiHandler.MockOAuthApprove("google"))

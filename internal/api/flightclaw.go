@@ -408,6 +408,142 @@ func (a *API) FlightClawDisconnect(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"connected": false, "status": flightClawStatusDisconnected, "message": "FlightClaw disconnected"})
 }
 
+type flightClawCheckoutPassengerRequest struct {
+	GivenName   string `json:"givenName"`
+	FamilyName  string `json:"familyName"`
+	BornOn      string `json:"bornOn"`
+	Gender      string `json:"gender"`
+	Title       string `json:"title"`
+	Email       string `json:"email"`
+	PhoneNumber string `json:"phoneNumber"`
+}
+
+type flightClawCheckoutRequest struct {
+	OfferID        string                              `json:"offerId"`
+	Passengers     []flightClawCheckoutPassengerRequest `json:"passengers"`
+	SavedTravelers []string                            `json:"savedTravelers"`
+}
+
+// FlightClawCreateCheckout handles POST /api/flightclaw/checkout.
+// Calls FlightClaw's create_checkout MCP tool using the caller's FlightClaw OAuth token
+// and returns a hosted checkout URL for the selected offer.
+func (a *API) FlightClawCreateCheckout(c *gin.Context) {
+	fc := a.flightClawClient()
+	if fc == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "FlightClaw is not configured on this server.",
+			"code":  "not_configured",
+		})
+		return
+	}
+
+	tok, key, _ := a.loadFlightClawToken(c)
+	if tok == nil || strings.TrimSpace(tok.AccessToken) == "" {
+		code := "flightclaw_not_connected"
+		msg := "Connect FlightClaw to book flights directly."
+		if sid, err := c.Cookie(FlightClawAnonCookieName); err == nil && strings.TrimSpace(sid) != "" && key != "" {
+			code = "flightclaw_auth_expired"
+			msg = "Your FlightClaw session expired. Reconnect FlightClaw to continue."
+		}
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"error": msg,
+			"code":  code,
+		})
+		return
+	}
+
+	var req flightClawCheckoutRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid checkout request: " + err.Error()})
+		return
+	}
+
+	offerID := strings.TrimSpace(req.OfferID)
+	if offerID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "offerId is required"})
+		return
+	}
+
+	passengers := make([]flightclaw.CheckoutPassenger, 0, len(req.Passengers))
+	for i, p := range req.Passengers {
+		given := strings.TrimSpace(p.GivenName)
+		family := strings.TrimSpace(p.FamilyName)
+		bornOn := strings.TrimSpace(p.BornOn)
+		email := strings.TrimSpace(p.Email)
+		phone := strings.TrimSpace(p.PhoneNumber)
+		if given == "" || family == "" || bornOn == "" || email == "" || phone == "" {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": fmt.Sprintf("Traveler %d is missing required fields (first name, last name, date of birth, email, and phone number).", i+1),
+			})
+			return
+		}
+		passengers = append(passengers, flightclaw.CheckoutPassenger{
+			GivenName:   given,
+			FamilyName:  family,
+			BornOn:      bornOn,
+			Gender:      strings.TrimSpace(p.Gender),
+			Title:       strings.TrimSpace(p.Title),
+			Email:       email,
+			PhoneNumber: phone,
+		})
+	}
+
+	var savedTravelers []string
+	for _, s := range req.SavedTravelers {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			savedTravelers = append(savedTravelers, trimmed)
+		}
+	}
+
+	if len(passengers) == 0 && len(savedTravelers) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Enter traveler details or a saved FlightClaw traveler name."})
+		return
+	}
+
+	checkoutCtx, cancel := context.WithTimeout(c.Request.Context(), defaultFlightClawPerLegTimeout)
+	defer cancel()
+
+	result, err := fc.CreateCheckout(checkoutCtx, tok.AccessToken, flightclaw.CheckoutParams{
+		OfferID:        offerID,
+		Passengers:     passengers,
+		SavedTravelers: savedTravelers,
+	})
+	if err != nil {
+		if errors.Is(err, flightclaw.ErrUnauthorized) {
+			a.clearFlightClawToken(key)
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error": "Your FlightClaw session expired or was revoked. Reconnect FlightClaw to book.",
+				"code":  "flightclaw_auth_expired",
+			})
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			c.JSON(http.StatusGatewayTimeout, gin.H{
+				"error": "FlightClaw checkout timed out. Please try again or check fares on KAYAK.",
+				"code":  "checkout_timeout",
+			})
+			return
+		}
+		telemetry.Log("error", "flightclaw.create_checkout_api_failed", map[string]any{
+			"offer_id": offerID,
+			"error":    err.Error(),
+		})
+		// Surface FlightClaw tool validation messages (e.g. expired offer / missing traveler field),
+		// while hiding raw HTTP transport internals.
+		msg := "Could not create FlightClaw checkout. The fare may have expired — try searching again or booking on KAYAK."
+		if strings.Contains(err.Error(), "FlightClaw tool error") || !strings.Contains(err.Error(), "MCP create_checkout failed") {
+			msg = err.Error()
+		}
+		c.JSON(http.StatusBadGateway, gin.H{
+			"error": msg,
+			"code":  "checkout_failed",
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, result)
+}
+
 type flightClawRequestSearcher struct {
 	api *API
 	tok *flightclaw.Token
