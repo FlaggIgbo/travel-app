@@ -14,6 +14,7 @@
     tooManyRequestsMessage,
     temporarilyUnavailableMessage
   } from '$lib/rateLimit';
+  import { streamFlightSearch } from '$lib/flightSearchStream';
 
   // Types
   interface FlightResult {
@@ -616,12 +617,15 @@
     destination = cleanDest;
 
     try {
-      const res = await fetch('/api/llm/flights/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({
+      const userTz =
+        typeof Intl !== 'undefined'
+          ? Intl.DateTimeFormat().resolvedOptions().timeZone
+          : undefined;
+
+      const finalResp = await streamFlightSearch(
+        {
           prompt: queryPrompt,
+          timezone: userTz,
           origin: cleanOrigin,
           destination: cleanDest,
           departureDate,
@@ -631,21 +635,37 @@
           passengers,
           carryOnBags: 1,
           checkedBags: bags === '2checked' ? 2 : bags === '1checked' ? 1 : 0
-        })
-      });
+        },
+        {
+          onResults: (partial) => {
+            searchResponse = {
+              queryIntent: partial.queryIntent,
+              results: partial.results || [],
+              summary: 'Analyzing loyalty perks and fare trade-offs...',
+              reasoning: '',
+              suggestedFollowUps: [],
+              source: partial.source,
+              sourceNote: partial.sourceNote,
+              partnerUrl: partial.partnerUrl
+            };
+            searchCollapsed = true;
+          },
+          onExplanation: (exp) => {
+            if (searchResponse) {
+              searchResponse = {
+                ...searchResponse,
+                summary: exp.summary,
+                reasoning: exp.reasoning,
+                suggestedFollowUps: exp.suggestedFollowUps || []
+              };
+            }
+          }
+        }
+      );
 
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        if (res.status === 429) {
-          throw new Error(tooManyRequestsMessage(parseRetryAfterSeconds(res, errData)));
-        }
-        if (res.status === 503) {
-          throw new Error(temporarilyUnavailableMessage(parseRetryAfterSeconds(res, errData)));
-        }
-        throw new Error(errData.error || `HTTP error ${res.status}`);
+      if (finalResp) {
+        searchResponse = finalResp;
       }
-
-      searchResponse = await res.json();
       if (searchResponse?.source === 'flightclaw') {
         setFlightClawStatus('connected');
       } else if (searchResponse?.source === 'flightclaw_auth_expired') {

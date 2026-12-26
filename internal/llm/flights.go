@@ -510,83 +510,17 @@ func normalizeFlightSearchIntent(intent *FlightSearchIntent, prompt string) {
 	intent.MissingFields = missing
 }
 
-// RankAndExplainWithLLM runs an LLM evaluation over candidate flight results to
-// score them against the user's implicit preferences and output personalized reasoning.
-//
-// TODO(llm-ranking):
-//  1. Format candidate flights into a concise prompt table (price, stops, carrier, schedule).
-//  2. Ask LLM to evaluate trade-offs (e.g. "Is paying $50 more worth saving 3 hours layover?").
-//  3. Pick top 3 recommendations and assign badges: "Cheapest", "Best Value", "Quickest".
-//  4. Generate a 2-3 sentence conversational executive summary explaining why the
-//     recommended flight was chosen.
-//  5. Generate 2-3 intelligent follow-up suggestions (e.g. "Fly 1 day earlier to save $120").
+// RankAndExplainWithLLM generates dynamic, grounded trade-off reasoning
+// and contextual follow-ups over the pre-ranked candidate flights (degrading gracefully
+// to a concise factual fallback if the explanation LLM call fails).
 func RankAndExplainWithLLM(ctx context.Context, intent *FlightSearchIntent, flights []FlightResult) (*LLMSearchResponse, error) {
-	summary := fmt.Sprintf(
-		"Analyzed flight options from %s to %s for %s. Found %d itineraries meeting your criteria.",
-		intent.Origin, intent.Destination, intent.DepartureDate, len(flights),
-	)
-
-	reasoning := "No matching flights were returned for these dates and filters. Try flexible dates or nearby airports."
-	if len(flights) > 0 {
-		if flights[0].Price > 0 {
-			hasKnownAirline := flights[0].Airline != "" && !strings.EqualFold(flights[0].Airline, "Airline")
-			if flights[0].Stops == 0 {
-				if hasKnownAirline {
-					reasoning = fmt.Sprintf(
-						"The top recommendation balances price and convenience with a nonstop option on %s starting at %.0f %s.",
-						flights[0].Airline, flights[0].Price, flights[0].Currency,
-					)
-				} else {
-					reasoning = fmt.Sprintf(
-						"The top recommendation balances price and convenience with a nonstop option starting at %.0f %s.",
-						flights[0].Price, flights[0].Currency,
-					)
-				}
-			} else if flights[0].Stops > 0 {
-				if hasKnownAirline {
-					reasoning = fmt.Sprintf(
-						"The top recommendation on %s starts at %.0f %s with %d stop(s).",
-						flights[0].Airline, flights[0].Price, flights[0].Currency, flights[0].Stops,
-					)
-				} else {
-					reasoning = fmt.Sprintf(
-						"The top recommendation starts at %.0f %s with %d stop(s).",
-						flights[0].Price, flights[0].Currency, flights[0].Stops,
-					)
-				}
-			} else {
-				if hasKnownAirline {
-					reasoning = fmt.Sprintf(
-						"The top recommendation on %s starts at %.0f %s.",
-						flights[0].Airline, flights[0].Price, flights[0].Currency,
-					)
-				} else {
-					reasoning = fmt.Sprintf(
-						"The top recommendation starts at %.0f %s.",
-						flights[0].Price, flights[0].Currency,
-					)
-				}
-			}
-		} else {
-			reasoning = fmt.Sprintf(
-				"Showing %d real operating airline route(s) for %s → %s (without synthetic prices). Connect FlightClaw for live bookable fares or click any route to check live prices on KAYAK.",
-				len(flights), intent.Origin, intent.Destination,
-			)
-		}
-	}
-
-	followUps := []string{
-		fmt.Sprintf("Would you like to explore flying out ±1 day from %s to see lower fares?", intent.DepartureDate),
-		"Would you consider nearby alternate airports?",
-		"Should I alert you if prices on this route drop below average?",
-	}
-
+	exp := ExplainRankedFlightsWithLLM(ctx, intent, flights, "")
 	return &LLMSearchResponse{
 		QueryIntent:        *intent,
 		Results:            flights,
-		Summary:            summary,
-		Reasoning:          reasoning,
-		SuggestedFollowUps: followUps,
+		Summary:            exp.Summary,
+		Reasoning:          exp.Reasoning,
+		SuggestedFollowUps: exp.SuggestedFollowUps,
 	}, nil
 }
 
@@ -789,21 +723,18 @@ func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchReques
 
 	fetched := FetchFlightCandidates(ctx, intent, searcher)
 	ranked := RankFlights(intent, fetched.Candidates, userTravelProfileFromContext(ctx))
+	exp := ExplainRankedFlightsWithLLM(ctx, intent, ranked, fetched.Source)
 
-	resp, err := RankAndExplainWithLLM(ctx, intent, ranked)
-	if err != nil {
-		return nil, err
-	}
-	resp.Source = fetched.Source
-	resp.SourceNote = fetched.SourceNote
-	resp.PartnerURL = fetched.PartnerURL
-	if fetched.Source == "route_directory" {
-		resp.Summary = fmt.Sprintf("Found %d valid operating route(s) for %s → %s on %s.", len(fetched.Candidates), intent.Origin, intent.Destination, intent.DepartureDate)
-	} else if fetched.Source == "not_connected" {
-		resp.Summary = fmt.Sprintf("Ready to search %s → %s on %s. Connect FlightClaw to load live fares.", intent.Origin, intent.Destination, intent.DepartureDate)
-		resp.Reasoning = "Live flight results require a connected FlightClaw account so we only show real, bookable flights rather than synthetic estimates."
-	}
-	return resp, nil
+	return &LLMSearchResponse{
+		QueryIntent:        *intent,
+		Results:            ranked,
+		Summary:            exp.Summary,
+		Reasoning:          exp.Reasoning,
+		SuggestedFollowUps: exp.SuggestedFollowUps,
+		Source:             fetched.Source,
+		SourceNote:         fetched.SourceNote,
+		PartnerURL:         fetched.PartnerURL,
+	}, nil
 }
 
 func routeOptionsToFlightResults(opts []traveldata.RouteOption, intent *FlightSearchIntent) []FlightResult {

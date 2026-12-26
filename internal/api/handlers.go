@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -259,20 +261,30 @@ func (a *API) LLMFlightSearch(c *gin.Context) {
 		return
 	}
 
+	var profile llm.UserTravelProfile
 	ctx := llm.WithKVStore(c.Request.Context(), a.kvStore())
 	if user, ok := currentUser(c); ok {
 		ctx = llm.WithChatSessionID(ctx, "flight-search:"+user.ID)
 		if a.DB != nil {
 			statuses, _ := a.DB.ListLoyaltyStatuses(user.ID)
 			cards, _ := a.DB.ListPaymentCards(user.ID)
-			ctx = llm.WithUserTravelProfile(ctx, llm.UserTravelProfile{
+			profile = llm.UserTravelProfile{
 				LoyaltyStatuses: statuses,
 				PaymentCards:    cards,
-			})
+			}
+			ctx = llm.WithUserTravelProfile(ctx, profile)
 		}
 	}
 
 	searcher := a.flightClawSearcherForRequest(c)
+
+	// When the client accepts text/event-stream, parse and validate the intent synchronously first so
+	// 422/502/503 return real HTTP status codes before flushing SSE headers.
+	if strings.Contains(strings.ToLower(c.GetHeader("Accept")), "text/event-stream") {
+		a.streamLLMFlightSearch(c, ctx, req, searcher, profile)
+		return
+	}
+
 	resp, err := llm.ExecuteLLMFlightSearchWithSearcher(ctx, req, searcher)
 	if err != nil {
 		_ = c.Error(err)
@@ -281,6 +293,65 @@ func (a *API) LLMFlightSearch(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, resp)
+}
+
+func (a *API) streamLLMFlightSearch(
+	c *gin.Context,
+	ctx context.Context,
+	req llm.LLMSearchRequest,
+	searcher llm.FlightSearcher,
+	profile llm.UserTravelProfile,
+) {
+	intent, err := llm.PrepareFlightSearchIntent(ctx, req)
+	if err != nil {
+		_ = c.Error(err)
+		writeLLMSearchError(c, err)
+		return
+	}
+
+	c.Header("Content-Type", "text/event-stream; charset=utf-8")
+	c.Header("Cache-Control", "no-cache, no-transform")
+	c.Header("Connection", "keep-alive")
+	c.Header("X-Accel-Buffering", "no")
+	c.Status(http.StatusOK)
+
+	writeEvent := func(event string, payload any) {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return
+		}
+		_, _ = fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", event, raw)
+		c.Writer.Flush()
+	}
+
+	writeEvent("intent", intent)
+	writeEvent("stage", gin.H{"stage": "fetching", "message": "Searching live fares and routes..."})
+
+	fetched := llm.FetchFlightCandidates(ctx, intent, searcher)
+	ranked := llm.RankFlights(intent, fetched.Candidates, profile)
+
+	writeEvent("results", gin.H{
+		"queryIntent": intent,
+		"results":     ranked,
+		"source":      fetched.Source,
+		"sourceNote":  fetched.SourceNote,
+		"partnerUrl":  fetched.PartnerURL,
+	})
+
+	writeEvent("stage", gin.H{"stage": "explaining", "message": "Analyzing loyalty perks and fare trade-offs..."})
+	exp := llm.ExplainRankedFlightsWithLLM(ctx, intent, ranked, fetched.Source)
+
+	writeEvent("explanation", exp)
+	writeEvent("done", llm.LLMSearchResponse{
+		QueryIntent:        *intent,
+		Results:            ranked,
+		Summary:            exp.Summary,
+		Reasoning:          exp.Reasoning,
+		SuggestedFollowUps: exp.SuggestedFollowUps,
+		Source:             fetched.Source,
+		SourceNote:         fetched.SourceNote,
+		PartnerURL:         fetched.PartnerURL,
+	})
 }
 
 func writeLLMSearchError(c *gin.Context, err error) {
