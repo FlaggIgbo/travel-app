@@ -201,6 +201,7 @@ export interface Booking {
   segments?: BookingSegment[];
   originTimezone?: string;
   destinationTimezone?: string;
+  destinationCity?: string;
   carrierMeta?: CarrierMeta;
   seatMap?: SeatMapSpec;
   segmentSeatMaps?: (SeatMapSpec | null)[];

@@ -33,14 +33,16 @@
   let activeStatusFilter = $state<string>('all');
   let searchQuery = $state<string>('');
 
-  // Expanded reservation details (progressive disclosure)
-  let expandedBookingIds = $state<Record<string, boolean>>({});
+  // Selected reservation for responsive side drawer (desktop) / bottom sheet (mobile)
+  let selectedBookingId = $state<string | null>(null);
+  let selectedBooking = $derived(bookings.find((b) => b.id === selectedBookingId) ?? null);
 
-  function toggleBookingDetails(id: string) {
-    expandedBookingIds = {
-      ...expandedBookingIds,
-      [id]: !expandedBookingIds[id],
-    };
+  function openBookingDetails(id: string) {
+    selectedBookingId = selectedBookingId === id ? null : id;
+  }
+
+  function closeBookingDetails() {
+    selectedBookingId = null;
   }
 
   function seatMapItemsFor(b: Booking): SeatMapItem[] {
@@ -121,6 +123,8 @@
     destinationName: string;
     departureTime: string;
     arrivalTime: string;
+    departureTz?: string;
+    arrivalTz?: string;
     seat: string;
     cabinClass: string;
     bookingClass: string;
@@ -134,6 +138,7 @@
     lookupError?: string | null;
   }
   let extraLegs = $state<ExtraLegDraft[]>([]);
+  let stashedExtraLegs = $state<ExtraLegDraft[]>([]);
 
   function createEmptyLeg(origin = '', destination = ''): ExtraLegDraft {
     return {
@@ -145,25 +150,128 @@
       destinationName: '',
       departureTime: '',
       arrivalTime: '',
+      departureTz: '',
+      arrivalTz: '',
       seat: '',
       cabinClass: formCabinClass || 'Economy',
       bookingClass: formBookingClass,
     };
   }
 
+  function segmentToExtraLegDraft(seg: BookingSegment, tzInfo?: { originTimezone?: string; destinationTimezone?: string }): ExtraLegDraft {
+    return {
+      carrier: seg.carrier || '',
+      vehicleNumber: seg.vehicleNumber || '',
+      origin: seg.origin || '',
+      originName: seg.originName || '',
+      destination: seg.destination || '',
+      destinationName: seg.destinationName || '',
+      departureTime: toDateTimeLocal(seg.departureTime || ''),
+      arrivalTime: toDateTimeLocal(seg.arrivalTime || ''),
+      departureTz: seg.departureTz || '',
+      arrivalTz: seg.arrivalTz || '',
+      seat: seg.seat || '',
+      cabinClass: seg.cabinClass || '',
+      bookingClass: seg.bookingClass || '',
+      originTimezone: tzInfo?.originTimezone,
+      destinationTimezone: tzInfo?.destinationTimezone,
+      aircraftType: seg.aircraftType || '',
+      aircraftName: seg.aircraftName || '',
+      lookupDate: seg.departureTime ? seg.departureTime.slice(0, 10) : '',
+    };
+  }
+
   function setTripType(nextType: TripType) {
-    formTripType = nextType;
+    if (nextType === formTripType) return;
     if (nextType === 'oneway') {
+      if (extraLegs.length > 0) {
+        stashedExtraLegs = extraLegs;
+      }
       extraLegs = [];
     } else if (nextType === 'roundtrip') {
-      if (extraLegs.length === 0) {
-        extraLegs = [createEmptyLeg(formDestination, formOrigin)];
-      } else {
+      if (extraLegs.length > 0) {
         extraLegs = [extraLegs[0]];
+      } else if (stashedExtraLegs.length > 0) {
+        extraLegs = [stashedExtraLegs[0]];
+      } else {
+        extraLegs = [createEmptyLeg(formDestination, formOrigin)];
       }
-    } else if (nextType === 'multicity' && extraLegs.length === 0) {
-      extraLegs = [createEmptyLeg(formDestination, '')];
+    } else if (nextType === 'multicity') {
+      if (extraLegs.length === 0) {
+        extraLegs = stashedExtraLegs.length > 0
+          ? stashedExtraLegs
+          : [createEmptyLeg(formDestination, '')];
+      }
     }
+    formTripType = nextType;
+  }
+
+  function mirrorLeg1Route(index: number) {
+    extraLegs = extraLegs.map((leg, i) => {
+      if (i !== index) return leg;
+      return {
+        ...leg,
+        carrier: leg.carrier || formCarrier,
+        origin: formDestination.trim().toUpperCase(),
+        originName: formDestinationName,
+        destination: formOrigin.trim().toUpperCase(),
+        destinationName: formOriginName,
+        departureTz: formArrivalTz || leg.departureTz,
+        arrivalTz: formDepartureTz || leg.arrivalTz,
+        originTimezone: formDestinationTz || leg.originTimezone,
+        destinationTimezone: formOriginTz || leg.destinationTimezone,
+      };
+    });
+  }
+
+  function summaryDisplayFields(b: Booking) {
+    const firstSeg = b.segments && b.segments.length > 0 ? b.segments[0] : null;
+    const isRoundTrip = b.tripType === 'roundtrip' && b.segments && b.segments.length >= 2;
+    const returnSeg = isRoundTrip ? b.segments![1] : null;
+
+    const depText = firstSeg && isRoundTrip
+      ? `${formatWallClock(firstSeg.departureUtc, firstSeg.departureTime, firstSeg.departureTz)}${b.segmentTimezones?.[0]?.originTimezone ? ` ${b.segmentTimezones[0].originTimezone}` : ''}`
+      : `${formatWallClock(b.departureUtc, b.departureTime, b.departureTz)}${b.originTimezone ? ` ${b.originTimezone}` : ''}`;
+
+    const arrText = firstSeg && isRoundTrip
+      ? `${formatWallClock(firstSeg.arrivalUtc, firstSeg.arrivalTime, firstSeg.arrivalTz)}${b.segmentTimezones?.[0]?.destinationTimezone ? ` ${b.segmentTimezones[0].destinationTimezone}` : ''}`
+      : `${formatWallClock(b.arrivalUtc, b.arrivalTime, b.arrivalTz)}${b.destinationTimezone ? ` ${b.destinationTimezone}` : ''}`;
+
+    const returnText = returnSeg
+      ? `${formatWallClock(returnSeg.departureUtc, returnSeg.departureTime, returnSeg.departureTz)}${b.segmentTimezones?.[1]?.originTimezone ? ` ${b.segmentTimezones[1].originTimezone}` : ''} – ${formatWallClock(returnSeg.arrivalUtc, returnSeg.arrivalTime, returnSeg.arrivalTz)}${b.segmentTimezones?.[1]?.destinationTimezone ? ` ${b.segmentTimezones[1].destinationTimezone}` : ''}`
+      : '';
+
+    return {
+      depText,
+      arrText,
+      returnSeg,
+      returnText,
+    };
+  }
+
+  function bookingCardTitle(b: Booking): string {
+    const city = (b.destinationCity || '').trim();
+    if (city) {
+      return `${city} trip`;
+    }
+    const rawName = (b.destinationName || '').trim();
+    if (rawName) {
+      const parenMatch = rawName.match(/\(([^)]+)\)\s*$/);
+      if (parenMatch && parenMatch[1]) {
+        return `${parenMatch[1].trim()} trip`;
+      }
+      if (rawName.includes(',')) {
+        const lastPart = rawName.split(',').pop()?.trim();
+        if (lastPart && lastPart.length > 2) {
+          return `${lastPart} trip`;
+        }
+      }
+      return `${rawName} trip`;
+    }
+    if (b.destination) {
+      return `${b.destination} trip`;
+    }
+    return `${b.carrier} · ${b.vehicleNumber}`;
   }
 
   async function lookupExtraLegFlight(index: number) {
@@ -283,24 +391,35 @@
         if (p.type) formType = p.type;
         if (p.tripType) formTripType = p.tripType;
         if (p.confirmationCode) formConfirmation = p.confirmationCode;
-        if (p.carrier) formCarrier = p.carrier;
-        if (p.vehicleNumber) formVehicleNumber = p.vehicleNumber;
-        if (p.origin) formOrigin = p.origin;
-        if (p.originName) formOriginName = p.originName;
-        if (p.destination) formDestination = p.destination;
-        if (p.destinationName) formDestinationName = p.destinationName;
-        if (p.departureTime) {
-          formDepartureTime = toDateTimeLocal(p.departureTime);
-          formLookupDate = p.departureTime.slice(0, 10);
+        const firstSeg = p.segments && p.segments.length > 0 ? p.segments[0] : null;
+        if (firstSeg?.carrier || p.carrier) formCarrier = firstSeg?.carrier || p.carrier;
+        if (firstSeg?.vehicleNumber || p.vehicleNumber) formVehicleNumber = firstSeg?.vehicleNumber || p.vehicleNumber;
+        if (firstSeg?.origin || p.origin) formOrigin = firstSeg?.origin || p.origin;
+        if (firstSeg?.originName || p.originName) formOriginName = firstSeg?.originName || p.originName;
+        if (firstSeg?.destination || p.destination) formDestination = firstSeg?.destination || p.destination;
+        if (firstSeg?.destinationName || p.destinationName) formDestinationName = firstSeg?.destinationName || p.destinationName;
+        const depRaw = firstSeg?.departureTime || p.departureTime;
+        if (depRaw) {
+          formDepartureTime = toDateTimeLocal(depRaw);
+          formLookupDate = depRaw.slice(0, 10);
         }
-        if (p.arrivalTime) formArrivalTime = toDateTimeLocal(p.arrivalTime);
-        if (p.seat) formSeat = p.seat;
-        if (p.cabinClass) formCabinClass = p.cabinClass;
-        if (p.bookingClass) formBookingClass = p.bookingClass;
+        const arrRaw = firstSeg?.arrivalTime || p.arrivalTime;
+        if (arrRaw) formArrivalTime = toDateTimeLocal(arrRaw);
+        if (firstSeg?.seat || p.seat) formSeat = firstSeg?.seat || p.seat;
+        if (firstSeg?.cabinClass || p.cabinClass) formCabinClass = firstSeg?.cabinClass || p.cabinClass;
+        if (firstSeg?.bookingClass || p.bookingClass) formBookingClass = firstSeg?.bookingClass || p.bookingClass;
         if (p.passengerName) formPassengerName = p.passengerName;
         if (typeof p.price === 'number' && p.price > 0) formPrice = p.price;
         if (p.status) formStatus = p.status;
         if (p.notes) formNotes = p.notes;
+        if (p.segments && p.segments.length > 1) {
+          extraLegs = p.segments.slice(1).map((seg: BookingSegment) => segmentToExtraLegDraft(seg));
+          if (!p.tripType || p.tripType === 'oneway') {
+            formTripType = p.segments.length === 2 ? 'roundtrip' : 'multicity';
+          }
+        } else if (formTripType === 'roundtrip' && extraLegs.length === 0) {
+          extraLegs = [createEmptyLeg(formDestination, formOrigin)];
+        }
       }
       if (data.confirmationPdfKey) formConfirmationPdfKey = data.confirmationPdfKey;
       if (data.confirmationPdfName) formConfirmationPdfName = data.confirmationPdfName;
@@ -337,9 +456,23 @@
     return trimmed.replace('T', ' ').slice(0, 16);
   }
 
+  let flightLookupAbort: AbortController | null = null;
+  let flightLookupSeq = 0;
+
+  function cancelPendingFlightLookup() {
+    flightLookupSeq += 1;
+    flightLookupAbort?.abort();
+    flightLookupAbort = null;
+    flightLookupLoading = false;
+  }
+
   async function lookupFlightByCode(rawCode?: string) {
     const code = (rawCode ?? formVehicleNumber).trim();
     if (!code || (formType !== 'flight' && formType !== 'plane')) return;
+    const seq = ++flightLookupSeq;
+    flightLookupAbort?.abort();
+    const controller = new AbortController();
+    flightLookupAbort = controller;
     flightLookupLoading = true;
     flightLookupError = null;
     try {
@@ -348,7 +481,10 @@
       if (/^\d{4}-\d{2}-\d{2}$/.test(lookupDate)) {
         params.set('date', lookupDate);
       }
-      const res = await fetch(`/api/flights/lookup?${params.toString()}`);
+      const res = await fetch(`/api/flights/lookup?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      if (seq !== flightLookupSeq) return;
       if (!res.ok) {
         flightLookupStatus = null;
         const errData = await res.json().catch(() => ({}));
@@ -362,6 +498,7 @@
         return;
       }
       const data = await res.json();
+      if (seq !== flightLookupSeq) return;
       formCarrier = data.airlineName || formCarrier;
       formVehicleNumber = data.flightNumber || formVehicleNumber;
       formOrigin = data.origin || formOrigin;
@@ -379,10 +516,13 @@
       const arrTz = data.destinationTimezone ? ` ${data.destinationTimezone}` : '';
       const sourceNote = data.source ? ` · ${data.source}` : '';
       flightLookupStatus = `${data.origin} (${data.originCity}) → ${data.destination} (${data.destinationCity}) · ${data.departureTime}${depTz} – ${data.arrivalTime}${arrTz}${sourceNote}`;
-    } catch {
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError' || seq !== flightLookupSeq) return;
       flightLookupError = 'Unable to look up flight right now.';
     } finally {
-      flightLookupLoading = false;
+      if (seq === flightLookupSeq) {
+        flightLookupLoading = false;
+      }
     }
   }
 
@@ -618,6 +758,8 @@
               destinationName: formDestinationName || formDestination || 'Arrival Airport',
               departureTime: depTimeStr,
               arrivalTime: arrTimeStr,
+              departureTz: formDepartureTz.trim() || undefined,
+              arrivalTz: formArrivalTz.trim() || undefined,
               seat: formSeat || '12A',
               cabinClass: formCabinClass || 'Economy',
               bookingClass: formBookingClass.trim(),
@@ -634,6 +776,8 @@
               destinationName: leg.destinationName || leg.destination || 'Arrival Airport',
               departureTime: fromDateTimeLocal(leg.departureTime) || arrTimeStr,
               arrivalTime: fromDateTimeLocal(leg.arrivalTime) || arrTimeStr,
+              departureTz: leg.departureTz?.trim() || undefined,
+              arrivalTz: leg.arrivalTz?.trim() || undefined,
               seat: leg.seat || formSeat || '12A',
               cabinClass: leg.cabinClass || formCabinClass || 'Economy',
               bookingClass: leg.bookingClass.trim() || formBookingClass.trim(),
@@ -736,6 +880,9 @@
       }
       if (!res.ok) throw new Error('Delete failed');
       bookings = bookings.filter((b) => b.id !== id);
+      if (selectedBookingId === id) {
+        selectedBookingId = null;
+      }
       void loadTrips();
       showToast(`Reservation ${confirmationCode} cancelled.`);
     } catch (err) {
@@ -816,6 +963,7 @@
     formTripType = 'oneway';
     formLookupDate = '';
     extraLegs = [];
+    stashedExtraLegs = [];
     formConfirmation = '';
     formCarrier = '';
     formVehicleNumber = '';
@@ -852,49 +1000,44 @@
   }
 
   function openEditModal(booking: Booking) {
+    selectedBookingId = null;
     modalMode = 'edit';
     editingId = booking.id;
     formType = booking.type;
     formTripType = booking.tripType || 'oneway';
     formConfirmation = booking.confirmationCode;
-    formCarrier = booking.carrier;
-    formVehicleNumber = booking.vehicleNumber;
-    formOrigin = booking.origin;
-    formOriginName = booking.originName;
-    formDestination = booking.destination;
-    formDestinationName = booking.destinationName;
-    formDepartureTime = toDateTimeLocal(booking.departureTime);
-    formArrivalTime = toDateTimeLocal(booking.arrivalTime);
-    formOriginTz = booking.originTimezone || '';
-    formDestinationTz = booking.destinationTimezone || '';
-    formDepartureTz = booking.departureTz || '';
-    formArrivalTz = booking.arrivalTz || '';
-    formLookupDate = booking.departureTime ? booking.departureTime.slice(0, 10) : '';
-    formSeat = booking.seat;
-    formCabinClass = booking.cabinClass;
-    formBookingClass = booking.bookingClass || '';
+
+    const firstSeg = booking.segments && booking.segments.length > 0 ? booking.segments[0] : null;
+    formCarrier = firstSeg?.carrier || booking.carrier;
+    formVehicleNumber = firstSeg?.vehicleNumber || booking.vehicleNumber;
+    formOrigin = firstSeg?.origin || booking.origin;
+    formOriginName = firstSeg?.originName || booking.originName;
+    formDestination = firstSeg?.destination || booking.destination;
+    formDestinationName = firstSeg?.destinationName || booking.destinationName;
+    formDepartureTime = toDateTimeLocal(firstSeg?.departureTime || booking.departureTime);
+    formArrivalTime = toDateTimeLocal(firstSeg?.arrivalTime || booking.arrivalTime);
+    formOriginTz = booking.segmentTimezones?.[0]?.originTimezone || booking.originTimezone || '';
+    formDestinationTz = booking.segmentTimezones?.[0]?.destinationTimezone || booking.destinationTimezone || '';
+    formDepartureTz = firstSeg?.departureTz || booking.departureTz || '';
+    formArrivalTz = firstSeg?.arrivalTz || booking.arrivalTz || '';
+    const depForLookup = firstSeg?.departureTime || booking.departureTime;
+    formLookupDate = depForLookup ? depForLookup.slice(0, 10) : '';
+    formSeat = firstSeg?.seat || booking.seat;
+    formCabinClass = firstSeg?.cabinClass || booking.cabinClass;
+    formBookingClass = firstSeg?.bookingClass || booking.bookingClass || '';
     formLoyaltyOverride = booking.loyaltyOverride || '';
     formPaymentCard = booking.paymentCard || '';
-    formAircraftType = booking.aircraftType || '';
-    formAircraftName = booking.aircraftName || '';
+    formAircraftType = firstSeg?.aircraftType || booking.aircraftType || '';
+    formAircraftName = firstSeg?.aircraftName || booking.aircraftName || '';
     previewBenefits = booking.benefits || null;
+    stashedExtraLegs = [];
     extraLegs = (booking.segments && booking.segments.length > 1)
-      ? booking.segments.slice(1).map((seg, i) => ({
-          carrier: seg.carrier,
-          vehicleNumber: seg.vehicleNumber,
-          origin: seg.origin,
-          originName: seg.originName,
-          destination: seg.destination,
-          destinationName: seg.destinationName,
-          departureTime: toDateTimeLocal(seg.departureTime),
-          arrivalTime: toDateTimeLocal(seg.arrivalTime),
-          seat: seg.seat,
-          cabinClass: seg.cabinClass,
-          bookingClass: seg.bookingClass,
-          originTimezone: booking.segmentTimezones?.[i + 1]?.originTimezone,
-          destinationTimezone: booking.segmentTimezones?.[i + 1]?.destinationTimezone,
-        }))
-      : [];
+      ? booking.segments.slice(1).map((seg, i) =>
+          segmentToExtraLegDraft(seg, booking.segmentTimezones?.[i + 1])
+        )
+      : (formTripType === 'roundtrip'
+          ? [createEmptyLeg(formDestination, formOrigin)]
+          : []);
     formPassengerName = booking.passengerName;
     formPrice = booking.price;
     formStatus = booking.status;
@@ -1063,6 +1206,14 @@
     return () => controller.abort();
   });
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === 'Escape' && selectedBooking && !showModal) {
+      closeBookingDetails();
+    }
+  }}
+/>
 
 <svelte:head>
   <title>Manage Bookings — Travel App</title>
@@ -1457,16 +1608,18 @@
       {:else}
         <div class="bookings-grid">
           {#each bookings as b (b.id)}
-            {@const isExpanded = !!expandedBookingIds[b.id]}
-            <div class="booking-card" class:cancelled-card={b.status === 'cancelled'} class:expanded-card={isExpanded}>
-              <!-- Summary (click to toggle full reservation details) -->
+            {@const isSelected = selectedBookingId === b.id}
+            {@const summaryMeta = summaryDisplayFields(b)}
+            <div class="booking-card" class:cancelled-card={b.status === 'cancelled'} class:selected-card={isSelected}>
+              <!-- Summary (click to open details drawer/sheet) -->
               <div
                 class="card-summary"
                 role="button"
                 tabindex="0"
-                aria-expanded={isExpanded}
-                onclick={() => toggleBookingDetails(b.id)}
-                onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleBookingDetails(b.id); } }}
+                aria-haspopup="dialog"
+                aria-expanded={isSelected}
+                onclick={() => openBookingDetails(b.id)}
+                onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openBookingDetails(b.id); } }}
               >
                 <!-- Card Header -->
                 <div class="card-header">
@@ -1484,7 +1637,8 @@
                       {/if}
                     </span>
                     <div>
-                      <h3 class="carrier-title">{b.carrier} · {b.vehicleNumber}</h3>
+                      <h3 class="carrier-title">{bookingCardTitle(b)}</h3>
+                      <p class="carrier-subtitle">{b.carrier} · {b.vehicleNumber}</p>
                     </div>
                   </div>
 
@@ -1506,7 +1660,7 @@
                       <span>PNR: {b.confirmationCode}</span>
                       <span class="copy-hint">📋</span>
                     </button>
-                    <span class="expand-indicator">{isExpanded ? '▴' : '▾'}</span>
+                    <span class="expand-indicator" aria-hidden="true">›</span>
                   </div>
                 </div>
 
@@ -1515,7 +1669,7 @@
                   <div class="station-block">
                     <span class="station-code">{b.origin}</span>
                     <span class="station-name">{b.originName}</span>
-                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-in: ' : 'Dep: '}{formatWallClock(b.departureUtc, b.departureTime, b.departureTz)}{b.originTimezone ? ` ${b.originTimezone}` : ''}</span>
+                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-in: ' : 'Dep: '}{summaryMeta.depText}</span>
                   </div>
 
                   <div class="journey-arrow">
@@ -1525,184 +1679,291 @@
                   <div class="station-block dest-align">
                     <span class="station-code">{b.destination}</span>
                     <span class="station-name">{b.destinationName}</span>
-                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-out: ' : 'Arr: '}{formatWallClock(b.arrivalUtc, b.arrivalTime, b.arrivalTz)}{b.destinationTimezone ? ` ${b.destinationTimezone}` : ''}</span>
+                    <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-out: ' : 'Arr: '}{summaryMeta.arrText}</span>
                   </div>
                 </div>
+
+                {#if summaryMeta.returnSeg}
+                  <div class="roundtrip-return-line">
+                    <span class="return-pill">Return</span>
+                    <span>{summaryMeta.returnSeg.vehicleNumber || summaryMeta.returnSeg.carrier} · {summaryMeta.returnSeg.origin} → {summaryMeta.returnSeg.destination}</span>
+                    <span class="return-times">{summaryMeta.returnText}</span>
+                  </div>
+                {/if}
               </div>
-
-              {#if isExpanded}
-                {@const seatMapItems = seatMapItemsFor(b)}
-                <div class="card-details">
-                  <!-- Passenger & Meta Info -->
-                  <div class="meta-row">
-                    <div class="meta-item">
-                      <span class="meta-label">Passenger / Guest</span>
-                      <span class="meta-val">{b.passengerName}</span>
-                    </div>
-                    <div class="meta-item">
-                      <span class="meta-label">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Room / Unit' : 'Seat Assignment'}</span>
-                      <span class="meta-val">{b.seat || 'Unassigned'}</span>
-                    </div>
-                    <div class="meta-item">
-                      <span class="meta-label">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Lodging Type' : 'Cabin / Class'}</span>
-                      <span class="meta-val">{b.cabinClass || 'Standard'}{b.bookingClass ? ` (${b.bookingClass})` : ''}</span>
-                    </div>
-                    <div class="meta-item">
-                      <span class="meta-label">Price Paid</span>
-                      <span class="meta-val price-val">${b.price.toFixed(2)}</span>
-                    </div>
-                  </div>
-
-                  {#if b.segments && b.segments.length > 1}
-                    <div class="itinerary-legs">
-                      <span class="benefits-title">Itinerary Legs ({b.segments.length})</span>
-                      {#each b.segments as seg, idx}
-                        <div class="itinerary-leg-row">
-                          <span class="leg-badge">Leg {idx + 1}</span>
-                          <strong>{seg.vehicleNumber || seg.carrier}</strong>
-                          <span>{seg.origin} → {seg.destination}</span>
-                          <span class="leg-times">{formatWallClock(seg.departureUtc, seg.departureTime, seg.departureTz)}{b.segmentTimezones?.[idx]?.originTimezone ? ` ${b.segmentTimezones[idx].originTimezone}` : ''} – {formatWallClock(seg.arrivalUtc, seg.arrivalTime, seg.arrivalTz)}{b.segmentTimezones?.[idx]?.destinationTimezone ? ` ${b.segmentTimezones[idx].destinationTimezone}` : ''}</span>
-                          {#if b.segmentBenefits?.[idx]?.matchedAirlineCode}
-                            <span class="benefits-badge">
-                              {b.segmentBenefits[idx].matchedAirlineCode} {b.segmentBenefits[idx].matchedTier}
-                            </span>
-                          {/if}
-                        </div>
-                      {/each}
-                    </div>
-                  {/if}
-
-                  {#if b.benefits}
-                    <div class="benefits-box">
-                      <div class="benefits-header">
-                        <span class="benefits-title">Included Benefits</span>
-                        {#if b.benefits.matchedAirlineCode}
-                          <span class="benefits-badge">
-                            {b.benefits.matchedAirlineCode} {b.benefits.matchedTier}
-                            {#if b.benefits.allianceTier}
-                              · {formatAllianceTier(b.benefits.allianceTier)}
-                            {/if}
-                          </span>
-                        {:else}
-                          <span class="benefits-badge muted">Fare rules only</span>
-                        {/if}
-                      </div>
-                      <div class="benefits-pills">
-                        {#each b.benefits.highlights as item}
-                          <span class="benefit-pill">✓ {item}</span>
-                        {/each}
-                      </div>
-                    </div>
-                  {/if}
-
-                  {#if b.rewards}
-                    <div class="benefits-box">
-                      <div class="benefits-header">
-                        <span class="benefits-title">Estimated Rewards</span>
-                        <span class="benefits-badge muted">Estimated</span>
-                      </div>
-                      <div class="benefits-pills">
-                        {#if b.rewards.cardPoints}
-                          <span class="benefit-pill">
-                            💳 +{b.rewards.cardPoints.toLocaleString()} {b.rewards.cardCurrency}
-                            {#if b.rewards.cardValueUsd} (~${b.rewards.cardValueUsd.toFixed(2)}){/if}
-                          </span>
-                        {/if}
-                        {#if b.rewards.airlineMiles}
-                          <span class="benefit-pill">
-                            ✈️ +{b.rewards.airlineMiles.toLocaleString()} {b.rewards.airlineCurrency}
-                          </span>
-                        {/if}
-                        {#if b.rewards.tierPoints}
-                          <span class="benefit-pill">
-                            🏅 +{b.rewards.tierPoints.toLocaleString()} {b.rewards.tierPointsLabel}
-                          </span>
-                        {/if}
-                      </div>
-                      {#if b.rewards.cardProtections && b.rewards.cardProtections.length > 0}
-                        <div class="rewards-protections">
-                          {b.rewards.cardName}: {b.rewards.cardProtections.join(' · ')}
-                        </div>
-                      {/if}
-                    </div>
-                  {/if}
-
-                  {#if seatMapItems.length > 0}
-                    <SeatMap items={seatMapItems} />
-                  {:else if b.carrierMeta?.aeroLopaUrl}
-                    <div class="aerolopa-fallback-row">
-                      <a href={b.carrierMeta.aeroLopaUrl} target="_blank" rel="noopener noreferrer" class="aerolopa-fallback-link">
-                        🪑 View {b.carrier} Seat Maps on AeroLOPA ↗
-                      </a>
-                    </div>
-                  {/if}
-
-                  <!-- Notes Snippet -->
-                  {#if b.notes}
-                    <div class="notes-snippet">
-                      📝 {b.notes}
-                    </div>
-                  {/if}
-
-                  <!-- Actions Toolbar -->
-                  <div class="card-actions">
-                    <div class="status-toggle-group">
-                      <span class="action-label">Status:</span>
-                      <select
-                        value={b.status}
-                        class="status-select"
-                        onchange={(e) => handleToggleStatus(b, e.currentTarget.value as Booking['status'])}
-                      >
-                        <option value="confirmed">Confirmed</option>
-                        <option value="upcoming">Upcoming</option>
-                        <option value="completed">Completed</option>
-                        <option value="cancelled">Cancelled</option>
-                      </select>
-                    </div>
-
-                    <div class="buttons-right">
-                      {#if b.carrierMeta?.manageBookingUrl}
-                        <a
-                          href={b.carrierMeta.manageBookingUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="btn-manage"
-                          onclick={() => {
-                            navigator.clipboard?.writeText(b.confirmationCode);
-                            showToast(`Copied PNR ${b.confirmationCode} — opening ${b.carrier}`);
-                          }}
-                        >
-                          Manage Booking ↗
-                        </a>
-                      {/if}
-                      {#if b.confirmationPdfKey}
-                        <a
-                          href={`/api/bookings/${b.id}/confirmation-pdf`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="btn-subtle"
-                          style="text-decoration: none;"
-                          title={b.confirmationPdfName || 'View confirmation PDF'}
-                        >
-                          📄 Confirmation PDF ↗
-                        </a>
-                      {/if}
-                      <button class="btn-subtle" onclick={() => openEditModal(b)}>
-                        Edit
-                      </button>
-                      <button class="btn-danger" onclick={() => handleDeleteBooking(b.id, b.confirmationCode)}>
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              {/if}
             </div>
           {/each}
         </div>
       {/if}
     </div>
   </section>
+
+  <!-- Booking Details Drawer (desktop right slide-in) / Sheet (mobile bottom slide-in) -->
+  {#if selectedBooking}
+    {@const b = selectedBooking}
+    {@const drawerMeta = summaryDisplayFields(b)}
+    {@const seatMapItems = seatMapItemsFor(b)}
+    <div
+      class="booking-drawer-backdrop"
+      role="presentation"
+      onclick={(e) => { if (e.target === e.currentTarget) closeBookingDetails(); }}
+    >
+      <div
+        class="booking-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="booking-drawer-title"
+        tabindex="-1"
+      >
+        <div class="sheet-handle-row" aria-hidden="true">
+          <span class="sheet-handle"></span>
+        </div>
+
+        <div class="drawer-header">
+          <div class="drawer-header-main">
+            <div class="header-left">
+              <span class="mode-icon">
+                {#if b.carrierMeta?.logoUrl && !failedLogos[b.id]}
+                  <img
+                    src={b.carrierMeta.logoUrl}
+                    alt={b.carrier}
+                    class="carrier-logo"
+                    onerror={() => { failedLogos = { ...failedLogos, [b.id]: true }; }}
+                  />
+                {:else}
+                  {getModeIcon(b.type)}
+                {/if}
+              </span>
+              <div>
+                <h2 id="booking-drawer-title" class="drawer-title">{bookingCardTitle(b)}</h2>
+                <p class="carrier-subtitle">{b.carrier} · {b.vehicleNumber}</p>
+                <div class="drawer-badges">
+                  {#if b.tripType === 'roundtrip'}
+                    <span class="trip-type-pill">Round-trip</span>
+                  {:else if b.tripType === 'multicity'}
+                    <span class="trip-type-pill">Multi-city ({b.segments?.length || 2} legs)</span>
+                  {/if}
+                  <span class="status-badge status-{b.status}">
+                    {b.status}
+                  </span>
+                  <button
+                    type="button"
+                    class="pnr-badge"
+                    onclick={() => handleCopyConfirmation(b.confirmationCode)}
+                    title="Click to copy PNR"
+                  >
+                    <span>PNR: {b.confirmationCode}</span>
+                    <span class="copy-hint">📋</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="close-btn drawer-close-btn"
+              aria-label="Close booking details"
+              onclick={closeBookingDetails}
+            >
+              ✕
+            </button>
+          </div>
+
+          <div class="journey-row drawer-journey">
+            <div class="station-block">
+              <span class="station-code">{b.origin}</span>
+              <span class="station-name">{b.originName}</span>
+              <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-in: ' : 'Dep: '}{drawerMeta.depText}</span>
+            </div>
+
+            <div class="journey-arrow">
+              <span class="arrow-line">{b.tripType === 'roundtrip' ? '⇄' : '➔'}</span>
+            </div>
+
+            <div class="station-block dest-align">
+              <span class="station-code">{b.destination}</span>
+              <span class="station-name">{b.destinationName}</span>
+              <span class="journey-time">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Check-out: ' : 'Arr: '}{drawerMeta.arrText}</span>
+            </div>
+          </div>
+
+          {#if drawerMeta.returnSeg}
+            <div class="roundtrip-return-line drawer-return-line">
+              <span class="return-pill">Return</span>
+              <span>{drawerMeta.returnSeg.vehicleNumber || drawerMeta.returnSeg.carrier} · {drawerMeta.returnSeg.origin} → {drawerMeta.returnSeg.destination}</span>
+              <span class="return-times">{drawerMeta.returnText}</span>
+            </div>
+          {/if}
+        </div>
+
+        <div class="drawer-body">
+          <div class="card-details">
+            <!-- Passenger & Meta Info -->
+            <div class="meta-row">
+              <div class="meta-item">
+                <span class="meta-label">Passenger / Guest</span>
+                <span class="meta-val">{b.passengerName}</span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Room / Unit' : 'Seat Assignment'}</span>
+                <span class="meta-val">{b.seat || 'Unassigned'}</span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">{b.type === 'hotel' || b.type === 'airbnb' || b.type === 'homestay' ? 'Lodging Type' : 'Cabin / Class'}</span>
+                <span class="meta-val">{b.cabinClass || 'Standard'}{b.bookingClass ? ` (${b.bookingClass})` : ''}</span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Price Paid</span>
+                <span class="meta-val price-val">${b.price.toFixed(2)}</span>
+              </div>
+            </div>
+
+            {#if b.segments && b.segments.length > 1}
+              <div class="itinerary-legs">
+                <span class="benefits-title">Itinerary Legs ({b.segments.length})</span>
+                {#each b.segments as seg, idx}
+                  <div class="itinerary-leg-row">
+                    <span class="leg-badge">Leg {idx + 1}</span>
+                    <strong>{seg.vehicleNumber || seg.carrier}</strong>
+                    <span>{seg.origin} → {seg.destination}</span>
+                    <span class="leg-times">{formatWallClock(seg.departureUtc, seg.departureTime, seg.departureTz)}{b.segmentTimezones?.[idx]?.originTimezone ? ` ${b.segmentTimezones[idx].originTimezone}` : ''} – {formatWallClock(seg.arrivalUtc, seg.arrivalTime, seg.arrivalTz)}{b.segmentTimezones?.[idx]?.destinationTimezone ? ` ${b.segmentTimezones[idx].destinationTimezone}` : ''}</span>
+                    {#if b.segmentBenefits?.[idx]?.matchedAirlineCode}
+                      <span class="benefits-badge">
+                        {b.segmentBenefits[idx].matchedAirlineCode} {b.segmentBenefits[idx].matchedTier}
+                      </span>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            {/if}
+
+            {#if b.benefits}
+              <div class="benefits-box">
+                <div class="benefits-header">
+                  <span class="benefits-title">Included Benefits</span>
+                  {#if b.benefits.matchedAirlineCode}
+                    <span class="benefits-badge">
+                      {b.benefits.matchedAirlineCode} {b.benefits.matchedTier}
+                      {#if b.benefits.allianceTier}
+                        · {formatAllianceTier(b.benefits.allianceTier)}
+                      {/if}
+                    </span>
+                  {:else}
+                    <span class="benefits-badge muted">Fare rules only</span>
+                  {/if}
+                </div>
+                <div class="benefits-pills">
+                  {#each b.benefits.highlights as item}
+                    <span class="benefit-pill">✓ {item}</span>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+
+            {#if b.rewards}
+              <div class="benefits-box">
+                <div class="benefits-header">
+                  <span class="benefits-title">Estimated Rewards</span>
+                  <span class="benefits-badge muted">Estimated</span>
+                </div>
+                <div class="benefits-pills">
+                  {#if b.rewards.cardPoints}
+                    <span class="benefit-pill">
+                      💳 +{b.rewards.cardPoints.toLocaleString()} {b.rewards.cardCurrency}
+                      {#if b.rewards.cardValueUsd} (~${b.rewards.cardValueUsd.toFixed(2)}){/if}
+                    </span>
+                  {/if}
+                  {#if b.rewards.airlineMiles}
+                    <span class="benefit-pill">
+                      ✈️ +{b.rewards.airlineMiles.toLocaleString()} {b.rewards.airlineCurrency}
+                    </span>
+                  {/if}
+                  {#if b.rewards.tierPoints}
+                    <span class="benefit-pill">
+                      🏅 +{b.rewards.tierPoints.toLocaleString()} {b.rewards.tierPointsLabel}
+                    </span>
+                  {/if}
+                </div>
+                {#if b.rewards.cardProtections && b.rewards.cardProtections.length > 0}
+                  <div class="rewards-protections">
+                    {b.rewards.cardName}: {b.rewards.cardProtections.join(' · ')}
+                  </div>
+                {/if}
+              </div>
+            {/if}
+
+            {#if seatMapItems.length > 0}
+              <SeatMap items={seatMapItems} />
+            {:else if b.carrierMeta?.aeroLopaUrl}
+              <div class="aerolopa-fallback-row">
+                <a href={b.carrierMeta.aeroLopaUrl} target="_blank" rel="noopener noreferrer" class="aerolopa-fallback-link">
+                  🪑 View {b.carrier} Seat Maps on AeroLOPA ↗
+                </a>
+              </div>
+            {/if}
+
+            <!-- Notes Snippet -->
+            {#if b.notes}
+              <div class="notes-snippet">
+                📝 {b.notes}
+              </div>
+            {/if}
+
+            <!-- Actions Toolbar -->
+            <div class="card-actions">
+              <div class="status-toggle-group">
+                <span class="action-label">Status:</span>
+                <select
+                  value={b.status}
+                  class="status-select"
+                  onchange={(e) => handleToggleStatus(b, e.currentTarget.value as Booking['status'])}
+                >
+                  <option value="confirmed">Confirmed</option>
+                  <option value="upcoming">Upcoming</option>
+                  <option value="completed">Completed</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+
+              <div class="buttons-right">
+                {#if b.carrierMeta?.manageBookingUrl}
+                  <a
+                    href={b.carrierMeta.manageBookingUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="btn-manage"
+                    onclick={() => {
+                      navigator.clipboard?.writeText(b.confirmationCode);
+                      showToast(`Copied PNR ${b.confirmationCode} — opening ${b.carrier}`);
+                    }}
+                  >
+                    Manage Booking ↗
+                  </a>
+                {/if}
+                {#if b.confirmationPdfKey}
+                  <a
+                    href={`/api/bookings/${b.id}/confirmation-pdf`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="btn-subtle"
+                    style="text-decoration: none;"
+                    title={b.confirmationPdfName || 'View confirmation PDF'}
+                  >
+                    📄 Confirmation PDF ↗
+                  </a>
+                {/if}
+                <button class="btn-subtle" onclick={() => openEditModal(b)}>
+                  Edit
+                </button>
+                <button class="btn-danger" onclick={() => handleDeleteBooking(b.id, b.confirmationCode)}>
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   <!-- Add / Edit Modal -->
   {#if showModal}
@@ -1793,240 +2054,216 @@
               </button>
             </div>
 
-            <div class="flight-lookup-box">
-              <div class="flight-lookup-header">
-                <span class="label-text">Airline / Flight Code</span>
-                <span class="lookup-hint">Enter e.g. <code>AA 2388</code> or <code>DL 112</code> + optional date to auto-fill route &amp; times</span>
+            <!-- Outbound Flight (Leg 1) -->
+            <div class="extra-leg-card leg-editor-card">
+              <div class="extra-leg-header">
+                <strong>{formTripType === 'oneway' ? 'Flight Details' : 'Outbound Flight (Leg 1)'}</strong>
+                {#if formOrigin.trim() || formDestination.trim()}
+                  <span class="leg-route-pill">{formOrigin.trim().toUpperCase() || '---'} → {formDestination.trim().toUpperCase() || '---'}</span>
+                {/if}
               </div>
-              <div class="flight-lookup-row">
-                <input
-                  type="text"
-                  bind:value={formVehicleNumber}
-                  placeholder="e.g. DL 112, UA 450, BA 117, or DL"
-                  class="modal-input"
-                  onblur={() => { if (formVehicleNumber.trim() && !formOrigin.trim()) lookupFlightByCode(); }}
-                  onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); lookupFlightByCode(); } }}
-                />
-                <input
-                  type="date"
-                  bind:value={formLookupDate}
-                  class="modal-input lookup-date-input"
-                  aria-label="Flight lookup date"
-                  title="Optional flight date"
-                />
-                <button
-                  type="button"
-                  class="lookup-btn"
-                  disabled={flightLookupLoading || !formVehicleNumber.trim()}
-                  onclick={() => lookupFlightByCode()}
-                >
-                  {flightLookupLoading ? 'Looking up…' : 'Auto-fill Flight'}
-                </button>
-              </div>
-              {#if flightLookupStatus}
-                <div class="lookup-status">✓ {flightLookupStatus}</div>
-              {:else if flightLookupError}
-                <div class="lookup-error">{flightLookupError}</div>
-              {/if}
-            </div>
 
-            <div class="form-row">
-              <label class="form-group">
-                <span class="label-text">Carrier</span>
-                <input
-                  type="text"
-                  bind:value={formCarrier}
-                  placeholder="e.g. Delta, Amtrak, FlixBus"
-                  class="modal-input"
-                  required
-                />
-              </label>
-
-              <label class="form-group">
-                <span class="label-text">Origin Code</span>
-                <input
-                  type="text"
-                  bind:value={formOrigin}
-                  placeholder="e.g. JFK, NYP, BOS"
-                  class="modal-input"
-                  required
-                />
-              </label>
-            </div>
-
-            <div class="form-row">
-              <label class="form-group">
-                <span class="label-text">Destination Code</span>
-                <input
-                  type="text"
-                  bind:value={formDestination}
-                  placeholder="e.g. LHR, WAS, MIA"
-                  class="modal-input"
-                  required
-                />
-              </label>
-
-              <label class="form-group">
-                <span class="label-text">Departure Date &amp; Time{formOriginTz ? ` (${formOriginTz})` : ''}</span>
-                <input type="datetime-local" name="departureTime" bind:value={formDepartureTime} class="modal-input" />
-              </label>
-            </div>
-
-            <div class="form-row">
-              <label class="form-group">
-                <span class="label-text">Arrival Date &amp; Time{formDestinationTz ? ` (${formDestinationTz})` : ''}</span>
-                <input type="datetime-local" name="arrivalTime" bind:value={formArrivalTime} class="modal-input" />
-              </label>
-
-              <label class="form-group">
-                <span class="label-text">Passenger Name</span>
-                <input type="text" bind:value={formPassengerName} class="modal-input" required />
-              </label>
-            </div>
-
-            <div class="form-row">
-              <label class="form-group">
-                <span class="label-text">Departure Timezone (IANA, optional)</span>
-                <input
-                  type="text"
-                  list="iana-tz-options"
-                  bind:value={formDepartureTz}
-                  placeholder="Auto-resolved (e.g. America/New_York)"
-                  class="modal-input"
-                />
-              </label>
-
-              <label class="form-group">
-                <span class="label-text">Arrival Timezone (IANA, optional)</span>
-                <input
-                  type="text"
-                  list="iana-tz-options"
-                  bind:value={formArrivalTz}
-                  placeholder="Auto-resolved (e.g. Europe/London)"
-                  class="modal-input"
-                />
-              </label>
-              <datalist id="iana-tz-options">
-                <option value="America/New_York"></option>
-                <option value="America/Chicago"></option>
-                <option value="America/Denver"></option>
-                <option value="America/Los_Angeles"></option>
-                <option value="America/Toronto"></option>
-                <option value="America/Vancouver"></option>
-                <option value="Europe/London"></option>
-                <option value="Europe/Paris"></option>
-                <option value="Europe/Berlin"></option>
-                <option value="Europe/Madrid"></option>
-                <option value="Europe/Rome"></option>
-                <option value="Asia/Tokyo"></option>
-                <option value="Asia/Seoul"></option>
-                <option value="Asia/Singapore"></option>
-                <option value="Asia/Kolkata"></option>
-                <option value="Australia/Sydney"></option>
-              </datalist>
-            </div>
-
-            <div class="form-row">
-              <label class="form-group">
-                <span class="label-text">Booked With Card</span>
-                <select bind:value={formPaymentCard} class="modal-select">
-                  <option value="">
-                    {defaultCardName ? `Profile default (${defaultCardName})` : 'Profile default (none set)'}
-                  </option>
-                  <option value="none">None / Debit</option>
-                  {#each cardCatalog as card}
-                    <option value={card.slug}>
-                      {card.name} ({card.flightMultiplier}x flights)
-                    </option>
-                  {/each}
-                </select>
-              </label>
-
-              <label class="form-group">
-                <span class="label-text">Price ($)</span>
-                <input type="number" step="0.01" bind:value={formPrice} class="modal-input" />
-              </label>
-
-              <label class="form-group">
-                <span class="label-text">Cabin / Class</span>
-                <input
-                  type="text"
-                  bind:value={formCabinClass}
-                  placeholder="e.g. Economy, Business, Standard"
-                  class="modal-input"
-                />
-              </label>
-            </div>
-
-            <div class="form-row">
-              <label class="form-group">
-                <span class="label-text">Booking / Fare Class (Optional)</span>
-                <input
-                  type="text"
-                  bind:value={formBookingClass}
-                  placeholder="e.g. O, Y, Main Cabin, Basic Economy"
-                  class="modal-input"
-                />
-              </label>
-
-              <label class="form-group">
-                <span class="label-text">Airline Status Applied</span>
-                <select bind:value={formLoyaltyOverride} class="modal-select">
-                  <option value="">Auto-match from profile</option>
-                  <option value="none">None (fare benefits only)</option>
-                  {#each loyaltyPrograms as prog}
-                    <optgroup label="{prog.airlineName} ({prog.airlineCode})">
-                      {#each prog.tiers as t}
-                        <option value="{prog.airlineCode}:{t.tier}">
-                          {prog.airlineCode} {t.tier}{t.allianceTier ? ` (${formatAllianceTier(t.allianceTier)})` : ''}
-                        </option>
-                      {/each}
-                    </optgroup>
-                  {/each}
-                </select>
-              </label>
-            </div>
-
-            {#if previewBenefits}
-              <div class="benefits-box">
-                <div class="benefits-header">
-                  <span class="benefits-title">Estimated Perks</span>
-                  {#if previewBenefits.matchedAirlineCode}
-                    <span class="benefits-badge">
-                      {previewBenefits.matchedAirlineCode} {previewBenefits.matchedTier}
-                      {#if previewBenefits.allianceTier}
-                        · {formatAllianceTier(previewBenefits.allianceTier)}
-                      {/if}
-                    </span>
-                  {:else}
-                    <span class="benefits-badge muted">Fare rules only</span>
-                  {/if}
+              <div class="flight-lookup-box">
+                <div class="flight-lookup-header">
+                  <span class="label-text">Airline / Flight Code</span>
+                  <span class="lookup-hint">Enter e.g. <code>AA 2388</code> or <code>DL 112</code> + optional date to auto-fill route &amp; times</span>
                 </div>
-                <div class="benefits-pills">
-                  {#each previewBenefits.highlights as item}
-                    <span class="benefit-pill">✓ {item}</span>
-                  {/each}
+                <div class="flight-lookup-row">
+                  <input
+                    type="text"
+                    bind:value={formVehicleNumber}
+                    placeholder="e.g. DL 112, UA 450, BA 117, or DL"
+                    class="modal-input"
+                    onblur={(e) => {
+                      const box = e.currentTarget.closest('.flight-lookup-box');
+                      if (e.relatedTarget instanceof Node && box?.contains(e.relatedTarget)) return;
+                      if (formVehicleNumber.trim() && !formOrigin.trim()) lookupFlightByCode();
+                    }}
+                    onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); lookupFlightByCode(); } }}
+                  />
+                  <input
+                    type="date"
+                    bind:value={formLookupDate}
+                    class="modal-input lookup-date-input"
+                    aria-label="Flight lookup date"
+                    title="Optional flight date"
+                  />
+                  <button
+                    type="button"
+                    class="lookup-btn"
+                    disabled={flightLookupLoading || !formVehicleNumber.trim()}
+                    onclick={() => lookupFlightByCode()}
+                  >
+                    {flightLookupLoading ? 'Looking up…' : 'Auto-fill Flight'}
+                  </button>
                 </div>
+                {#if flightLookupStatus}
+                  <div class="lookup-status">✓ {flightLookupStatus}</div>
+                {:else if flightLookupError}
+                  <div class="lookup-error">{flightLookupError}</div>
+                {/if}
               </div>
-            {/if}
 
+              <div class="form-row">
+                <label class="form-group">
+                  <span class="label-text">Carrier</span>
+                  <input
+                    type="text"
+                    bind:value={formCarrier}
+                    placeholder="e.g. Delta, Amtrak, FlixBus"
+                    class="modal-input"
+                    required
+                  />
+                </label>
+
+                <label class="form-group">
+                  <span class="label-text">Origin Code</span>
+                  <input
+                    type="text"
+                    bind:value={formOrigin}
+                    oninput={cancelPendingFlightLookup}
+                    placeholder="e.g. JFK, NYP, BOS"
+                    class="modal-input"
+                    required
+                  />
+                </label>
+              </div>
+
+              <div class="form-row">
+                <label class="form-group">
+                  <span class="label-text">Destination Code</span>
+                  <input
+                    type="text"
+                    bind:value={formDestination}
+                    oninput={cancelPendingFlightLookup}
+                    placeholder="e.g. LHR, WAS, MIA"
+                    class="modal-input"
+                    required
+                  />
+                </label>
+
+                <label class="form-group">
+                  <span class="label-text">Seat Assignment</span>
+                  <input
+                    type="text"
+                    bind:value={formSeat}
+                    placeholder="e.g. 14A, 11D"
+                    class="modal-input"
+                  />
+                </label>
+              </div>
+
+              <div class="form-row">
+                <label class="form-group">
+                  <span class="label-text">Departure Date &amp; Time{formOriginTz ? ` (${formOriginTz})` : ''}</span>
+                  <input type="datetime-local" name="departureTime" bind:value={formDepartureTime} class="modal-input" />
+                </label>
+
+                <label class="form-group">
+                  <span class="label-text">Arrival Date &amp; Time{formDestinationTz ? ` (${formDestinationTz})` : ''}</span>
+                  <input type="datetime-local" name="arrivalTime" bind:value={formArrivalTime} class="modal-input" />
+                </label>
+              </div>
+
+              <details class="more-details">
+                <summary>Airport Names &amp; Timezones (auto-resolved)</summary>
+                <div class="more-details-body">
+                  <div class="form-row">
+                    <label class="form-group">
+                      <span class="label-text">Origin Name</span>
+                      <input
+                        type="text"
+                        bind:value={formOriginName}
+                        placeholder="e.g. JFK Airport, O'Hare"
+                        class="modal-input"
+                      />
+                    </label>
+                    <label class="form-group">
+                      <span class="label-text">Destination Name</span>
+                      <input
+                        type="text"
+                        bind:value={formDestinationName}
+                        placeholder="e.g. London Heathrow, LaGuardia"
+                        class="modal-input"
+                      />
+                    </label>
+                  </div>
+                  <div class="form-row">
+                    <label class="form-group">
+                      <span class="label-text">Departure Timezone (IANA)</span>
+                      <input
+                        type="text"
+                        list="iana-tz-options"
+                        bind:value={formDepartureTz}
+                        placeholder="Auto-resolved (e.g. America/New_York)"
+                        class="modal-input"
+                      />
+                    </label>
+
+                    <label class="form-group">
+                      <span class="label-text">Arrival Timezone (IANA)</span>
+                      <input
+                        type="text"
+                        list="iana-tz-options"
+                        bind:value={formArrivalTz}
+                        placeholder="Auto-resolved (e.g. Europe/London)"
+                        class="modal-input"
+                      />
+                    </label>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <datalist id="iana-tz-options">
+              <option value="America/New_York"></option>
+              <option value="America/Chicago"></option>
+              <option value="America/Denver"></option>
+              <option value="America/Los_Angeles"></option>
+              <option value="America/Toronto"></option>
+              <option value="America/Vancouver"></option>
+              <option value="Europe/London"></option>
+              <option value="Europe/Paris"></option>
+              <option value="Europe/Berlin"></option>
+              <option value="Europe/Madrid"></option>
+              <option value="Europe/Rome"></option>
+              <option value="Asia/Tokyo"></option>
+              <option value="Asia/Seoul"></option>
+              <option value="Asia/Singapore"></option>
+              <option value="Asia/Kolkata"></option>
+              <option value="Australia/Sydney"></option>
+            </datalist>
+
+            <!-- Return Flight (Leg 2) / Extra Multi-city Legs directly below Leg 1 -->
             {#if formTripType !== 'oneway'}
               <div class="extra-legs-section">
                 {#each extraLegs as leg, idx}
                   <div class="extra-leg-card">
                     <div class="extra-leg-header">
-                      <strong>{formTripType === 'roundtrip' ? 'Return Flight (Leg 2)' : `Flight Leg ${idx + 2}`}</strong>
-                      {#if formTripType === 'multicity' && extraLegs.length > 1}
-                        <button type="button" class="btn-subtle btn-danger" onclick={() => { extraLegs = extraLegs.filter((_, i) => i !== idx); }}>
-                          Remove
-                        </button>
-                      {/if}
+                      <div class="extra-leg-title-group">
+                        <strong>{formTripType === 'roundtrip' ? 'Return Flight (Leg 2)' : `Flight Leg ${idx + 2}`}</strong>
+                        {#if leg.origin.trim() || leg.destination.trim()}
+                          <span class="leg-route-pill">{leg.origin.trim().toUpperCase() || '---'} → {leg.destination.trim().toUpperCase() || '---'}</span>
+                        {/if}
+                      </div>
+                      <div class="extra-leg-header-actions">
+                        {#if formTripType === 'roundtrip'}
+                          <button type="button" class="btn-mirror-route" onclick={() => mirrorLeg1Route(idx)}>
+                            ⇄ Mirror Leg 1 Route
+                          </button>
+                        {:else if formTripType === 'multicity' && extraLegs.length > 1}
+                          <button type="button" class="btn-subtle btn-danger" onclick={() => { extraLegs = extraLegs.filter((_, i) => i !== idx); }}>
+                            Remove
+                          </button>
+                        {/if}
+                      </div>
                     </div>
+
                     <div class="flight-lookup-row">
                       <input
                         type="text"
                         bind:value={leg.vehicleNumber}
-                        placeholder="Flight # (e.g. AA 2389)"
+                        placeholder="Return Flight # (e.g. AA 2389)"
                         class="modal-input"
                       />
                       <input
@@ -2050,20 +2287,29 @@
                     {:else if leg.lookupError}
                       <div class="lookup-error">{leg.lookupError}</div>
                     {/if}
+
                     <div class="form-row">
                       <label class="form-group">
                         <span class="label-text">Carrier</span>
                         <input type="text" bind:value={leg.carrier} placeholder="e.g. American Airlines" class="modal-input" />
                       </label>
                       <label class="form-group">
-                        <span class="label-text">Origin</span>
+                        <span class="label-text">Origin Code</span>
                         <input type="text" bind:value={leg.origin} placeholder="e.g. ORD" class="modal-input" />
                       </label>
+                    </div>
+
+                    <div class="form-row">
                       <label class="form-group">
-                        <span class="label-text">Destination</span>
+                        <span class="label-text">Destination Code</span>
                         <input type="text" bind:value={leg.destination} placeholder="e.g. LGA" class="modal-input" />
                       </label>
+                      <label class="form-group">
+                        <span class="label-text">Seat Assignment</span>
+                        <input type="text" bind:value={leg.seat} placeholder="Same as Leg 1 or e.g. 12C" class="modal-input" />
+                      </label>
                     </div>
+
                     <div class="form-row">
                       <label class="form-group">
                         <span class="label-text">Departure Date &amp; Time{leg.originTimezone ? ` (${leg.originTimezone})` : ''}</span>
@@ -2074,6 +2320,42 @@
                         <input type="datetime-local" bind:value={leg.arrivalTime} class="modal-input" />
                       </label>
                     </div>
+
+                    <details class="more-details">
+                      <summary>Leg {idx + 2} Airport Names, Timezones &amp; Fare Override</summary>
+                      <div class="more-details-body">
+                        <div class="form-row">
+                          <label class="form-group">
+                            <span class="label-text">Origin Name</span>
+                            <input type="text" bind:value={leg.originName} placeholder="Optional airport name" class="modal-input" />
+                          </label>
+                          <label class="form-group">
+                            <span class="label-text">Destination Name</span>
+                            <input type="text" bind:value={leg.destinationName} placeholder="Optional airport name" class="modal-input" />
+                          </label>
+                        </div>
+                        <div class="form-row">
+                          <label class="form-group">
+                            <span class="label-text">Departure Timezone (IANA)</span>
+                            <input type="text" list="iana-tz-options" bind:value={leg.departureTz} placeholder="Auto-resolved" class="modal-input" />
+                          </label>
+                          <label class="form-group">
+                            <span class="label-text">Arrival Timezone (IANA)</span>
+                            <input type="text" list="iana-tz-options" bind:value={leg.arrivalTz} placeholder="Auto-resolved" class="modal-input" />
+                          </label>
+                        </div>
+                        <div class="form-row">
+                          <label class="form-group">
+                            <span class="label-text">Leg Cabin / Class</span>
+                            <input type="text" bind:value={leg.cabinClass} placeholder="Inherits booking cabin" class="modal-input" />
+                          </label>
+                          <label class="form-group">
+                            <span class="label-text">Leg Fare Class</span>
+                            <input type="text" bind:value={leg.bookingClass} placeholder="Inherits fare class" class="modal-input" />
+                          </label>
+                        </div>
+                      </div>
+                    </details>
                   </div>
                 {/each}
                 {#if formTripType === 'multicity'}
@@ -2091,44 +2373,104 @@
               </div>
             {/if}
 
-            <details class="more-details">
-              <summary>More Flight Details (Airport Names, Seat &amp; Notes — auto-filled)</summary>
-              <div class="more-details-body">
-                <div class="form-row">
-                  <label class="form-group">
-                    <span class="label-text">Origin Name</span>
-                    <input
-                      type="text"
-                      bind:value={formOriginName}
-                      placeholder="e.g. JFK Airport, Penn Station"
-                      class="modal-input"
-                    />
-                  </label>
-                  <label class="form-group">
-                    <span class="label-text">Destination Name</span>
-                    <input
-                      type="text"
-                      bind:value={formDestinationName}
-                      placeholder="e.g. London Heathrow, Union Station"
-                      class="modal-input"
-                    />
-                  </label>
-                </div>
+            <!-- Shared Passenger, Fare & Perks -->
+            <div class="shared-booking-section">
+              <div class="form-row">
                 <label class="form-group">
-                  <span class="label-text">Seat Assignment</span>
+                  <span class="label-text">Passenger Name</span>
+                  <input type="text" bind:value={formPassengerName} class="modal-input" required />
+                </label>
+
+                <label class="form-group">
+                  <span class="label-text">Total Price ($)</span>
+                  <input type="number" step="0.01" bind:value={formPrice} class="modal-input" />
+                </label>
+              </div>
+
+              <div class="form-row">
+                <label class="form-group">
+                  <span class="label-text">Cabin / Class</span>
                   <input
                     type="text"
-                    bind:value={formSeat}
-                    placeholder="e.g. 14A, Car 3 Seat 12"
+                    bind:value={formCabinClass}
+                    placeholder="e.g. Economy, Business, Standard"
                     class="modal-input"
                   />
                 </label>
+
                 <label class="form-group">
-                  <span class="label-text">Notes / Preferences</span>
-                  <textarea bind:value={formNotes} placeholder="Special meals, baggage details, transit instructions..." class="modal-textarea"></textarea>
+                  <span class="label-text">Booking / Fare Class (Optional)</span>
+                  <input
+                    type="text"
+                    bind:value={formBookingClass}
+                    placeholder="e.g. O, Y, Main Cabin, Basic Economy"
+                    class="modal-input"
+                  />
                 </label>
               </div>
-            </details>
+
+              <div class="form-row">
+                <label class="form-group">
+                  <span class="label-text">Booked With Card</span>
+                  <select bind:value={formPaymentCard} class="modal-select">
+                    <option value="">
+                      {defaultCardName ? `Profile default (${defaultCardName})` : 'Profile default (none set)'}
+                    </option>
+                    <option value="none">None / Debit</option>
+                    {#each cardCatalog as card}
+                      <option value={card.slug}>
+                        {card.name} ({card.flightMultiplier}x flights)
+                      </option>
+                    {/each}
+                  </select>
+                </label>
+
+                <label class="form-group">
+                  <span class="label-text">Airline Status Applied</span>
+                  <select bind:value={formLoyaltyOverride} class="modal-select">
+                    <option value="">Auto-match from profile</option>
+                    <option value="none">None (fare benefits only)</option>
+                    {#each loyaltyPrograms as prog}
+                      <optgroup label="{prog.airlineName} ({prog.airlineCode})">
+                        {#each prog.tiers as t}
+                          <option value="{prog.airlineCode}:{t.tier}">
+                            {prog.airlineCode} {t.tier}{t.allianceTier ? ` (${formatAllianceTier(t.allianceTier)})` : ''}
+                          </option>
+                        {/each}
+                      </optgroup>
+                    {/each}
+                  </select>
+                </label>
+              </div>
+
+              {#if previewBenefits}
+                <div class="benefits-box">
+                  <div class="benefits-header">
+                    <span class="benefits-title">Estimated Perks</span>
+                    {#if previewBenefits.matchedAirlineCode}
+                      <span class="benefits-badge">
+                        {previewBenefits.matchedAirlineCode} {previewBenefits.matchedTier}
+                        {#if previewBenefits.allianceTier}
+                          · {formatAllianceTier(previewBenefits.allianceTier)}
+                        {/if}
+                      </span>
+                    {:else}
+                      <span class="benefits-badge muted">Fare rules only</span>
+                    {/if}
+                  </div>
+                  <div class="benefits-pills">
+                    {#each previewBenefits.highlights as item}
+                      <span class="benefit-pill">✓ {item}</span>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+
+              <label class="form-group">
+                <span class="label-text">Notes / Preferences</span>
+                <textarea bind:value={formNotes} placeholder="Special meals, baggage details, transit instructions..." class="modal-textarea"></textarea>
+              </label>
+            </div>
           {:else}
             <div class="form-row">
               <label class="form-group">
@@ -2534,6 +2876,7 @@
   .bookings-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+    align-items: start;
     gap: 1.25rem;
   }
 
@@ -2552,6 +2895,11 @@
   .booking-card:hover {
     border-color: var(--border-focus);
     box-shadow: var(--shadow-md);
+  }
+
+  .booking-card.selected-card {
+    border-color: var(--brand-primary);
+    box-shadow: 0 0 0 2px var(--brand-primary-soft), var(--shadow-md);
   }
 
   .cancelled-card {
@@ -2585,6 +2933,13 @@
   .carrier-title {
     font-size: 1.1rem;
     font-weight: 700;
+  }
+
+  .carrier-subtitle {
+    margin: 0.15rem 0 0;
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    font-weight: 500;
   }
 
   .header-right {
@@ -2868,7 +3223,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     width: 100%;
-    max-width: 600px;
+    max-width: 680px;
     max-height: 90vh;
     overflow-y: auto;
     padding: 1.5rem;
@@ -3153,12 +3508,14 @@
 
   .flight-lookup-row {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.5rem;
     align-items: center;
   }
 
   .flight-lookup-row .modal-input {
-    flex: 1;
+    flex: 1 1 160px;
+    min-width: 0;
   }
 
   .lookup-btn {
@@ -3224,7 +3581,8 @@
   }
 
   .expand-indicator {
-    font-size: 0.85rem;
+    font-size: 1.1rem;
+    line-height: 1;
     color: var(--text-muted);
     padding-left: 0.25rem;
   }
@@ -3232,9 +3590,146 @@
   .card-details {
     display: flex;
     flex-direction: column;
+    gap: 0.9rem;
+  }
+
+  /* Booking Details Drawer (desktop right slide-in) / Bottom Sheet (mobile) */
+  .booking-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    background-color: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(2px);
+    z-index: 180;
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .booking-drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(560px, 92vw);
+    background-color: var(--surface);
+    border-left: 1px solid var(--border);
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.35);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: slideInRight 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes slideInRight {
+    from {
+      transform: translateX(100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+
+  @keyframes slideInBottom {
+    from {
+      transform: translateY(100%);
+    }
+    to {
+      transform: translateY(0);
+    }
+  }
+
+  .sheet-handle-row {
+    display: none;
+  }
+
+  .drawer-header {
+    padding: 1.25rem 1.35rem 1rem;
+    border-bottom: 1px solid var(--border);
+    background-color: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    flex-shrink: 0;
+  }
+
+  .drawer-header-main {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
     gap: 0.75rem;
-    padding-top: 0.75rem;
+  }
+
+  .drawer-title {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: 700;
+  }
+
+  .drawer-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    margin-top: 0.4rem;
+  }
+
+  .drawer-close-btn {
+    padding: 0.25rem 0.5rem;
+    border-radius: var(--radius-sm);
+    line-height: 1;
+  }
+
+  .drawer-close-btn:hover {
+    background-color: var(--surface-alt);
+    color: var(--text);
+  }
+
+  .drawer-journey {
+    padding-top: 0.65rem;
     border-top: 1px dashed var(--border);
+  }
+
+  .drawer-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 1.15rem 1.35rem 1.5rem;
+  }
+
+  @media (max-width: 640px) {
+    .booking-drawer {
+      top: auto;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      width: 100%;
+      max-height: 88vh;
+      border-left: none;
+      border-top: 1px solid var(--border);
+      border-radius: 18px 18px 0 0;
+      box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.35);
+      animation: slideInBottom 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .sheet-handle-row {
+      display: flex;
+      justify-content: center;
+      padding: 0.6rem 0 0.1rem;
+      flex-shrink: 0;
+    }
+
+    .sheet-handle {
+      width: 40px;
+      height: 4px;
+      border-radius: 999px;
+      background-color: var(--border);
+    }
+
+    .drawer-header {
+      padding: 0.75rem 1rem 0.85rem;
+    }
+
+    .drawer-body {
+      padding: 1rem 1rem 1.5rem;
+    }
   }
 
   .benefits-box {
@@ -3400,7 +3895,83 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 0.85rem;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    font-size: 0.88rem;
+  }
+
+  .extra-leg-title-group,
+  .extra-leg-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .leg-route-pill {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.14rem 0.5rem;
+    border-radius: 999px;
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--brand-primary);
+  }
+
+  .btn-mirror-route {
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 0.24rem 0.6rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background-color: var(--surface);
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  .btn-mirror-route:hover {
+    border-color: var(--brand-primary);
+    color: var(--brand-primary);
+  }
+
+  .shared-booking-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .roundtrip-return-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    padding-top: 0.55rem;
+    border-top: 1px dashed var(--border);
+    font-size: 0.78rem;
+    color: var(--text-muted);
+  }
+
+  .drawer-return-line {
+    padding-top: 0.5rem;
+  }
+
+  .return-pill {
+    font-size: 0.68rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    padding: 0.12rem 0.45rem;
+    border-radius: 999px;
+    background-color: var(--brand-primary-soft);
+    color: var(--brand-primary);
+  }
+
+  .return-times {
+    margin-left: auto;
+    color: var(--text);
+    font-weight: 500;
   }
 
   .itinerary-legs {
@@ -3439,7 +4010,20 @@
 
   .lookup-date-input {
     max-width: 155px;
-    flex: 0 0 auto;
+    flex: 0 1 155px;
+  }
+
+  @media (max-width: 640px) {
+    .flight-lookup-row .modal-input {
+      flex: 1 1 100%;
+    }
+    .lookup-date-input {
+      flex: 1 1 140px;
+      max-width: none;
+    }
+    .flight-lookup-row .lookup-btn {
+      flex: 0 0 auto;
+    }
   }
 
   .carrier-logo {

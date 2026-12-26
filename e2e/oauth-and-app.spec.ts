@@ -274,12 +274,44 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await page.waitForURL('**/bookings');
     await expect(page.locator('.booking-card').first()).toBeVisible();
 
-    // 3. Verify progressive disclosure: details hidden initially, revealed on click
+    // 3. Verify progressive disclosure via responsive drawer/sheet without stretching sibling cards
     const firstCard = page.locator('.booking-card').first();
-    await expect(firstCard.locator('.card-details')).toHaveCount(0);
+    const secondCard = page.locator('.booking-card').nth(1);
+    const secondBoxBefore = await secondCard.boundingBox();
+    await expect(page.locator('.booking-drawer')).toHaveCount(0);
     await firstCard.locator('.card-summary').click();
-    await expect(firstCard.locator('.card-details')).toBeVisible();
-    await expect(firstCard.locator('.card-details .btn-subtle')).toHaveText('Edit');
+
+    const drawer = page.locator('.booking-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(drawer.locator('.card-details')).toBeVisible();
+    await expect(drawer.locator('.card-details button.btn-subtle', { hasText: 'Edit' })).toBeVisible();
+
+    // Sibling card dimensions remain compact while drawer is open
+    const secondBoxAfter = await secondCard.boundingBox();
+    expect(secondBoxAfter?.height).toBe(secondBoxBefore?.height);
+
+    // Desktop (>640px): drawer docks on the right side after slide-in animation settles
+    const desktopViewport = page.viewportSize()!;
+    await expect(async () => {
+      const desktopDrawerBox = await drawer.boundingBox();
+      expect(desktopDrawerBox).toBeTruthy();
+      expect(Math.round(desktopDrawerBox!.x + desktopDrawerBox!.width)).toBe(desktopViewport.width);
+      expect(Math.round(desktopDrawerBox!.y)).toBe(0);
+    }).toPass();
+
+    // Mobile (<=640px): sheet docks at the bottom after slide-up animation settles
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(async () => {
+      const mobileDrawerBox = await drawer.boundingBox();
+      expect(mobileDrawerBox).toBeTruthy();
+      expect(Math.round(mobileDrawerBox!.width)).toBe(390);
+      expect(Math.round(mobileDrawerBox!.y + mobileDrawerBox!.height)).toBe(844);
+      expect(mobileDrawerBox!.y).toBeGreaterThan(0);
+    }).toPass();
+
+    await page.setViewportSize(desktopViewport);
+    await drawer.locator('.drawer-close-btn').click();
+    await expect(page.locator('.booking-drawer')).toHaveCount(0);
 
     // 4. Open "+ Add Reservation" modal and test Flight Autofill with "DL 112"
     await page.locator('header.bookings-header .action-btn-primary', { hasText: '+ Add Reservation' }).click();
@@ -337,29 +369,49 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(page.locator('.modal-form .benefits-pills')).toContainText('1 free checked bag');
     await expect(page.locator('.modal-form .benefits-pills')).toContainText('24h before departure');
 
-    // Switch to Round-trip, fill Leg 1 & Leg 2, and create a single multi-leg booking
+    // Switch to Round-trip, mirror Leg 1 -> Leg 2, set distinct arrival times, and verify Edit preserves Leg 1 arrival
+    const rtCode = `RT-${Date.now().toString().slice(-5)}`;
+    await page.locator('.modal-form input[placeholder*="DL-88912"]').fill(rtCode);
     await page.locator('.trip-type-btn', { hasText: 'Round-trip' }).click();
-    await expect(page.locator('.extra-leg-card')).toBeVisible();
+    const leg2Card = page.locator('.extra-legs-section .extra-leg-card').first();
+    await expect(leg2Card).toBeVisible();
     await page.locator('.modal-form input[placeholder*="JFK, NYP"]').fill('LGA');
     await page.locator('.modal-form input[placeholder*="LHR, WAS"]').fill('ORD');
-    await page.locator('.extra-leg-card input[placeholder*="AA 2389"]').fill('AA 2389');
-    await page.locator('.extra-leg-card input[placeholder*="ORD"]').fill('ORD');
-    await page.locator('.extra-leg-card input[placeholder*="LGA"]').fill('LGA');
+    await page.locator('.leg-editor-card input[type="datetime-local"]').first().fill('2026-12-14T18:00');
+    await page.locator('.leg-editor-card input[type="datetime-local"]').nth(1).fill('2026-12-14T19:45');
+    await leg2Card.locator('.btn-mirror-route').click();
+    await expect(leg2Card.locator('input[placeholder*="ORD"]')).toHaveValue('ORD');
+    await expect(leg2Card.locator('input[placeholder*="LGA"]')).toHaveValue('LGA');
+    await leg2Card.locator('input[placeholder*="AA 2389"]').fill('AA 2389');
+    await leg2Card.locator('input[type="datetime-local"]').first().fill('2026-12-16T20:10');
+    await leg2Card.locator('input[type="datetime-local"]').nth(1).fill('2026-12-16T22:15');
     await page.locator('.modal-form button[type="submit"]').click();
 
-    const rtCard = page.locator('.booking-card', { hasText: 'Round-trip' }).first();
+    const rtCard = page.locator('.booking-card', { hasText: rtCode }).first();
     await expect(rtCard).toBeVisible();
+    await expect(rtCard.locator('.carrier-title')).toContainText('Chicago trip');
+    await expect(rtCard.locator('.carrier-subtitle')).toContainText('American Airlines');
     await expect(rtCard).toContainText(/\bE[SD]T\b/);
+    await expect(rtCard.locator('.roundtrip-return-line')).toContainText('AA 2389');
     await expect(rtCard.locator('img.carrier-logo')).toHaveAttribute('src', /\/AA\.png$/);
     await rtCard.locator('.card-summary').click();
-    await expect(rtCard.locator('.itinerary-legs')).toContainText('Itinerary Legs (2)');
-    await expect(rtCard.locator('.itinerary-legs')).toContainText('AA 2389');
-    await expect(rtCard.locator('.itinerary-legs')).toContainText(/\bE[SD]T\b/);
-    await expect(rtCard.locator('.itinerary-legs')).toContainText(/\bC[SD]T\b/);
-    await expect(rtCard.locator('.btn-manage')).toHaveAttribute('href', 'https://www.aa.com/reservation/view/find-your-reservation');
-    await expect(rtCard.locator('.card-details')).toContainText('Estimated Rewards');
-    await expect(rtCard.locator('.card-details')).toContainText('Chase UR pts');
-    await expect(rtCard.locator('.card-details')).toContainText('Avios');
+    const rtDrawer = page.locator('.booking-drawer');
+    await expect(rtDrawer).toBeVisible();
+    await expect(rtDrawer.locator('.itinerary-legs')).toContainText('Itinerary Legs (2)');
+    await expect(rtDrawer.locator('.itinerary-legs')).toContainText('AA 2389');
+    await expect(rtDrawer.locator('.itinerary-legs')).toContainText(/\bE[SD]T\b/);
+    await expect(rtDrawer.locator('.itinerary-legs')).toContainText(/\bC[SD]T\b/);
+    await expect(rtDrawer.locator('.btn-manage')).toHaveAttribute('href', 'https://www.aa.com/reservation/view/find-your-reservation');
+    await expect(rtDrawer.locator('.card-details')).toContainText('Estimated Rewards');
+    await expect(rtDrawer.locator('.card-details')).toContainText('Chase UR pts');
+    await expect(rtDrawer.locator('.card-details')).toContainText('Avios');
+
+    // Open Edit on the round-trip booking and confirm Leg 1 arrival wasn't overwritten by Leg 2 arrival
+    await rtDrawer.locator('.card-details button.btn-subtle', { hasText: 'Edit' }).click();
+    await expect(page.locator('.modal-card')).toBeVisible();
+    await expect(page.locator('.leg-editor-card input[type="datetime-local"]').nth(1)).toHaveValue('2026-12-14T19:45');
+    await expect(page.locator('.extra-legs-section .extra-leg-card').first().locator('input[type="datetime-local"]').nth(1)).toHaveValue('2026-12-16T22:15');
+    await page.locator('.modal-card .close-btn').click();
   });
 
   test('KAYAK-style airport typeahead groups metro airports (Mumbai BOM/NMI, NYC) and route directory links to KAYAK', async ({
@@ -524,7 +576,9 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(card).toBeVisible();
     await card.locator('.card-summary').click();
 
-    const pdfLink = card.locator('a[href*="/confirmation-pdf"]');
+    const pdfDrawer = page.locator('.booking-drawer');
+    await expect(pdfDrawer).toBeVisible();
+    const pdfLink = pdfDrawer.locator('a[href*="/confirmation-pdf"]');
     await expect(pdfLink).toBeVisible();
     const pdfHref = await pdfLink.getAttribute('href');
     expect(pdfHref).toBeTruthy();

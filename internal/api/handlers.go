@@ -30,6 +30,7 @@ type BookingWithBenefits struct {
 	db.Booking
 	OriginTimezone      string                      `json:"originTimezone,omitempty"`
 	DestinationTimezone string                      `json:"destinationTimezone,omitempty"`
+	DestinationCity     string                      `json:"destinationCity,omitempty"`
 	CarrierMeta         *traveldata.CarrierMeta     `json:"carrierMeta,omitempty"`
 	SeatMap             *traveldata.SeatMapSpec     `json:"seatMap,omitempty"`
 	SegmentSeatMaps     []*traveldata.SeatMapSpec   `json:"segmentSeatMaps,omitempty"`
@@ -52,6 +53,57 @@ func tzLabelFor(ianaTZ, utcISO, fallbackCode, fallbackName string) string {
 		}
 	}
 	return traveldata.AirportTimezoneLabel(tz, fallbackCode)
+}
+
+func resolveDisplayCity(code, name, bookingType string) string {
+	upper := strings.ToUpper(strings.TrimSpace(code))
+	preferStation := bookingType == "train" || bookingType == "bus"
+	normalizeCity := func(c string) string {
+		c = strings.TrimSpace(c)
+		if c == "New York City" {
+			return "New York"
+		}
+		return c
+	}
+
+	if upper != "" {
+		if preferStation {
+			if st, ok := traveldata.LookupStation(upper); ok && st.City != "" {
+				return normalizeCity(st.City)
+			}
+			if ap, ok := traveldata.LookupAirportRecord(upper); ok && ap.City != "" {
+				return normalizeCity(ap.City)
+			}
+		} else {
+			if ap, ok := traveldata.LookupAirportRecord(upper); ok && ap.City != "" {
+				return normalizeCity(ap.City)
+			}
+			if st, ok := traveldata.LookupStation(upper); ok && st.City != "" {
+				return normalizeCity(st.City)
+			}
+		}
+	}
+
+	for _, cand := range []string{upper, strings.TrimSpace(name)} {
+		if cand == "" {
+			continue
+		}
+		if _, aps := traveldata.LookupCityGroup(cand); len(aps) > 0 && aps[0].City != "" {
+			return normalizeCity(aps[0].City)
+		}
+	}
+	return ""
+}
+
+func destinationCityFor(b db.Booking) string {
+	bType := strings.ToLower(strings.TrimSpace(string(b.Type)))
+	isLodging := bType == "hotel" || bType == "airbnb" || bType == "homestay"
+	if isLodging && strings.TrimSpace(b.Origin) != "" {
+		if c := resolveDisplayCity(b.Origin, b.OriginName, bType); c != "" {
+			return c
+		}
+	}
+	return resolveDisplayCity(b.Destination, b.DestinationName, bType)
 }
 
 func normalizeBookingTimestamps(b *db.Booking) {
@@ -146,6 +198,7 @@ func (a *API) enrichBooking(userID string, b db.Booking, cachedStatuses []db.Loy
 	}
 	out.OriginTimezone = tzLabelFor(b.DepartureTZ, b.DepartureUTC, b.Origin, b.OriginName)
 	out.DestinationTimezone = tzLabelFor(b.ArrivalTZ, b.ArrivalUTC, b.Destination, b.DestinationName)
+	out.DestinationCity = destinationCityFor(b)
 	cards := cachedCards
 	if cards == nil {
 		cards, _ = a.DB.ListPaymentCards(userID)
