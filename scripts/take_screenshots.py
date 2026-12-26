@@ -97,6 +97,138 @@ def capture_suite(
             str(components_dir / "component-footer.png")
         )
 
+    # 1b-1d. Progressive search loading banner, live FlightClaw results, and Book Direct modal
+    mock_script = """
+    (() => {
+      const origFetch = window.fetch.bind(window);
+      let releaseResults = null;
+      window.__releaseScreenshotResults = () => {
+        if (releaseResults) releaseResults();
+      };
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : input.url;
+        if (url.includes('/api/auth/flightclaw/status')) {
+          return new Response(JSON.stringify({ connected: true, status: 'connected' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/api/llm/flights/search')) {
+          const encoder = new TextEncoder();
+          const intentChunk = 'event: intent\\ndata: {"origin":"ORD","destination":"JFK","departureDate":"2027-03-10","cabinClass":"Economy","tripType":"oneway","directOnly":false}\\n\\n';
+          const stageChunk = 'event: stage\\ndata: {"stage":"fetching","message":"Searching live fares and routes..."}\\n\\n';
+          const resultsPayload = {
+            queryIntent: { origin: 'ORD', destination: 'JFK', departureDate: '2027-03-10', cabinClass: 'Economy', tripType: 'oneway', directOnly: false },
+            results: [
+              {
+                id: 'off_demo_1',
+                airline: 'American Airlines',
+                airlineCode: 'AA',
+                flightNumber: 'AA 100',
+                origin: 'ORD',
+                originCity: 'Chicago',
+                destination: 'JFK',
+                destinationCity: 'New York',
+                departureTime: '08:00',
+                arrivalTime: '11:15',
+                duration: '2h 15m',
+                stops: 0,
+                price: 220,
+                currency: 'USD',
+                cabinClass: 'Economy',
+                bookingLink: 'https://www.kayak.com/flights/ORD-JFK/2027-03-10',
+                partnerUrl: 'https://www.kayak.com/flights/ORD-JFK/2027-03-10',
+                llmRecommendationReason: 'Lowest nonstop morning fare via FlightClaw.',
+                tags: ['Best', 'Cheapest', 'Nonstop'],
+              },
+              {
+                id: 'off_demo_2',
+                airline: 'Delta Air Lines',
+                airlineCode: 'DL',
+                flightNumber: 'DL 412',
+                origin: 'ORD',
+                originCity: 'Chicago',
+                destination: 'JFK',
+                destinationCity: 'New York',
+                departureTime: '13:30',
+                arrivalTime: '16:50',
+                duration: '2h 20m',
+                stops: 0,
+                price: 248,
+                currency: 'USD',
+                cabinClass: 'Economy',
+                bookingLink: 'https://www.kayak.com/flights/ORD-JFK/2027-03-10',
+                partnerUrl: 'https://www.kayak.com/flights/ORD-JFK/2027-03-10',
+                llmRecommendationReason: 'Afternoon nonstop departure with strong on-time record.',
+                tags: ['Nonstop'],
+              },
+            ],
+            source: 'flightclaw',
+            sourceNote: '',
+            partnerUrl: 'https://www.kayak.com/flights/ORD-JFK/2027-03-10',
+          };
+          const expPayload = {
+            summary: 'Found 2 nonstop live options from ORD to JFK on 2027-03-10.',
+            reasoning: 'American Airlines AA 100 offers the lowest nonstop fare at $220 USD.',
+            suggestedFollowUps: ['Compare evening departures', 'Check return flights on 2027-03-14'],
+          };
+          const stream = new ReadableStream({
+            async start(controller) {
+              controller.enqueue(encoder.encode(intentChunk));
+              controller.enqueue(encoder.encode(stageChunk));
+              await new Promise((resolve) => { releaseResults = resolve; });
+              controller.enqueue(encoder.encode('event: results\\ndata: ' + JSON.stringify(resultsPayload) + '\\n\\n'));
+              controller.enqueue(encoder.encode('event: explanation\\ndata: ' + JSON.stringify(expPayload) + '\\n\\n'));
+              controller.enqueue(encoder.encode('event: done\\ndata: ' + JSON.stringify({ ...resultsPayload, ...expPayload }) + '\\n\\n'));
+              controller.close();
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+          });
+        }
+        return origFetch(input, init);
+      };
+    })();
+    """
+    reg = driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": mock_script})
+    try:
+        driver.get(f"{BASE_URL}/")
+        wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".fc-status-pill.connected")))
+        driver.find_element(By.CSS_SELECTOR, "#flight-origin").send_keys("ORD")
+        driver.find_element(By.CSS_SELECTOR, "#flight-destination").send_keys("JFK")
+        driver.execute_script(
+            "const el = document.querySelector('#flight-depart'); el.value = '2027-03-10'; el.dispatchEvent(new Event('input', { bubbles: true }));"
+        )
+        js_click(driver, driver.find_element(By.CSS_SELECTOR, ".search-submit-btn"))
+
+        progress_card = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".search-progress-card")))
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", progress_card)
+        time.sleep(0.45)
+        driver.save_screenshot(str(pages_dir / "01b-home-flight-search-loading.png"))
+        if components_dir is not None:
+            progress_card.screenshot(str(components_dir / "component-search-progress.png"))
+
+        driver.execute_script("window.__releaseScreenshotResults && window.__releaseScreenshotResults();")
+        first_card = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".flight-card:not(.skeleton-itinerary)")))
+        wait.until(lambda d: not d.find_elements(By.CSS_SELECTOR, ".badge-explaining"))
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", first_card)
+        time.sleep(0.35)
+        driver.save_screenshot(str(pages_dir / "01c-home-flight-results.png"))
+        if components_dir is not None:
+            first_card.screenshot(str(components_dir / "component-flight-card.png"))
+
+        checkout_btn = first_card.find_element(By.CSS_SELECTOR, ".flightclaw-checkout-btn")
+        js_click(driver, checkout_btn)
+        modal_card = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".fc-modal-card")))
+        time.sleep(0.25)
+        driver.save_screenshot(str(pages_dir / "01d-home-flightclaw-checkout-modal.png"))
+        if components_dir is not None:
+            modal_card.screenshot(str(components_dir / "component-flightclaw-checkout-modal.png"))
+    finally:
+        driver.execute_cdp_cmd("Page.removeScriptToEvaluateOnNewDocument", {"identifier": reg["identifier"]})
+
     # 2. Manage Bookings page (unauthenticated auth gate)
     driver.get(f"{BASE_URL}/bookings")
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".auth-gate-card")))

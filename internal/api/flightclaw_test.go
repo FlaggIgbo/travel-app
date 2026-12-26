@@ -302,3 +302,104 @@ func TestFlightClawStatusValkeyPresenceAndTTL(t *testing.T) {
 		t.Fatalf("expected flightClawTokenTTL = 5m, got %v", flightClawTokenTTL)
 	}
 }
+
+func TestFlightClawCreateCheckoutEndpoint(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const fcBaseURL = "https://mock.flightclaw.test"
+	fcHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer fc-live-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var rpc struct {
+			ID     any            `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&rpc)
+		switch rpc.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "fc-co-sess")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpc.ID,
+				"result":  map[string]any{"protocolVersion": "2025-03-26"},
+			})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/call":
+			args, _ := rpc.Params["arguments"].(map[string]any)
+			offerID, _ := args["offer_id"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpc.ID,
+				"result": map[string]any{
+					"content": []map[string]any{{
+						"type": "text",
+						"text": `{"checkout_id":"chk_live_1","checkout_url":"https://checkout.flightclaw.com/session/` + offerID + `","total_amount":542.00,"total_currency":"USD"}`,
+					}},
+				},
+			})
+		}
+	})
+
+	kv := newMockKVStore()
+	apiHandler := &API{
+		Sessions:   kv,
+		KV:         kv,
+		FlightClaw: flightclaw.NewClient(fcBaseURL+"/mcp", &http.Client{Transport: handlerRoundTripper{handler: fcHandler}}),
+	}
+
+	router := gin.New()
+	router.POST("/api/flightclaw/checkout", apiHandler.FlightClawCreateCheckout)
+
+	// 1. Disconnected visitor -> 401 flightclaw_not_connected
+	unauthRec := httptest.NewRecorder()
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/flightclaw/checkout", bytes.NewBufferString(`{"offerId":"off_1","savedTravelers":["ada"]}`))
+	unauthReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when disconnected, got %d: %s", unauthRec.Code, unauthRec.Body.String())
+	}
+
+	// 2. Connected visitor -> 200 with hosted checkout URL
+	sid := "checkout-sid-1"
+	anonCookie := &http.Cookie{Name: FlightClawAnonCookieName, Value: sid}
+	tokenKey := flightClawTokenKeyPrefix + "sid:" + sid
+	if err := apiHandler.saveFlightClawToken(tokenKey, &flightclaw.Token{AccessToken: "fc-live-token"}, flightClawTokenTTL); err != nil {
+		t.Fatalf("saveFlightClawToken failed: %v", err)
+	}
+	defer apiHandler.clearFlightClawToken(tokenKey)
+
+	okBody := `{"offerId":"off_live_1","passengers":[{"givenName":"Ada","familyName":"Lovelace","bornOn":"1990-01-01","gender":"f","title":"ms","email":"ada@example.com","phoneNumber":"+15551234567"}]}`
+	okRec := httptest.NewRecorder()
+	okReq := httptest.NewRequest(http.MethodPost, "/api/flightclaw/checkout", bytes.NewBufferString(okBody))
+	okReq.Header.Set("Content-Type", "application/json")
+	okReq.AddCookie(anonCookie)
+	router.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from checkout, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+	var out flightclaw.CheckoutResult
+	if err := json.Unmarshal(okRec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("failed to decode checkout response: %v", err)
+	}
+	if out.CheckoutURL != "https://checkout.flightclaw.com/session/off_live_1" || out.TotalAmount != 542.0 {
+		t.Fatalf("unexpected checkout response: %+v", out)
+	}
+
+	// 3. Invalid payload missing passenger info -> 400
+	badRec := httptest.NewRecorder()
+	badReq := httptest.NewRequest(http.MethodPost, "/api/flightclaw/checkout", bytes.NewBufferString(`{"offerId":"off_live_1"}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq.AddCookie(anonCookie)
+	router.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when missing passenger info, got %d", badRec.Code)
+	}
+}

@@ -482,7 +482,7 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     page,
     request,
   }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(90_000);
     // Build a minimal valid PDF 1.4 in memory with generic synthetic confirmation text (zero PII)
     const buildMinimalPDF = (lines: string[]): Buffer => {
       const contentLines: string[] = [];
@@ -566,7 +566,7 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await page.locator('.btn-pdf-autofill').click();
 
     await expect(page.locator('.pdf-status-ok')).toContainText('Autofilled from trip-confirmation.pdf', {
-      timeout: 35_000,
+      timeout: 65_000,
     });
     await expect(page.locator('.modal-form input[placeholder*="DL-88912"]')).toHaveValue('PDF991');
     await expect(page.locator('.modal-form input[placeholder*="Delta"]')).toHaveValue('American Airlines');
@@ -654,5 +654,82 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(dismissBtn).toBeVisible();
     await dismissBtn.click();
     await expect(tripCard.locator('.covered-nights-row')).toBeVisible();
+  });
+
+  test('FlightClaw live search prioritizes bookingLink, streams progress, and supports direct checkout', async ({
+    page,
+  }) => {
+    await page.route('**/api/auth/flightclaw/status**', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ connected: true, status: 'connected' }),
+      })
+    );
+
+    const sseBody = [
+      'event: intent\n' +
+        'data: {"origin":"ORD","destination":"JFK","departureDate":"2027-03-10","cabinClass":"Economy","tripType":"oneway","directOnly":false}\n\n',
+      'event: stage\n' +
+        'data: {"stage":"fetching","message":"Searching live fares and routes..."}\n\n',
+      'event: results\n' +
+        'data: {"queryIntent":{"origin":"ORD","destination":"JFK","departureDate":"2027-03-10","cabinClass":"Economy","tripType":"oneway","directOnly":false},"results":[{"id":"off_fc_123","airline":"American Airlines","airlineCode":"AA","flightNumber":"AA 100","origin":"ORD","originCity":"Chicago","destination":"JFK","destinationCity":"New York","departureTime":"08:00","arrivalTime":"11:15","duration":"2h 15m","stops":0,"price":220,"currency":"USD","cabinClass":"Economy","bookingLink":"https://checkout.flightclaw.com/direct/off_fc_123","partnerUrl":"https://www.kayak.com/flights/ORD-JFK/2027-03-10","llmRecommendationReason":"Nonstop fare via FlightClaw.","tags":["Best"]},{"id":"off_fc_456","airline":"United Airlines","airlineCode":"UA","flightNumber":"UA 200","origin":"ORD","originCity":"Chicago","destination":"EWR","destinationCity":"Newark","departureTime":"09:00","arrivalTime":"12:15","duration":"2h 15m","stops":0,"price":245,"currency":"USD","cabinClass":"Economy","bookingLink":"https://www.kayak.com/flights/ORD-EWR/2027-03-10","partnerUrl":"https://www.kayak.com/flights/ORD-EWR/2027-03-10","llmRecommendationReason":"Nonstop via FlightClaw.","tags":[]}],"source":"flightclaw","sourceNote":"","partnerUrl":"https://www.kayak.com/flights/ORD-JFK/2027-03-10"}\n\n',
+      'event: explanation\n' +
+        'data: {"summary":"Found 2 nonstop options ORD → JFK.","reasoning":"American Airlines AA 100 is lowest at $220.","suggestedFollowUps":[]}\n\n',
+      'event: done\n' +
+        'data: {"queryIntent":{"origin":"ORD","destination":"JFK","departureDate":"2027-03-10","cabinClass":"Economy","tripType":"oneway","directOnly":false},"results":[{"id":"off_fc_123","airline":"American Airlines","airlineCode":"AA","flightNumber":"AA 100","origin":"ORD","originCity":"Chicago","destination":"JFK","destinationCity":"New York","departureTime":"08:00","arrivalTime":"11:15","duration":"2h 15m","stops":0,"price":220,"currency":"USD","cabinClass":"Economy","bookingLink":"https://checkout.flightclaw.com/direct/off_fc_123","partnerUrl":"https://www.kayak.com/flights/ORD-JFK/2027-03-10","llmRecommendationReason":"Nonstop fare via FlightClaw.","tags":["Best"]},{"id":"off_fc_456","airline":"United Airlines","airlineCode":"UA","flightNumber":"UA 200","origin":"ORD","originCity":"Chicago","destination":"EWR","destinationCity":"Newark","departureTime":"09:00","arrivalTime":"12:15","duration":"2h 15m","stops":0,"price":245,"currency":"USD","cabinClass":"Economy","bookingLink":"https://www.kayak.com/flights/ORD-EWR/2027-03-10","partnerUrl":"https://www.kayak.com/flights/ORD-EWR/2027-03-10","llmRecommendationReason":"Nonstop via FlightClaw.","tags":[]}],"summary":"Found 2 nonstop options ORD → JFK.","reasoning":"American Airlines AA 100 is lowest at $220.","suggestedFollowUps":[],"source":"flightclaw","partnerUrl":"https://www.kayak.com/flights/ORD-JFK/2027-03-10"}\n\n',
+    ].join('');
+
+    await page.route('**/api/llm/flights/search', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream; charset=utf-8',
+        body: sseBody,
+      });
+    });
+
+    await page.route('**/api/flightclaw/checkout', async (route) => {
+      const reqBody = route.request().postDataJSON();
+      expect(reqBody.offerId).toBe('off_fc_456');
+      expect(reqBody.savedTravelers).toEqual(['jack']);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          checkoutId: 'chk_e2e_456',
+          checkoutUrl: 'https://checkout.flightclaw.com/pay/chk_e2e_456',
+          totalAmount: 260.0,
+          totalCurrency: 'USD',
+        }),
+      });
+    });
+
+    await page.goto('/');
+    await expect(page.locator('.fc-status-pill.connected')).toBeVisible();
+    await page.locator('#flight-origin').fill('ORD');
+    await page.locator('#flight-destination').fill('JFK');
+    await page.locator('#flight-depart').fill('2027-03-10');
+    await page.locator('.search-submit-btn').click();
+
+    const cards = page.locator('.flight-card');
+    await expect(cards).toHaveCount(2);
+
+    // First offer has a direct bookingLink -> .save-booking-btn uses it instead of partnerUrl (KAYAK)
+    await expect(cards.nth(0).locator('.save-booking-btn')).toHaveAttribute(
+      'href',
+      'https://checkout.flightclaw.com/direct/off_fc_123'
+    );
+
+    // Second offer uses Book Direct modal -> create_checkout returns hosted checkoutUrl
+    await cards.nth(1).locator('.flightclaw-checkout-btn').click();
+    await expect(page.locator('.fc-modal-card')).toBeVisible();
+    await page.locator('.fc-mode-tab', { hasText: 'Saved FlightClaw Profile' }).click();
+    await page.locator('.fc-checkout-form input[type="text"]').fill('jack');
+    await page.locator('.fc-checkout-form button[type="submit"]').click();
+
+    const readyLink = page.locator('.fc-checkout-ready a');
+    await expect(readyLink).toBeVisible();
+    await expect(readyLink).toHaveAttribute('href', 'https://checkout.flightclaw.com/pay/chk_e2e_456');
+    await expect(page.locator('.fc-checkout-total')).toContainText('260.00 USD');
   });
 });

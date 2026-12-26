@@ -53,6 +53,32 @@ type FlightOffer struct {
 	Notes           string
 }
 
+// CheckoutPassenger describes an inline traveler passed to FlightClaw's create_checkout tool.
+type CheckoutPassenger struct {
+	GivenName   string `json:"given_name"`
+	FamilyName  string `json:"family_name"`
+	BornOn      string `json:"born_on"`
+	Gender      string `json:"gender,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Email       string `json:"email"`
+	PhoneNumber string `json:"phone_number"`
+}
+
+// CheckoutParams defines arguments passed to FlightClaw's create_checkout MCP tool.
+type CheckoutParams struct {
+	OfferID        string
+	Passengers     []CheckoutPassenger
+	SavedTravelers []string
+}
+
+// CheckoutResult holds the hosted FlightClaw checkout URL and fare total.
+type CheckoutResult struct {
+	CheckoutURL   string  `json:"checkoutUrl"`
+	CheckoutID    string  `json:"checkoutId,omitempty"`
+	TotalAmount   float64 `json:"totalAmount,omitempty"`
+	TotalCurrency string  `json:"totalCurrency,omitempty"`
+}
+
 type jsonRPCRequest struct {
 	JSONRPC string `json:"jsonrpc"`
 	ID      any    `json:"id,omitempty"`
@@ -116,15 +142,14 @@ func (c *Client) CheckConnection(ctx context.Context, accessToken string) error 
 	return nil
 }
 
-// SearchFlights performs a Streamable HTTP MCP session (initialize -> tools/call search_flights)
+// callMCPTool performs a Streamable HTTP MCP session (initialize -> notifications/initialized -> tools/call)
 // against FlightClaw using the caller's OAuth 2.1 access token.
-func (c *Client) SearchFlights(ctx context.Context, accessToken string, params SearchParams) ([]FlightOffer, error) {
+func (c *Client) callMCPTool(ctx context.Context, accessToken, toolName string, args map[string]any, logFields map[string]any) (*mcpToolCallResult, time.Duration, error) {
 	if strings.TrimSpace(accessToken) == "" {
-		return nil, ErrUnauthorized
+		return nil, 0, ErrUnauthorized
 	}
 
 	start := time.Now()
-	// 1. Initialize MCP session.
 	initReq := jsonRPCRequest{
 		JSONRPC: "2.0",
 		ID:      1,
@@ -141,17 +166,16 @@ func (c *Client) SearchFlights(ctx context.Context, accessToken string, params S
 	_, sessionID, err := c.doMCPRequest(ctx, accessToken, "", initReq)
 	if err != nil {
 		elapsed := time.Since(start)
-		log.Printf("flightclaw: initialize %s->%s failed after %s: %v", params.Origin, params.Destination, elapsed.Round(time.Millisecond), err)
-		telemetry.Log("error", "flightclaw.initialize_failed", map[string]any{
-			"origin":      params.Origin,
-			"destination": params.Destination,
-			"duration_ms": float64(elapsed.Microseconds()) / 1000.0,
-			"error":       err.Error(),
-		})
-		return nil, fmt.Errorf("MCP initialize failed: %w", err)
+		fields := cloneLogFields(logFields)
+		fields["tool"] = toolName
+		fields["duration_ms"] = float64(elapsed.Microseconds()) / 1000.0
+		fields["error"] = err.Error()
+		log.Printf("flightclaw: initialize (%s) failed after %s: %v", toolName, elapsed.Round(time.Millisecond), err)
+		telemetry.Log("error", "flightclaw.initialize_failed", fields)
+		return nil, elapsed, fmt.Errorf("MCP initialize failed: %w", err)
 	}
 
-	// 2. Send notifications/initialized (best-effort; short timeout so it cannot stall searches).
+	// Send notifications/initialized (best-effort; short timeout so it cannot stall tool calls).
 	notifCtx, notifCancel := context.WithTimeout(ctx, 2*time.Second)
 	_ = c.doMCPNotification(notifCtx, accessToken, sessionID, jsonRPCRequest{
 		JSONRPC: "2.0",
@@ -159,7 +183,63 @@ func (c *Client) SearchFlights(ctx context.Context, accessToken string, params S
 	})
 	notifCancel()
 
-	// 3. Call search_flights tool.
+	callReq := jsonRPCRequest{
+		JSONRPC: "2.0",
+		ID:      2,
+		Method:  "tools/call",
+		Params: map[string]any{
+			"name":      toolName,
+			"arguments": args,
+		},
+	}
+	rpcResp, _, err := c.doMCPRequest(ctx, accessToken, sessionID, callReq)
+	if err != nil {
+		elapsed := time.Since(start)
+		fields := cloneLogFields(logFields)
+		fields["tool"] = toolName
+		fields["duration_ms"] = float64(elapsed.Microseconds()) / 1000.0
+		fields["error"] = err.Error()
+		log.Printf("flightclaw: %s failed after %s: %v", toolName, elapsed.Round(time.Millisecond), err)
+		telemetry.Log("error", "flightclaw."+toolName+"_failed", fields)
+		return nil, elapsed, fmt.Errorf("MCP %s failed: %w", toolName, err)
+	}
+	if rpcResp.Error != nil {
+		elapsed := time.Since(start)
+		fields := cloneLogFields(logFields)
+		fields["tool"] = toolName
+		fields["code"] = rpcResp.Error.Code
+		fields["duration_ms"] = float64(elapsed.Microseconds()) / 1000.0
+		fields["error"] = rpcResp.Error.Message
+		log.Printf("flightclaw: %s tool error (%d) after %s: %s", toolName, rpcResp.Error.Code, elapsed.Round(time.Millisecond), rpcResp.Error.Message)
+		telemetry.Log("error", "flightclaw.tool_error", fields)
+		return nil, elapsed, fmt.Errorf("FlightClaw tool error (%d): %s", rpcResp.Error.Code, rpcResp.Error.Message)
+	}
+
+	var toolResult mcpToolCallResult
+	if err := json.Unmarshal(rpcResp.Result, &toolResult); err != nil {
+		return nil, time.Since(start), fmt.Errorf("failed to decode FlightClaw tool result: %w", err)
+	}
+	if toolResult.IsError {
+		msg := collectTextContent(&toolResult)
+		if msg == "" {
+			msg = fmt.Sprintf("FlightClaw returned an error for %s", toolName)
+		}
+		return nil, time.Since(start), errors.New(msg)
+	}
+	return &toolResult, time.Since(start), nil
+}
+
+func cloneLogFields(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in)+4)
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// SearchFlights performs a Streamable HTTP MCP session (initialize -> tools/call search_flights)
+// against FlightClaw using the caller's OAuth 2.1 access token.
+func (c *Client) SearchFlights(ctx context.Context, accessToken string, params SearchParams) ([]FlightOffer, error) {
 	args := map[string]any{
 		"origin":      strings.ToUpper(strings.TrimSpace(params.Origin)),
 		"destination": strings.ToUpper(strings.TrimSpace(params.Destination)),
@@ -178,54 +258,15 @@ func (c *Client) SearchFlights(ctx context.Context, accessToken string, params S
 		args["max_connections"] = *params.MaxConnections
 	}
 
-	callReq := jsonRPCRequest{
-		JSONRPC: "2.0",
-		ID:      2,
-		Method:  "tools/call",
-		Params: map[string]any{
-			"name":      "search_flights",
-			"arguments": args,
-		},
-	}
-	rpcResp, _, err := c.doMCPRequest(ctx, accessToken, sessionID, callReq)
+	toolResult, elapsed, err := c.callMCPTool(ctx, accessToken, "search_flights", args, map[string]any{
+		"origin":      params.Origin,
+		"destination": params.Destination,
+	})
 	if err != nil {
-		elapsed := time.Since(start)
-		log.Printf("flightclaw: search_flights %s->%s failed after %s: %v", params.Origin, params.Destination, elapsed.Round(time.Millisecond), err)
-		telemetry.Log("error", "flightclaw.search_flights_failed", map[string]any{
-			"origin":      params.Origin,
-			"destination": params.Destination,
-			"duration_ms": float64(elapsed.Microseconds()) / 1000.0,
-			"error":       err.Error(),
-		})
-		return nil, fmt.Errorf("MCP search_flights failed: %w", err)
-	}
-	if rpcResp.Error != nil {
-		elapsed := time.Since(start)
-		log.Printf("flightclaw: search_flights %s->%s tool error (%d) after %s: %s", params.Origin, params.Destination, rpcResp.Error.Code, elapsed.Round(time.Millisecond), rpcResp.Error.Message)
-		telemetry.Log("error", "flightclaw.tool_error", map[string]any{
-			"origin":      params.Origin,
-			"destination": params.Destination,
-			"code":        rpcResp.Error.Code,
-			"duration_ms": float64(elapsed.Microseconds()) / 1000.0,
-			"error":       rpcResp.Error.Message,
-		})
-		return nil, fmt.Errorf("FlightClaw tool error (%d): %s", rpcResp.Error.Code, rpcResp.Error.Message)
+		return nil, err
 	}
 
-	var toolResult mcpToolCallResult
-	if err := json.Unmarshal(rpcResp.Result, &toolResult); err != nil {
-		return nil, fmt.Errorf("failed to decode FlightClaw tool result: %w", err)
-	}
-	if toolResult.IsError {
-		msg := collectTextContent(&toolResult)
-		if msg == "" {
-			msg = "FlightClaw returned an error for search_flights"
-		}
-		return nil, errors.New(msg)
-	}
-
-	offers := parseToolResult(&toolResult, params)
-	elapsed := time.Since(start)
+	offers := parseToolResult(toolResult, params)
 	log.Printf("flightclaw: search_flights %s->%s returned %d offer(s) in %s", params.Origin, params.Destination, len(offers), elapsed.Round(time.Millisecond))
 	telemetry.Log("info", "flightclaw.search_flights", map[string]any{
 		"origin":      params.Origin,
@@ -234,6 +275,45 @@ func (c *Client) SearchFlights(ctx context.Context, accessToken string, params S
 		"duration_ms": float64(elapsed.Microseconds()) / 1000.0,
 	})
 	return offers, nil
+}
+
+// CreateCheckout calls FlightClaw's create_checkout MCP tool to generate a hosted payment URL
+// for a specific flight offer ID.
+func (c *Client) CreateCheckout(ctx context.Context, accessToken string, params CheckoutParams) (*CheckoutResult, error) {
+	offerID := strings.TrimSpace(params.OfferID)
+	if offerID == "" {
+		return nil, errors.New("offer_id is required")
+	}
+
+	args := map[string]any{
+		"offer_id": offerID,
+	}
+	if len(params.Passengers) > 0 {
+		args["passengers"] = params.Passengers
+	} else if len(params.SavedTravelers) > 0 {
+		args["passengers"] = params.SavedTravelers
+	}
+
+	toolResult, elapsed, err := c.callMCPTool(ctx, accessToken, "create_checkout", args, map[string]any{
+		"offer_id": offerID,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	checkout, err := parseCheckoutResult(toolResult)
+	if err != nil {
+		return nil, err
+	}
+	log.Printf("flightclaw: create_checkout %s succeeded in %s", offerID, elapsed.Round(time.Millisecond))
+	telemetry.Log("info", "flightclaw.create_checkout", map[string]any{
+		"offer_id":       offerID,
+		"checkout_id":    checkout.CheckoutID,
+		"total_amount":   checkout.TotalAmount,
+		"total_currency": checkout.TotalCurrency,
+		"duration_ms":    float64(elapsed.Microseconds()) / 1000.0,
+	})
+	return checkout, nil
 }
 
 func (c *Client) doMCPNotification(ctx context.Context, accessToken, sessionID string, payload jsonRPCRequest) error {
@@ -942,6 +1022,78 @@ func parseOffersFromText(text string, params SearchParams) []FlightOffer {
 		})
 	}
 	return offers
+}
+
+var reCheckoutURL = regexp.MustCompile(`https?://[^\s<>"'\)\]]+`)
+
+func parseCheckoutResult(res *mcpToolCallResult) (*CheckoutResult, error) {
+	if len(res.StructuredContent) > 0 {
+		if out, ok := parseCheckoutJSON(res.StructuredContent); ok {
+			return out, nil
+		}
+	}
+	for _, block := range res.Content {
+		text := strings.TrimSpace(block.Text)
+		if text == "" {
+			continue
+		}
+		if strings.HasPrefix(text, "{") {
+			if out, ok := parseCheckoutJSON([]byte(text)); ok {
+				return out, nil
+			}
+		}
+	}
+	combined := collectTextContent(res)
+	if match := reCheckoutURL.FindString(combined); match != "" {
+		clean := strings.TrimRight(match, ".,;:!?")
+		if isHTTPURL(clean) {
+			return &CheckoutResult{CheckoutURL: clean}, nil
+		}
+	}
+	return nil, errors.New("FlightClaw create_checkout response did not include a valid checkout URL")
+}
+
+func parseCheckoutJSON(raw []byte) (*CheckoutResult, bool) {
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, false
+	}
+	for _, nestedKey := range []string{"checkout", "data", "result"} {
+		if nested, ok := m[nestedKey].(map[string]any); ok {
+			m = nested
+			break
+		}
+	}
+	checkoutURL := firstString(m, "checkout_url", "checkoutUrl", "url", "booking_url", "payment_url")
+	if !isHTTPURL(checkoutURL) {
+		return nil, false
+	}
+	checkoutID := firstString(m, "checkout_id", "checkoutId", "id")
+	totalAmount := firstFloat(m, "total_amount", "totalAmount", "amount", "total", "price")
+	totalCurrency := strings.ToUpper(firstString(m, "total_currency", "totalCurrency", "currency"))
+	if totalAmount == 0 || totalCurrency == "" {
+		for _, pk := range []string{"total", "price", "amount"} {
+			if po, ok := m[pk].(map[string]any); ok {
+				if totalAmount == 0 {
+					totalAmount = firstFloat(po, "total_amount", "amount", "value", "total")
+				}
+				if totalCurrency == "" {
+					totalCurrency = strings.ToUpper(firstString(po, "currency", "total_currency", "code"))
+				}
+			}
+		}
+	}
+	return &CheckoutResult{
+		CheckoutURL:   checkoutURL,
+		CheckoutID:    checkoutID,
+		TotalAmount:   totalAmount,
+		TotalCurrency: totalCurrency,
+	}, true
+}
+
+func isHTTPURL(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")
 }
 
 func resolveCity(iata string) string {

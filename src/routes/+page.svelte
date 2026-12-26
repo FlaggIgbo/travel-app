@@ -87,6 +87,37 @@
   let searchCollapsed = $state(false);
   let flightclawNotice = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
   let disconnectingFlightClaw = $state(false);
+  let searchStage = $state<'parsing' | 'fetching' | 'explaining'>('parsing');
+  let searchStageMessage = $state('Preparing live flight search...');
+  let searchIntentPreview = $state<FlightSearchIntent | null>(null);
+  let searchElapsedSecs = $state(0);
+  let searchAbortController = $state<AbortController | null>(null);
+  let explainPending = $state(false);
+
+  // FlightClaw Direct Checkout modal state
+  interface CheckoutPassengerForm {
+    givenName: string;
+    familyName: string;
+    bornOn: string;
+    gender: 'm' | 'f';
+    title: 'mr' | 'ms' | 'mrs' | 'miss' | 'dr';
+    email: string;
+    phoneNumber: string;
+  }
+
+  let checkoutFlight = $state<FlightResult | null>(null);
+  let checkoutMode = $state<'details' | 'saved'>('details');
+  let checkoutSavedTravelers = $state('');
+  let checkoutPassengers = $state<CheckoutPassengerForm[]>([]);
+  let checkoutSubmitting = $state(false);
+  let checkoutError = $state<string | null>(null);
+  let checkoutExpired = $state(false);
+  let checkoutResult = $state<{
+    checkoutUrl: string;
+    checkoutId?: string;
+    totalAmount?: number;
+    totalCurrency?: string;
+  } | null>(null);
 
   const isFlightClawConnected = $derived(authState.flightclawStatus === 'connected');
   const flightClawCtaLabel = $derived(
@@ -587,6 +618,17 @@
    *  3. Handle offline / network fallback with graceful error toasts.
    *  4. Save search query into browser history / recent searches cache.
    */
+  function cancelFlightSearch() {
+    if (originDebounceTimer) clearTimeout(originDebounceTimer);
+    if (destDebounceTimer) clearTimeout(destDebounceTimer);
+    originAbort?.abort();
+    destAbort?.abort();
+    originDropdownOpen = false;
+    destDropdownOpen = false;
+
+    searchAbortController?.abort();
+  }
+
   async function handleLLMFlightSearch(promptOverride?: string) {
     if (!isFlightClawConnected) {
       if (promptOverride) {
@@ -596,9 +638,33 @@
       return;
     }
 
+    if (originDebounceTimer) clearTimeout(originDebounceTimer);
+    if (destDebounceTimer) clearTimeout(destDebounceTimer);
+    originAbort?.abort();
+    destAbort?.abort();
+    originDropdownOpen = false;
+    destDropdownOpen = false;
+
+    searchAbortController?.abort();
+    const controller = new AbortController();
+    searchAbortController = controller;
+
     loading = true;
     error = null;
     bookingSuccessMessage = null;
+    searchResponse = null;
+    searchStage = 'parsing';
+    searchStageMessage =
+      searchMode === 'ai' || promptOverride
+        ? 'Understanding your trip request...'
+        : 'Preparing live flight search...';
+    searchIntentPreview = null;
+    searchElapsedSecs = 0;
+    explainPending = false;
+
+    const elapsedTimer = setInterval(() => {
+      searchElapsedSecs += 1;
+    }, 1000);
 
     const queryPrompt =
       promptOverride !== undefined
@@ -637,10 +703,28 @@
           checkedBags: bags === '2checked' ? 2 : bags === '1checked' ? 1 : 0
         },
         {
+          onIntent: (intent) => {
+            searchIntentPreview = intent;
+          },
+          onStage: (st) => {
+            if (st?.stage === 'fetching' || st?.stage === 'explaining') {
+              searchStage = st.stage;
+            }
+            if (st?.message) {
+              searchStageMessage = st.message;
+            }
+          },
           onResults: (partial) => {
+            const resultsList: FlightResult[] = partial.results || [];
+            const priced = resultsList.filter((r) => r.price > 0);
+            if (priced.length > 0) {
+              maxPriceFilter = Math.ceil(Math.max(...priced.map((r) => r.price)) / 25) * 25;
+            }
+            selectedAirlines = [];
+            explainPending = true;
             searchResponse = {
               queryIntent: partial.queryIntent,
-              results: partial.results || [],
+              results: resultsList,
               summary: 'Analyzing loyalty perks and fare trade-offs...',
               reasoning: '',
               suggestedFollowUps: [],
@@ -651,6 +735,7 @@
             searchCollapsed = true;
           },
           onExplanation: (exp) => {
+            explainPending = false;
             if (searchResponse) {
               searchResponse = {
                 ...searchResponse,
@@ -659,8 +744,12 @@
                 suggestedFollowUps: exp.suggestedFollowUps || []
               };
             }
+          },
+          onDone: () => {
+            explainPending = false;
           }
-        }
+        },
+        controller.signal
       );
 
       if (finalResp) {
@@ -688,11 +777,19 @@
       selectedAirlines = [];
       searchCollapsed = true;
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
       console.error('Flight search failed:', err);
       reportClientError('client.flight_search_failed', err);
       error = err instanceof Error ? err.message : 'Flight search failed';
     } finally {
+      clearInterval(elapsedTimer);
+      if (searchAbortController === controller) {
+        searchAbortController = null;
+      }
       loading = false;
+      explainPending = false;
     }
   }
 
@@ -779,6 +876,127 @@
       console.error('Save trip failed:', err);
       reportClientError('client.save_trip_failed', err);
       error = err instanceof Error ? err.message : 'Could not save flight to your trips.';
+    }
+  }
+
+  function hasDirectBookingLink(flight: FlightResult): boolean {
+    return Boolean(flight.bookingLink && flight.bookingLink !== flight.partnerUrl);
+  }
+
+  function openFlightClawCheckout(flight: FlightResult) {
+    if (hasDirectBookingLink(flight)) {
+      window.open(flight.bookingLink, '_blank', 'noopener,noreferrer');
+      return;
+    }
+
+    const fullName = (authState.user?.name || '').trim();
+    const nameParts = fullName ? fullName.split(/\s+/) : [];
+    const defaultGiven = nameParts[0] || '';
+    const defaultFamily = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
+    const defaultEmail = authState.user?.email || '';
+    const count = Math.max(1, Number(passengers) || 1);
+
+    checkoutPassengers = Array.from({ length: count }, (_, idx) => ({
+      givenName: idx === 0 ? defaultGiven : '',
+      familyName: idx === 0 ? defaultFamily : '',
+      bornOn: '',
+      gender: 'm',
+      title: 'mr',
+      email: idx === 0 ? defaultEmail : '',
+      phoneNumber: ''
+    }));
+    checkoutSavedTravelers = '';
+    checkoutMode = 'details';
+    checkoutSubmitting = false;
+    checkoutError = null;
+    checkoutExpired = false;
+    checkoutResult = null;
+    checkoutFlight = flight;
+  }
+
+  function closeFlightClawCheckout() {
+    checkoutFlight = null;
+    checkoutError = null;
+    checkoutResult = null;
+    checkoutSubmitting = false;
+  }
+
+  async function submitFlightClawCheckout(e: Event) {
+    e.preventDefault();
+    if (!checkoutFlight || checkoutSubmitting) return;
+
+    checkoutSubmitting = true;
+    checkoutError = null;
+    checkoutExpired = false;
+    checkoutResult = null;
+
+    try {
+      const payload: Record<string, unknown> = {
+        offerId: checkoutFlight.id
+      };
+      if (checkoutMode === 'saved') {
+        const names = checkoutSavedTravelers
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (names.length === 0) {
+          checkoutError = 'Enter at least one saved FlightClaw traveler name.';
+          return;
+        }
+        payload.savedTravelers = names;
+      } else {
+        payload.passengers = checkoutPassengers.map((p) => ({
+          givenName: p.givenName.trim(),
+          familyName: p.familyName.trim(),
+          bornOn: p.bornOn.trim(),
+          gender: p.gender,
+          title: p.title,
+          email: p.email.trim(),
+          phoneNumber: p.phoneNumber.trim()
+        }));
+      }
+
+      const res = await fetch('/api/flightclaw/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 401) {
+        checkoutExpired = true;
+        if (data.code === 'flightclaw_auth_expired') {
+          setFlightClawStatus('expired', data.error || 'FlightClaw session expired.');
+        } else {
+          setFlightClawStatus('disconnected', null);
+        }
+        checkoutError = data.error || 'Reconnect FlightClaw to create a direct checkout.';
+        return;
+      }
+
+      if (!res.ok || !data.checkoutUrl) {
+        checkoutError = data.error || 'Could not create FlightClaw checkout link.';
+        return;
+      }
+
+      checkoutResult = data;
+      // Persist the direct checkout URL on the card so "View Deal" also points to it.
+      if (searchResponse?.results) {
+        const targetId = checkoutFlight.id;
+        searchResponse = {
+          ...searchResponse,
+          results: searchResponse.results.map((r) =>
+            r.id === targetId ? { ...r, bookingLink: data.checkoutUrl } : r
+          )
+        };
+      }
+      window.open(data.checkoutUrl, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+      reportClientError('client.flightclaw_checkout_failed', err);
+      checkoutError = err instanceof Error ? err.message : 'Checkout request failed.';
+    } finally {
+      checkoutSubmitting = false;
     }
   }
 
@@ -1317,8 +1535,68 @@
         </div>
       {/if}
 
-      {#if loading}
-        <!-- Skeleton Loading State -->
+      {#if loading && !searchResponse}
+        <!-- Progressive Live Search Status Banner + Skeleton Grid -->
+        <div class="search-progress-card" role="status" aria-live="polite" aria-busy="true">
+          <div class="search-progress-top">
+            <div class="search-progress-heading">
+              <span class="progress-plane-badge" aria-hidden="true">✈</span>
+              <div>
+                <div class="progress-title-row">
+                  <strong class="progress-route tabular-nums">
+                    {#if searchIntentPreview}
+                      {searchIntentPreview.origin} → {searchIntentPreview.destination}
+                    {:else if origin && destination}
+                      {origin} → {destination}
+                    {:else}
+                      Searching Live Flights
+                    {/if}
+                  </strong>
+                  {#if searchIntentPreview?.departureDate}
+                    <span class="progress-meta tabular-nums">
+                      {searchIntentPreview.departureDate}{searchIntentPreview.returnDate ? ` – ${searchIntentPreview.returnDate}` : ''} · {searchIntentPreview.cabinClass}
+                    </span>
+                  {/if}
+                </div>
+                <p class="progress-stage-message">{searchStageMessage}</p>
+              </div>
+            </div>
+
+            <div class="search-progress-actions">
+              <span class="progress-elapsed tabular-nums">{searchElapsedSecs}s</span>
+              <button type="button" class="progress-cancel-btn" onclick={cancelFlightSearch}>
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <div class="progress-bar-track" aria-hidden="true">
+            <div
+              class="progress-bar-fill"
+              class:stage-fetching={searchStage === 'fetching'}
+              class:stage-explaining={searchStage === 'explaining'}
+            ></div>
+          </div>
+
+          <div class="progress-steps">
+            <span class="progress-step" class:done={Boolean(searchIntentPreview)} class:active={searchStage === 'parsing' && !searchIntentPreview}>
+              1. Trip details
+            </span>
+            <span class="progress-step" class:active={searchStage === 'fetching'} class:done={searchStage === 'explaining'}>
+              2. Live FlightClaw fares
+            </span>
+            <span class="progress-step" class:active={searchStage === 'explaining'}>
+              3. Loyalty &amp; AI ranking
+            </span>
+          </div>
+
+          {#if searchElapsedSecs >= 5}
+            <p class="progress-patience-note">
+              Querying live airline schedules via FlightClaw — this usually takes 10–25 seconds.
+            </p>
+          {/if}
+        </div>
+
         <div class="results-layout" aria-busy="true" aria-label="Loading flight results">
           <aside class="filter-sidebar skeleton-card">
             <div class="skeleton-line w-40"></div>
@@ -1333,7 +1611,6 @@
           </aside>
 
           <div class="results-main">
-            <div class="skeleton-bar"></div>
             <div class="flights-list">
               {#each [0, 1, 2, 3] as idx (idx)}
                 <div class="flight-card skeleton-itinerary">
@@ -1362,6 +1639,9 @@
         <div class="ai-summary-card">
           <div class="summary-header">
             <span class="badge-ai">AI Flight Analysis</span>
+            {#if explainPending}
+              <span class="badge-explaining">Analyzing perks…</span>
+            {/if}
             {#if searchResponse.source === 'flightclaw'}
               <span class="badge-source live">Live via FlightClaw</span>
             {:else if searchResponse.source === 'route_directory'}
@@ -1404,7 +1684,11 @@
             </div>
           {/if}
           <p class="summary-text">{searchResponse.summary}</p>
-          <p class="reasoning-text">💡 <strong>Why this recommendation:</strong> {searchResponse.reasoning}</p>
+          {#if searchResponse.reasoning}
+            <p class="reasoning-text">💡 <strong>Why this recommendation:</strong> {searchResponse.reasoning}</p>
+          {:else if explainPending}
+            <div class="skeleton-line w-75" aria-hidden="true"></div>
+          {/if}
 
           {#if searchResponse.suggestedFollowUps && searchResponse.suggestedFollowUps.length > 0}
             <div class="follow-ups">
@@ -1757,14 +2041,24 @@
                             >
                               Save to trips
                             </button>
-                            {#if flight.partnerUrl || flight.bookingLink}
+                            {#if searchResponse?.source === 'flightclaw' && flight.id && !/^fc-\d+$/.test(flight.id)}
+                              <button
+                                type="button"
+                                class="flightclaw-checkout-btn"
+                                onclick={() => openFlightClawCheckout(flight)}
+                                title="Book this live fare directly via FlightClaw checkout"
+                              >
+                                {hasDirectBookingLink(flight) ? 'FlightClaw Checkout ↗' : 'Book Direct'}
+                              </button>
+                            {/if}
+                            {#if flight.bookingLink || flight.partnerUrl}
                               <a
-                                href={flight.partnerUrl || flight.bookingLink}
+                                href={flight.bookingLink || flight.partnerUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 class="save-booking-btn"
                               >
-                                View Deal ↗
+                                {hasDirectBookingLink(flight) ? 'Open Checkout ↗' : 'View Deal ↗'}
                               </a>
                             {/if}
                           </div>
@@ -1780,9 +2074,9 @@
                             >
                               Save to trips
                             </button>
-                            {#if flight.partnerUrl || flight.bookingLink}
+                            {#if flight.bookingLink || flight.partnerUrl}
                               <a
-                                href={flight.partnerUrl || flight.bookingLink}
+                                href={flight.bookingLink || flight.partnerUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 class="save-booking-btn"
@@ -1858,6 +2152,172 @@
     </div>
   </section>
 </div>
+
+{#if checkoutFlight}
+  <div
+    class="fc-modal-backdrop"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) closeFlightClawCheckout();
+    }}
+  >
+    <div
+      class="fc-modal-card"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="fc-checkout-title"
+    >
+      <div class="fc-modal-header">
+        <div>
+          <h2 id="fc-checkout-title">Book Direct via FlightClaw</h2>
+          <p class="fc-modal-subtitle tabular-nums">
+            {checkoutFlight.airline} ({checkoutFlight.flightNumber}) · {checkoutFlight.origin} → {checkoutFlight.destination} · {currencySymbol(checkoutFlight.currency)}{checkoutFlight.price.toFixed(0)}
+          </p>
+        </div>
+        <button type="button" class="fc-modal-close" aria-label="Close checkout dialog" onclick={closeFlightClawCheckout}>
+          ✕
+        </button>
+      </div>
+
+      {#if checkoutResult}
+        <div class="fc-checkout-ready">
+          <p class="fc-checkout-ready-title">FlightClaw checkout link is ready</p>
+          {#if checkoutResult.totalAmount}
+            <p class="fc-checkout-total tabular-nums">
+              Total (including FlightClaw booking fee): <strong>{checkoutResult.totalAmount.toFixed(2)} {checkoutResult.totalCurrency || checkoutFlight.currency}</strong>
+            </p>
+          {/if}
+          <div class="fc-modal-actions">
+            <a
+              href={checkoutResult.checkoutUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="flightclaw-checkout-btn"
+              style="text-decoration: none;"
+            >
+              Continue to FlightClaw Checkout ↗
+            </a>
+            <button type="button" class="save-booking-btn" onclick={closeFlightClawCheckout}>
+              Done
+            </button>
+          </div>
+        </div>
+      {:else}
+        <div class="fc-checkout-mode-tabs" role="tablist" aria-label="Traveler input method">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={checkoutMode === 'details'}
+            class="fc-mode-tab"
+            class:active={checkoutMode === 'details'}
+            onclick={() => (checkoutMode = 'details')}
+          >
+            Traveler Details
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={checkoutMode === 'saved'}
+            class="fc-mode-tab"
+            class:active={checkoutMode === 'saved'}
+            onclick={() => (checkoutMode = 'saved')}
+          >
+            Saved FlightClaw Profile
+          </button>
+        </div>
+
+        {#if checkoutError}
+          <div class="fc-checkout-error" role="alert">
+            <span>{checkoutError}</span>
+            {#if checkoutExpired}
+              <button type="button" class="fc-connect-btn expired" onclick={() => connectFlightClaw('/')}>
+                Reconnect FlightClaw
+              </button>
+            {/if}
+          </div>
+        {/if}
+
+        <form class="fc-checkout-form" onsubmit={submitFlightClawCheckout}>
+          {#if checkoutMode === 'saved'}
+            <label class="fc-field">
+              <span>Saved FlightClaw traveler name(s)</span>
+              <input
+                type="text"
+                placeholder="e.g. jack, jane"
+                bind:value={checkoutSavedTravelers}
+                required
+              />
+              <small class="fc-field-hint">Comma-separated traveler nicknames saved in your FlightClaw account.</small>
+            </label>
+          {:else}
+            {#each checkoutPassengers as pax, idx}
+              <div class="fc-passenger-block">
+                {#if checkoutPassengers.length > 1}
+                  <div class="fc-passenger-heading">Traveler {idx + 1}</div>
+                {/if}
+                <div class="fc-field-grid">
+                  <label class="fc-field">
+                    <span>First name</span>
+                    <input type="text" required bind:value={pax.givenName} placeholder="Jack" />
+                  </label>
+                  <label class="fc-field">
+                    <span>Last name</span>
+                    <input type="text" required bind:value={pax.familyName} placeholder="Smith" />
+                  </label>
+                  <label class="fc-field">
+                    <span>Date of birth</span>
+                    <input type="date" required bind:value={pax.bornOn} />
+                  </label>
+                  <label class="fc-field">
+                    <span>Gender</span>
+                    <select bind:value={pax.gender}>
+                      <option value="m">Male</option>
+                      <option value="f">Female</option>
+                    </select>
+                  </label>
+                  <label class="fc-field">
+                    <span>Title</span>
+                    <select bind:value={pax.title}>
+                      <option value="mr">Mr</option>
+                      <option value="ms">Ms</option>
+                      <option value="mrs">Mrs</option>
+                      <option value="miss">Miss</option>
+                      <option value="dr">Dr</option>
+                    </select>
+                  </label>
+                  <label class="fc-field">
+                    <span>Phone (E.164)</span>
+                    <input type="tel" required bind:value={pax.phoneNumber} placeholder="+15551234567" />
+                  </label>
+                </div>
+                <label class="fc-field">
+                  <span>Email</span>
+                  <input type="email" required bind:value={pax.email} placeholder="jack@example.com" />
+                </label>
+              </div>
+            {/each}
+          {/if}
+
+          <div class="fc-modal-actions">
+            <button type="submit" class="flightclaw-checkout-btn" disabled={checkoutSubmitting}>
+              {checkoutSubmitting ? 'Creating Checkout…' : 'Create Checkout Link ↗'}
+            </button>
+            {#if checkoutFlight.partnerUrl}
+              <a
+                href={checkoutFlight.partnerUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="save-booking-btn"
+              >
+                Or Book on KAYAK ↗
+              </a>
+            {/if}
+          </div>
+        </form>
+      {/if}
+    </div>
+  </div>
+{/if}
 
 <style>
   .search-page {
@@ -3341,8 +3801,211 @@
 
   .actions-group {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 0.45rem;
     margin-top: 0.2rem;
+  }
+
+  .flightclaw-checkout-btn {
+    background-color: var(--brand-primary);
+    color: #ffffff;
+    border: none;
+    padding: 0.5rem 0.85rem;
+    border-radius: var(--radius-sm);
+    font-weight: 700;
+    font-size: 0.82rem;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: opacity 0.15s ease;
+    white-space: nowrap;
+  }
+
+  .flightclaw-checkout-btn:hover:not(:disabled) {
+    opacity: 0.92;
+  }
+
+  .flightclaw-checkout-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  .fc-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.55);
+    backdrop-filter: blur(4px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    z-index: 100;
+  }
+
+  .fc-modal-card {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md, 14px);
+    width: 100%;
+    max-width: 540px;
+    max-height: 90vh;
+    overflow-y: auto;
+    padding: 1.25rem 1.35rem;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+  }
+
+  .fc-modal-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1rem;
+  }
+
+  .fc-modal-header h2 {
+    margin: 0;
+    font-size: 1.15rem;
+  }
+
+  .fc-modal-subtitle {
+    margin: 0.25rem 0 0;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+  }
+
+  .fc-modal-close {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    border-radius: 8px;
+    width: 30px;
+    height: 30px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .fc-checkout-mode-tabs {
+    display: flex;
+    gap: 0.4rem;
+    margin-bottom: 0.9rem;
+    background: var(--surface-alt);
+    padding: 0.25rem;
+    border-radius: 10px;
+  }
+
+  .fc-mode-tab {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 0.45rem 0.65rem;
+    border-radius: 8px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .fc-mode-tab.active {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  }
+
+  .fc-checkout-error {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    background: rgba(239, 68, 68, 0.1);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: var(--text);
+    padding: 0.7rem 0.85rem;
+    border-radius: 8px;
+    font-size: 0.84rem;
+    margin-bottom: 0.85rem;
+  }
+
+  .fc-checkout-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .fc-passenger-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-alt);
+  }
+
+  .fc-passenger-heading {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+
+  .fc-field-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+
+  .fc-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .fc-field input,
+  .fc-field select {
+    padding: 0.48rem 0.6rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--text);
+    font-size: 0.86rem;
+  }
+
+  .fc-field-hint {
+    color: var(--text-muted);
+    font-weight: 400;
+    font-size: 0.76rem;
+  }
+
+  .fc-modal-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+    margin-top: 0.35rem;
+  }
+
+  .fc-checkout-ready {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.85rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-alt);
+  }
+
+  .fc-checkout-ready-title {
+    margin: 0;
+    font-weight: 700;
+  }
+
+  .fc-checkout-total {
+    margin: 0;
+    font-size: 0.9rem;
+    color: var(--text-muted);
   }
 
   .view-deal-btn {
@@ -3406,12 +4069,194 @@
 
   .skeleton-line,
   .skeleton-logo,
-  .skeleton-btn,
-  .skeleton-bar {
+  .skeleton-btn {
     background: linear-gradient(90deg, var(--surface-alt) 25%, var(--border) 50%, var(--surface-alt) 75%);
     background-size: 200% 100%;
     animation: shimmer 1.4s infinite linear;
     border-radius: 6px;
+  }
+
+  /* Progressive Search Loading Banner */
+  @keyframes planePulse {
+    0%, 100% { transform: translateX(0); opacity: 0.9; }
+    50% { transform: translateX(3px); opacity: 1; }
+  }
+
+  @keyframes progressSlide {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+
+  .search-progress-card {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 1rem 1.25rem;
+    margin-bottom: 1.1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .search-progress-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+
+  .search-progress-heading {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+  }
+
+  .progress-plane-badge {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background-color: var(--surface-alt);
+    border: 1px solid var(--border);
+    color: var(--brand-primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.05rem;
+    flex-shrink: 0;
+    animation: planePulse 1.6s ease-in-out infinite;
+  }
+
+  .progress-title-row {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+  }
+
+  .progress-route {
+    font-size: 1rem;
+    color: var(--text);
+  }
+
+  .progress-meta {
+    font-size: 0.82rem;
+    color: var(--text-muted);
+  }
+
+  .progress-stage-message {
+    margin: 0.15rem 0 0;
+    font-size: 0.86rem;
+    color: var(--text-muted);
+  }
+
+  .search-progress-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+  }
+
+  .progress-elapsed {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    background-color: var(--surface-alt);
+    border: 1px solid var(--border);
+    padding: 0.25rem 0.55rem;
+    border-radius: 999px;
+  }
+
+  .progress-cancel-btn {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    padding: 0.3rem 0.7rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .progress-cancel-btn:hover {
+    border-color: var(--brand-primary);
+    color: var(--text);
+  }
+
+  .progress-bar-track {
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background-color: var(--surface-alt);
+    overflow: hidden;
+  }
+
+  .progress-bar-fill {
+    height: 100%;
+    width: 28%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--brand-primary), var(--brand-cta), var(--brand-primary));
+    background-size: 200% 100%;
+    animation: progressSlide 1.8s linear infinite;
+    transition: width 0.35s ease;
+  }
+
+  .progress-bar-fill.stage-fetching {
+    width: 68%;
+  }
+
+  .progress-bar-fill.stage-explaining {
+    width: 90%;
+  }
+
+  .progress-steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+
+  .progress-step {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    background-color: var(--surface-alt);
+    border: 1px solid var(--border);
+    padding: 0.2rem 0.6rem;
+    border-radius: 999px;
+  }
+
+  .progress-step.active {
+    color: var(--brand-primary);
+    border-color: var(--brand-primary);
+  }
+
+  .progress-step.done {
+    color: var(--color-nonstop, #15803d);
+    border-color: var(--color-nonstop-bg, rgba(22, 163, 74, 0.25));
+    background-color: var(--color-nonstop-bg, rgba(22, 163, 74, 0.1));
+  }
+
+  .progress-patience-note {
+    margin: 0;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+  }
+
+  .badge-explaining {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--brand-primary);
+    background-color: var(--surface-alt);
+    border: 1px solid var(--border);
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .progress-plane-badge,
+    .progress-bar-fill {
+      animation: none;
+    }
   }
 
   .skeleton-line {
@@ -3429,11 +4274,6 @@
   .skeleton-divider {
     height: 1px;
     background-color: var(--border);
-  }
-
-  .skeleton-bar {
-    height: 54px;
-    border-radius: var(--radius-md);
   }
 
   .skeleton-itinerary {
