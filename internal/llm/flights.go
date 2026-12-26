@@ -492,14 +492,17 @@ func ExecuteLLMFlightSearch(ctx context.Context, req LLMSearchRequest) (*LLMSear
 	return ExecuteLLMFlightSearchWithSearcher(ctx, req, nil)
 }
 
-// ExecuteLLMFlightSearchWithSearcher orchestrates prompt parsing -> live searcher (with mock fallback) -> ranking.
-func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchRequest, searcher FlightSearcher) (*LLMSearchResponse, error) {
+// PrepareFlightSearchIntent runs Stage 1 (LLM prompt parsing or structured extraction)
+// and Stage 2 (deterministic Go validation against traveldata and calendar rules).
+// It is exposed separately so SSE handlers can validate synchronously before flushing headers.
+func PrepareFlightSearchIntent(ctx context.Context, req LLMSearchRequest) (*FlightSearchIntent, error) {
 	if req.ChatSessionID != "" {
 		ctx = WithChatSessionID(ctx, req.ChatSessionID)
 	}
 	if req.Timezone != "" {
 		ctx = WithUserTimezone(ctx, req.Timezone)
 	}
+
 	var intent *FlightSearchIntent
 	var err error
 
@@ -540,17 +543,13 @@ func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchReques
 	}
 
 	if req.Origin != "" {
-		code, aps := traveldata.ResolveSearchCode(req.Origin)
-		intent.Origin = code
-		intent.OriginAirports = airportCodes(aps)
+		intent.Origin = strings.TrimSpace(req.Origin)
 	}
 	if req.Destination != "" {
-		code, aps := traveldata.ResolveSearchCode(req.Destination)
-		intent.Destination = code
-		intent.DestinationAirports = airportCodes(aps)
+		intent.Destination = strings.TrimSpace(req.Destination)
 	}
 	if req.DepartureDate != "" {
-		intent.DepartureDate = req.DepartureDate
+		intent.DepartureDate = strings.TrimSpace(req.DepartureDate)
 	}
 	lowerPrompt := strings.ToLower(req.Prompt)
 	promptMentionsRoundTrip := strings.Contains(lowerPrompt, "roundtrip") ||
@@ -561,7 +560,7 @@ func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchReques
 		intent.TripType = "oneway"
 		intent.ReturnDate = ""
 	} else if req.ReturnDate != "" {
-		intent.ReturnDate = req.ReturnDate
+		intent.ReturnDate = strings.TrimSpace(req.ReturnDate)
 		intent.TripType = "roundtrip"
 	} else if req.DepartureDate != "" && !promptMentionsRoundTrip {
 		// Respect structured form leaving return date empty unless prompt explicitly asks for round-trip.
@@ -586,31 +585,26 @@ func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchReques
 	if req.CheckedBags > 0 {
 		intent.CheckedBags = req.CheckedBags
 	}
-	if intent.Passengers <= 0 {
-		intent.Passengers = 1
-	}
 
-	if intent.Origin == "" {
-		intent.Origin = "NYC"
+	loc, _ := userTimezoneFromContext(ctx)
+	refTime := nowFunc().In(loc)
+	if valErr := ValidateFlightSearchIntent(intent, refTime); valErr != nil {
+		return nil, valErr
 	}
-	if len(intent.OriginAirports) == 0 {
-		code, aps := traveldata.ResolveSearchCode(intent.Origin)
-		intent.Origin = code
-		intent.OriginAirports = airportCodes(aps)
+	return intent, nil
+}
+
+// ExecuteLLMFlightSearchWithSearcher orchestrates prompt parsing -> validation -> live searcher -> ranking.
+func ExecuteLLMFlightSearchWithSearcher(ctx context.Context, req LLMSearchRequest, searcher FlightSearcher) (*LLMSearchResponse, error) {
+	if req.ChatSessionID != "" {
+		ctx = WithChatSessionID(ctx, req.ChatSessionID)
 	}
-	if intent.Destination == "" {
-		intent.Destination = "SFO"
+	if req.Timezone != "" {
+		ctx = WithUserTimezone(ctx, req.Timezone)
 	}
-	if len(intent.DestinationAirports) == 0 {
-		code, aps := traveldata.ResolveSearchCode(intent.Destination)
-		intent.Destination = code
-		intent.DestinationAirports = airportCodes(aps)
-	}
-	if intent.DepartureDate == "" {
-		intent.DepartureDate = time.Now().AddDate(0, 1, 0).Format("2006-01-02")
-	}
-	if intent.CabinClass == "" {
-		intent.CabinClass = "Economy"
+	intent, err := PrepareFlightSearchIntent(ctx, req)
+	if err != nil {
+		return nil, err
 	}
 
 	kayakURL := BuildKayakSearchURLWithOptions(KayakSearchOptions{

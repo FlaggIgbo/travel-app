@@ -268,21 +268,44 @@ func (a *API) LLMFlightSearch(c *gin.Context) {
 	resp, err := llm.ExecuteLLMFlightSearchWithSearcher(ctx, req, searcher)
 	if err != nil {
 		_ = c.Error(err)
-		if errors.Is(err, llm.ErrCacheUnavailable) {
-			// Valkey backs both the request budget and the short-term caches; if it is
-			// unreachable we fail closed instead of silently spending provider quota.
-			c.Header("Retry-After", "5")
-			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
-				"error":      "Rate limit or cache temporarily unavailable",
-				"retryAfter": 5,
-			})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "LLM search failed: " + err.Error()})
+		writeLLMSearchError(c, err)
 		return
 	}
 
 	c.JSON(http.StatusOK, resp)
+}
+
+func writeLLMSearchError(c *gin.Context, err error) {
+	var valErr *llm.IntentValidationError
+	if errors.As(err, &valErr) {
+		c.AbortWithStatusJSON(http.StatusUnprocessableEntity, valErr)
+		return
+	}
+	if errors.Is(err, llm.ErrCacheUnavailable) {
+		// Valkey backs both the request budget and the short-term caches; if it is
+		// unreachable we fail closed instead of silently spending provider quota.
+		c.Header("Retry-After", "5")
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+			"error":      "Rate limit or cache temporarily unavailable",
+			"retryAfter": 5,
+		})
+		return
+	}
+	if errors.Is(err, llm.ErrLLMUnavailable) {
+		c.Header("Retry-After", "5")
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+			"error":      "AI search parser is temporarily unavailable",
+			"retryAfter": 5,
+		})
+		return
+	}
+	if errors.Is(err, llm.ErrLLMInvalidOutput) {
+		c.AbortWithStatusJSON(http.StatusBadGateway, gin.H{
+			"error": "AI search parser returned an invalid response",
+		})
+		return
+	}
+	c.JSON(http.StatusInternalServerError, gin.H{"error": "LLM search failed: " + err.Error()})
 }
 
 // ----------------------------------------------------------------------

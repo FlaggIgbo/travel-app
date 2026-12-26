@@ -256,8 +256,12 @@ func TestLLMFlightSearch(t *testing.T) {
 	router, _, cleanup := setupTestRouter(t, false, nil)
 	defer cleanup()
 
+	// Valid structured search succeeds without requiring an LLM provider.
 	body, _ := json.Marshal(llm.LLMSearchRequest{
-		Prompt: "Find flights from JFK to London next month",
+		Origin:        "JFK",
+		Destination:   "LHR",
+		DepartureDate: "2027-01-15",
+		TripType:      "oneway",
 	})
 	req, _ := http.NewRequest("POST", "/api/llm/flights/search", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -266,6 +270,61 @@ func TestLLMFlightSearch(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("Expected status 200, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestLLMFlightSearch_ValidationReturns422(t *testing.T) {
+	router, _, cleanup := setupTestRouter(t, false, nil)
+	defer cleanup()
+
+	body, _ := json.Marshal(llm.LLMSearchRequest{
+		Origin:        "JFK",
+		Destination:   "NARNIA",
+		DepartureDate: "2027-01-15",
+		TripType:      "oneway",
+	})
+	req, _ := http.NewRequest("POST", "/api/llm/flights/search", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("Expected status 422, got %d: %s", w.Code, w.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to parse 422 body: %v", err)
+	}
+	if payload["clarificationQuestion"] == "" {
+		t.Fatalf("expected clarificationQuestion in 422 response, got %v", payload)
+	}
+}
+
+func TestLLMFlightSearch_LLMUnavailableReturns503(t *testing.T) {
+	t.Setenv("ENV", "production")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("OLLAMA_API_KEY", "")
+
+	origGw := llm.DefaultGateway()
+	t.Cleanup(func() { llm.SetDefaultGateway(origGw) })
+	llm.SetDefaultGateway(llm.NewGateway(llm.WithProviders()))
+
+	router, _, cleanup := setupTestRouter(t, false, nil)
+	defer cleanup()
+
+	body, _ := json.Marshal(llm.LLMSearchRequest{
+		Prompt: "Fly from NYC to London next Friday",
+	})
+	req, _ := http.NewRequest("POST", "/api/llm/flights/search", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("Expected status 503 when LLM gateway is unavailable, got %d: %s", w.Code, w.Body.String())
+	}
+	if w.Header().Get("Retry-After") != "5" {
+		t.Fatalf("Expected Retry-After: 5 header, got %q", w.Header().Get("Retry-After"))
 	}
 }
 
