@@ -26,7 +26,10 @@ func TestPrepareScenarioSearch_BenchmarkPromptExpandsIntoFourTrips(t *testing.T)
 			"anchorMonth": 12,
 			"anchorDays": [28, 29, 30, 31],
 			"outboundDayOffset": -1,
-			"returnDayOffset": 0
+			"returnDayOffset": 0,
+			"rangeStart": "",
+			"rangeEnd": "",
+			"frequency": ""
 		},
 		"anchorEvent": {
 			"title": "meeting",
@@ -228,6 +231,37 @@ func TestExpandScenarioTemplate_RejectsUnboundedRecurringRangesPolitely(t *testi
 	}
 	if valErr.ClarificationQuestion == "" || !strings.Contains(valErr.Message, "365") {
 		t.Fatalf("expected polite cap clarification mentioning 365 scenarios, got %+v", valErr)
+	}
+
+	yearOnly := &ScenarioTemplate{
+		Origin:      ScenarioPlaceSpec{CityHint: "Seattle"},
+		Destination: ScenarioPlaceSpec{CityHint: "Denver"},
+		Schedule: ScenarioDateSpec{
+			Mode:       "recurring",
+			AnchorYear: 2027,
+			Frequency:  "daily",
+		},
+		Traveler: ScenarioTraveler{Passengers: 1, CabinClass: "Economy"},
+	}
+	_, err = ExpandScenarioTemplate(yearOnly, ref, ScenarioExpandOptions{})
+	if !errors.As(err, &valErr) || !strings.Contains(valErr.Message, "365") {
+		t.Fatalf("expected 365-day cap rejection for year-only recurring schedule, got %v", err)
+	}
+}
+
+func TestNormalizeScenarioTemplate_CoercesLoopScheduleMode(t *testing.T) {
+	tmpl := &ScenarioTemplate{
+		Schedule: ScenarioDateSpec{
+			Mode:              "explicit_pairs",
+			AnchorYear:        2027,
+			AnchorMonth:       1,
+			AnchorDays:        []int{1, 2},
+			OutboundDayOffset: -1,
+		},
+	}
+	normalizeScenarioTemplate(tmpl, "test prompt")
+	if tmpl.Schedule.Mode != "anchor_loop" {
+		t.Fatalf("expected anchor_loop normalization when anchorMonth+anchorDays present, got %q", tmpl.Schedule.Mode)
 	}
 }
 
