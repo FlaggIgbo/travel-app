@@ -151,7 +151,7 @@ func TestFlightClawInAppOAuthAndLiveSearchFlow(t *testing.T) {
 	}
 
 	// 4. Flight search should return live FlightClaw offer
-	searchPayload := `{"origin":"EWR","destination":"LHR","departureDate":"2026-07-01","cabinClass":"Economy","passengers":2}`
+	searchPayload := `{"origin":"EWR","destination":"LHR","departureDate":"2027-07-01","cabinClass":"Economy","passengers":2}`
 	searchRec := httptest.NewRecorder()
 	searchReq := httptest.NewRequest(http.MethodPost, "/api/llm/flights/search", bytes.NewBufferString(searchPayload))
 	searchReq.Header.Set("Content-Type", "application/json")
@@ -177,7 +177,7 @@ func TestFlightClawInAppOAuthAndLiveSearchFlow(t *testing.T) {
 		t.Fatalf("expected 200 from disconnect, got %d", discRec.Code)
 	}
 
-	cityPayload := `{"origin":"New York City","destination":"Chicago","departureDate":"2026-12-19","cabinClass":"Economy","passengers":1}`
+	cityPayload := `{"origin":"New York City","destination":"Chicago","departureDate":"2027-07-19","cabinClass":"Economy","passengers":1}`
 	fallbackRec := httptest.NewRecorder()
 	fallbackReq := httptest.NewRequest(http.MethodPost, "/api/llm/flights/search", bytes.NewBufferString(cityPayload))
 	fallbackReq.Header.Set("Content-Type", "application/json")
@@ -202,7 +202,7 @@ func TestFlightClawInAppOAuthAndLiveSearchFlow(t *testing.T) {
 	if len(fallbackResp.QueryIntent.OriginAirports) < 3 || len(fallbackResp.QueryIntent.DestinationAirports) < 2 {
 		t.Fatalf("expected constituent airports for NYC/CHI, got %v -> %v", fallbackResp.QueryIntent.OriginAirports, fallbackResp.QueryIntent.DestinationAirports)
 	}
-	if !strings.HasPrefix(fallbackResp.PartnerURL, "https://www.kayak.com/flights/NYC-CHI/2026-12-19") {
+	if !strings.HasPrefix(fallbackResp.PartnerURL, "https://www.kayak.com/flights/NYC-CHI/2027-07-19") {
 		t.Fatalf("expected KAYAK partner URL, got %q", fallbackResp.PartnerURL)
 	}
 }

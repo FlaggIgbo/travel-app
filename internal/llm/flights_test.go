@@ -26,10 +26,11 @@ func TestBuildKayakSearchURLWithOptions_Bags(t *testing.T) {
 }
 
 func TestExecuteLLMFlightSearchWithSearcher_PropagatesBagsToKayakURL(t *testing.T) {
+	depDate := time.Now().AddDate(0, 2, 0).Format("2006-01-02")
 	resp, err := ExecuteLLMFlightSearchWithSearcher(context.Background(), LLMSearchRequest{
 		Origin:        "LGA",
 		Destination:   "MDW",
-		DepartureDate: "2026-12-19",
+		DepartureDate: depDate,
 		CarryOnBags:   1,
 		CheckedBags:   2,
 	}, nil)
@@ -51,12 +52,13 @@ func TestExecuteLLMFlightSearchWithSearcher_AISearchRespectsOneWay(t *testing.T)
 	t.Setenv("ENV", "production")
 	t.Setenv("GEMINI_API_KEY", "")
 	t.Setenv("OLLAMA_API_KEY", "")
+	depDate := time.Now().AddDate(0, 2, 0).Format("2006-01-02")
 
 	resp, err := ExecuteLLMFlightSearchWithSearcher(context.Background(), LLMSearchRequest{
-		Prompt:        "flights from NYC to ORD on 2026-12-19",
+		Prompt:        "flights from NYC to ORD on " + depDate,
 		Origin:        "NYC",
 		Destination:   "ORD",
-		DepartureDate: "2026-12-19",
+		DepartureDate: depDate,
 		TripType:      "oneway",
 		Passengers:    1,
 	}, nil)
@@ -66,16 +68,16 @@ func TestExecuteLLMFlightSearchWithSearcher_AISearchRespectsOneWay(t *testing.T)
 	if resp.QueryIntent.TripType != "oneway" || resp.QueryIntent.ReturnDate != "" {
 		t.Fatalf("expected oneway with empty returnDate, got tripType=%q returnDate=%q", resp.QueryIntent.TripType, resp.QueryIntent.ReturnDate)
 	}
-	if strings.Contains(resp.PartnerURL, "/2026-12-19/") {
+	if strings.Contains(resp.PartnerURL, "/"+depDate+"/") {
 		t.Fatalf("expected one-way KAYAK URL without return date, got %q", resp.PartnerURL)
 	}
 
 	// Also verify when TripType is omitted, DepartureDate set, ReturnDate empty, and prompt doesn't mention round-trip.
 	respImplicit, err := ExecuteLLMFlightSearchWithSearcher(context.Background(), LLMSearchRequest{
-		Prompt:        "flights from NYC to ORD on 2026-12-19",
+		Prompt:        "flights from NYC to ORD on " + depDate,
 		Origin:        "NYC",
 		Destination:   "ORD",
-		DepartureDate: "2026-12-19",
+		DepartureDate: depDate,
 	}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
