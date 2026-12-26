@@ -143,6 +143,22 @@ func (s *JSONSchema) ToGeminiSchema() map[string]any {
 	return out
 }
 
+func propertyToOllamaMap(v Property) map[string]any {
+	propMap := map[string]any{
+		"type": strings.ToLower(v.Type),
+	}
+	if v.Description != "" {
+		propMap["description"] = v.Description
+	}
+	if len(v.Enum) > 0 {
+		propMap["enum"] = v.Enum
+	}
+	if v.Items != nil {
+		propMap["items"] = propertyToOllamaMap(*v.Items)
+	}
+	return propMap
+}
+
 // ToOllamaSchema converts the JSONSchema to Ollama format (JSON schema object).
 func (s *JSONSchema) ToOllamaSchema() any {
 	if s == nil {
@@ -150,16 +166,7 @@ func (s *JSONSchema) ToOllamaSchema() any {
 	}
 	props := make(map[string]any, len(s.Properties))
 	for k, v := range s.Properties {
-		propMap := map[string]any{
-			"type": strings.ToLower(v.Type),
-		}
-		if v.Description != "" {
-			propMap["description"] = v.Description
-		}
-		if len(v.Enum) > 0 {
-			propMap["enum"] = v.Enum
-		}
-		props[k] = propMap
+		props[k] = propertyToOllamaMap(v)
 	}
 	out := map[string]any{
 		"type":       strings.ToLower(s.Type),

@@ -462,3 +462,32 @@ func TestGateway_UsesChatSessionIDFromContext(t *testing.T) {
 		t.Fatalf("expected generated session id, got %+v", recorder.records)
 	}
 }
+
+func TestJSONSchema_ToOllamaSchemaForwardsEnumAndItems(t *testing.T) {
+	raw := flightSearchIntentSchema.ToOllamaSchema()
+	schemaMap, ok := raw.(map[string]any)
+	if !ok {
+		t.Fatalf("expected map[string]any, got %T", raw)
+	}
+	props, ok := schemaMap["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected properties map, got %T", schemaMap["properties"])
+	}
+
+	tripProp, ok := props["tripType"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected tripType property map")
+	}
+	if enumVals, ok := tripProp["enum"].([]string); !ok || len(enumVals) == 0 {
+		t.Fatalf("expected tripType enum forwarded in Ollama schema, got %#v", tripProp["enum"])
+	}
+
+	airlinesProp, ok := props["preferredAirlines"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected preferredAirlines property map")
+	}
+	itemsMap, ok := airlinesProp["items"].(map[string]any)
+	if !ok || itemsMap["type"] != "string" {
+		t.Fatalf("expected preferredAirlines items forwarded with type=string, got %#v", airlinesProp["items"])
+	}
+}
