@@ -134,20 +134,47 @@ func (m *testMemoryKV) SetValue(key, value string, ttl time.Duration) error {
 }
 
 func TestParseNaturalLanguagePrompt_SearchReadingCache(t *testing.T) {
-	kv := newTestMemoryKV()
-	ctx := WithKVStore(context.Background(), kv)
+	origGw := DefaultGateway()
+	origNow := nowFunc
+	t.Cleanup(func() {
+		SetDefaultGateway(origGw)
+		nowFunc = origNow
+	})
 
-	prompt := "nonstop flights from NYC to Paris on 2026-10-15 under $700"
+	nowFunc = func() time.Time {
+		return time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	}
+
+	calls := 0
+	mockProvider := &staticMockProvider{
+		name:  "gemini",
+		model: "gemini-3.5-flash-lite",
+		handler: func(attempt int) (*ProviderResult, error) {
+			calls++
+			return &ProviderResult{
+				Content: `{"origin":"NYC","destination":"PAR","departureDate":"2027-01-01","cabinClass":"Economy","tripType":"oneway","maxPrice":700,"directOnly":true,"carryOnBags":1,"checkedBags":1}`,
+			}, nil
+		},
+	}
+	SetDefaultGateway(NewGateway(WithProviders(mockProvider)))
+
+	kv := newTestMemoryKV()
+	ctx := WithUserTimezone(WithKVStore(context.Background(), kv), "America/Chicago")
+
+	prompt := "nonstop flights from NYC to Paris next Friday under $700 with 1 checked bag"
 	intent1, err := ParseNaturalLanguagePrompt(ctx, prompt)
 	if err != nil {
 		t.Fatalf("unexpected error parsing prompt: %v", err)
 	}
-	if intent1.Origin != "JFK" && intent1.Origin != "NYC" {
-		t.Fatalf("unexpected origin: %s", intent1.Origin)
+	if intent1.Origin != "NYC" || intent1.Destination != "PAR" {
+		t.Fatalf("unexpected route: %s -> %s", intent1.Origin, intent1.Destination)
+	}
+	if intent1.MaxPrice != 700 || intent1.CheckedBags != 1 || intent1.CarryOnBags != 1 {
+		t.Fatalf("expected budget and bags to be parsed, got maxPrice=%v carryOn=%d checked=%d", intent1.MaxPrice, intent1.CarryOnBags, intent1.CheckedBags)
 	}
 
-	// Verify key was saved with 60s TTL
-	cacheKey := searchReadingCacheKey(prompt)
+	// Verify key was saved with 60s TTL and scoped to the local calendar date + timezone.
+	cacheKey := searchReadingCacheKey(prompt, "2026-12-25", "America/Chicago")
 	val, ok := kv.data[cacheKey]
 	if !ok || val == "" {
 		t.Fatalf("expected key %s to be set in KVStore", cacheKey)
@@ -156,7 +183,7 @@ func TestParseNaturalLanguagePrompt_SearchReadingCache(t *testing.T) {
 		t.Fatalf("expected 60s TTL for search readings, got %v", kv.ttls[cacheKey])
 	}
 
-	// Mutate cached value to prove subsequent call reads from KVStore
+	// Mutate cached value to prove subsequent call on the same day reads from KVStore.
 	mutated := *intent1
 	mutated.CabinClass = "CachedFirst"
 	raw, _ := json.Marshal(mutated)
@@ -169,6 +196,21 @@ func TestParseNaturalLanguagePrompt_SearchReadingCache(t *testing.T) {
 	if intent2.CabinClass != "CachedFirst" {
 		t.Fatalf("expected cached intent to return 'CachedFirst', got %q", intent2.CabinClass)
 	}
+	if calls != 1 {
+		t.Fatalf("expected provider to be called once before cache hit, got %d", calls)
+	}
+
+	// Advancing the local date must bypass the previous day's cache key so relative dates ("next Friday") stay fresh.
+	nowFunc = func() time.Time {
+		return time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
+	}
+	intent3, err := ParseNaturalLanguagePrompt(ctx, prompt)
+	if err != nil {
+		t.Fatalf("unexpected error after date rollover: %v", err)
+	}
+	if intent3.CabinClass == "CachedFirst" || calls != 2 {
+		t.Fatalf("expected cache miss on new calendar day, got cabin=%q calls=%d", intent3.CabinClass, calls)
+	}
 
 	// When the shared cache/Valkey fails, a typed ErrCacheUnavailable is returned
 	// so the API layer can answer 503 instead of failing open.
@@ -176,5 +218,46 @@ func TestParseNaturalLanguagePrompt_SearchReadingCache(t *testing.T) {
 	_, err = ParseNaturalLanguagePrompt(ctx, prompt)
 	if err == nil || !errors.Is(err, ErrCacheUnavailable) {
 		t.Fatalf("expected ErrCacheUnavailable, got %v", err)
+	}
+}
+
+func TestBuildFlightSearchSystemPrompt_IncludesReferenceDateAndNoFabricationRule(t *testing.T) {
+	ref := time.Date(2026, 12, 25, 9, 30, 0, 0, time.UTC)
+	prompt := buildFlightSearchSystemPrompt(ref, "America/Chicago")
+	if !strings.Contains(prompt, "2026-12-25 (Friday) in America/Chicago") {
+		t.Fatalf("expected reference date and timezone in system prompt, got: %s", prompt)
+	}
+	if !strings.Contains(prompt, "NEVER invent or guess") {
+		t.Fatalf("expected no-fabrication rule in system prompt")
+	}
+}
+
+func TestParseNaturalLanguagePrompt_NoSilentDefaultsWhenFieldsOmitted(t *testing.T) {
+	origGw := DefaultGateway()
+	t.Cleanup(func() { SetDefaultGateway(origGw) })
+
+	mockProvider := &staticMockProvider{
+		name:  "gemini",
+		model: "gemini-3.5-flash-lite",
+		handler: func(attempt int) (*ProviderResult, error) {
+			return &ProviderResult{
+				Content: `{"origin":"","destination":"TYO","departureDate":"","cabinClass":"","tripType":"","flexibleDates":true,"dateMode":"flexible","missingFields":["origin","departureDate"]}`,
+			}, nil
+		},
+	}
+	SetDefaultGateway(NewGateway(WithProviders(mockProvider)))
+
+	intent, err := ParseNaturalLanguagePrompt(context.Background(), "Find best dates to Tokyo")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if intent.Origin != "" {
+		t.Fatalf("expected empty origin instead of silent JFK default, got %q", intent.Origin)
+	}
+	if intent.DepartureDate != "" || intent.ReturnDate != "" {
+		t.Fatalf("expected empty dates instead of +1 month default, got dep=%q ret=%q", intent.DepartureDate, intent.ReturnDate)
+	}
+	if !intent.FlexibleDates || intent.DateMode != "flexible" {
+		t.Fatalf("expected flexible date mode, got flexible=%v mode=%q", intent.FlexibleDates, intent.DateMode)
 	}
 }

@@ -331,7 +331,7 @@ func TestGateway_ParseNaturalLanguagePromptWithGateway(t *testing.T) {
 	}
 }
 
-func TestGateway_ParseNaturalLanguagePromptFallsBackWhenGatewayFails(t *testing.T) {
+func TestGateway_ParseNaturalLanguagePromptReturnsErrLLMUnavailableWhenGatewayFails(t *testing.T) {
 	origGw := DefaultGateway()
 	t.Cleanup(func() { SetDefaultGateway(origGw) })
 
@@ -348,13 +348,36 @@ func TestGateway_ParseNaturalLanguagePromptFallsBackWhenGatewayFails(t *testing.
 		WithRetryBackoff(1*time.Millisecond),
 	))
 
-	// Should seamlessly fall back to heuristic parser without returning error
-	intent, err := ParseNaturalLanguagePrompt(context.Background(), "Fly from NYC to London")
-	if err != nil {
-		t.Fatalf("expected fallback to succeed, got error: %v", err)
+	// Gateway outage must surface ErrLLMUnavailable instead of falling back to hardcoded JFK->LHR heuristics.
+	_, err := ParseNaturalLanguagePrompt(context.Background(), "Fly from NYC to London")
+	if !errors.Is(err, ErrLLMUnavailable) {
+		t.Fatalf("expected ErrLLMUnavailable, got: %v", err)
 	}
-	if intent.Origin != "JFK" || intent.Destination != "LHR" {
-		t.Fatalf("unexpected fallback route: %s -> %s", intent.Origin, intent.Destination)
+}
+
+func TestGateway_ParseNaturalLanguagePromptReturnsErrLLMInvalidOutputOnMalformedJSON(t *testing.T) {
+	origGw := DefaultGateway()
+	t.Cleanup(func() { SetDefaultGateway(origGw) })
+
+	// Provider returns a valid JSON object whose field types cannot unmarshal into FlightSearchIntent.
+	malformedProvider := &staticMockProvider{
+		name:  "gemini",
+		model: "gemini-3.5-flash-lite",
+		handler: func(attempt int) (*ProviderResult, error) {
+			return &ProviderResult{
+				Content: `{"origin":"NYC","destination":"LON","departureDate":"2027-01-15","cabinClass":"Economy","tripType":"oneway","maxPrice":"not-a-number"}`,
+			}, nil
+		},
+	}
+
+	SetDefaultGateway(NewGateway(
+		WithProviders(malformedProvider),
+		WithRetryBackoff(1*time.Millisecond),
+	))
+
+	_, err := ParseNaturalLanguagePrompt(context.Background(), "Fly from NYC to London on Jan 15")
+	if !errors.Is(err, ErrLLMInvalidOutput) {
+		t.Fatalf("expected ErrLLMInvalidOutput, got: %v", err)
 	}
 }
 

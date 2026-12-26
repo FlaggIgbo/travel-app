@@ -99,9 +99,26 @@ type JSONSchema struct {
 
 // Property represents an attribute definition within a JSONSchema.
 type Property struct {
-	Type        string   `json:"type"` // "string", "number", "integer", "boolean", "array", "object"
-	Description string   `json:"description,omitempty"`
-	Enum        []string `json:"enum,omitempty"`
+	Type        string    `json:"type"` // "string", "number", "integer", "boolean", "array", "object"
+	Description string    `json:"description,omitempty"`
+	Enum        []string  `json:"enum,omitempty"`
+	Items       *Property `json:"items,omitempty"`
+}
+
+func propertyToGeminiMap(v Property) map[string]any {
+	propMap := map[string]any{
+		"type": strings.ToUpper(v.Type),
+	}
+	if v.Description != "" {
+		propMap["description"] = v.Description
+	}
+	if len(v.Enum) > 0 {
+		propMap["enum"] = v.Enum
+	}
+	if v.Items != nil {
+		propMap["items"] = propertyToGeminiMap(*v.Items)
+	}
+	return propMap
 }
 
 // ToGeminiSchema converts the JSONSchema to Google Gemini responseSchema format.
@@ -111,16 +128,7 @@ func (s *JSONSchema) ToGeminiSchema() map[string]any {
 	}
 	props := make(map[string]any, len(s.Properties))
 	for k, v := range s.Properties {
-		propMap := map[string]any{
-			"type": strings.ToUpper(v.Type),
-		}
-		if v.Description != "" {
-			propMap["description"] = v.Description
-		}
-		if len(v.Enum) > 0 {
-			propMap["enum"] = v.Enum
-		}
-		props[k] = propMap
+		props[k] = propertyToGeminiMap(v)
 	}
 	out := map[string]any{
 		"type":       strings.ToUpper(s.Type),
@@ -163,11 +171,14 @@ func (s *JSONSchema) ToOllamaSchema() any {
 	return out
 }
 
+// ErrSchemaValidation indicates a provider responded, but its payload failed JSON schema validation.
+var ErrSchemaValidation = errors.New("schema validation failed")
+
 // Validate checks that raw data is valid JSON and contains all required schema fields.
 func (s *JSONSchema) Validate(raw []byte) error {
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return fmt.Errorf("schema validation failed: invalid JSON: %w", err)
+		return fmt.Errorf("%w: invalid JSON: %v", ErrSchemaValidation, err)
 	}
 	if s == nil || len(s.Required) == 0 {
 		return nil
@@ -179,7 +190,7 @@ func (s *JSONSchema) Validate(raw []byte) error {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("schema validation failed: missing required fields [%s]", strings.Join(missing, ", "))
+		return fmt.Errorf("%w: missing required fields [%s]", ErrSchemaValidation, strings.Join(missing, ", "))
 	}
 	return nil
 }
