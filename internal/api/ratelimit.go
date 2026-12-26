@@ -19,6 +19,7 @@ type rateLimitRoute int
 
 const (
 	rateLimitLLMSearch rateLimitRoute = iota
+	rateLimitScenarioSearch
 	rateLimitFlightLookup
 	rateLimitTelemetry
 	rateLimitParseConfirmation
@@ -63,6 +64,14 @@ var rateLimitRules = map[rateLimitRoute]rateLimitRule{
 		Scope:          rateLimitByUserOrIP,
 		FailClosed:     true,
 		AnonymousLimit: 6,
+	},
+	rateLimitScenarioSearch: {
+		Endpoint:       "POST /api/llm/scenarios/search",
+		Limit:          6,
+		Window:         time.Minute,
+		Scope:          rateLimitByUserOrIP,
+		FailClosed:     true,
+		AnonymousLimit: 3,
 	},
 	rateLimitFlightLookup: {
 		Endpoint:   "GET /api/flights/lookup",
@@ -225,9 +234,14 @@ func (a *API) rateLimitUnavailable(c *gin.Context, rule rateLimitRule, err error
 	})
 }
 
-// RateLimitLLMSearch limits POST /api/llm/flights/search by client IP.
+// RateLimitLLMSearch limits POST /api/llm/flights/search by user ID or client IP.
 func (a *API) RateLimitLLMSearch() gin.HandlerFunc {
 	return a.rateLimit(rateLimitLLMSearch)
+}
+
+// RateLimitScenarioSearch limits POST /api/llm/scenarios/search by user ID or client IP.
+func (a *API) RateLimitScenarioSearch() gin.HandlerFunc {
+	return a.rateLimit(rateLimitScenarioSearch)
 }
 
 // RateLimitFlightLookup limits GET /api/flights/lookup by client IP.
