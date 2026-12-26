@@ -374,3 +374,64 @@ func TestFetchFlightCandidates_NeverSynthesizesFakePrices(t *testing.T) {
 		t.Fatalf("expected live flightclaw offer, got %+v", liveOutcome)
 	}
 }
+
+func TestFetchFlightCandidates_SanitizesUpstreamErrors(t *testing.T) {
+	intent := &FlightSearchIntent{
+		Origin:              "JFK",
+		OriginAirports:      []string{"JFK"},
+		Destination:         "LHR",
+		DestinationAirports: []string{"LHR"},
+		DepartureDate:       "2027-02-15",
+		CabinClass:          "Economy",
+		Passengers:          1,
+	}
+
+	t.Run("timeout error renders user-friendly message without leaking internal URL", func(t *testing.T) {
+		timeoutErr := &urlErrorStub{
+			op:  "Post",
+			url: "https://mcp.flightclaw.com/mcp",
+			err: context.DeadlineExceeded,
+		}
+		outcome := FetchFlightCandidates(context.Background(), intent, &stubFlightSearcher{
+			err: errors.Join(errors.New("MCP search_flights failed"), timeoutErr),
+		})
+		if outcome.Source != "flightclaw_error" {
+			t.Fatalf("expected source flightclaw_error, got %q", outcome.Source)
+		}
+		if !strings.Contains(outcome.SourceNote, "timed out") {
+			t.Fatalf("expected timeout note, got %q", outcome.SourceNote)
+		}
+		for _, leaked := range []string{"mcp.flightclaw.com", "context deadline exceeded", "MCP search_flights failed"} {
+			if strings.Contains(outcome.SourceNote, leaked) {
+				t.Fatalf("sourceNote leaked internal detail %q: %q", leaked, outcome.SourceNote)
+			}
+		}
+	})
+
+	t.Run("non-timeout upstream error renders clean unavailability note", func(t *testing.T) {
+		outcome := FetchFlightCandidates(context.Background(), intent, &stubFlightSearcher{
+			err: errors.New(`MCP search_flights failed: Post "https://mcp.flightclaw.com/mcp": dial tcp: connection refused`),
+		})
+		if outcome.Source != "flightclaw_error" {
+			t.Fatalf("expected source flightclaw_error, got %q", outcome.Source)
+		}
+		if !strings.Contains(outcome.SourceNote, "temporarily unavailable") {
+			t.Fatalf("expected clean unavailability note, got %q", outcome.SourceNote)
+		}
+		for _, leaked := range []string{"mcp.flightclaw.com", "dial tcp", "MCP search_flights failed"} {
+			if strings.Contains(outcome.SourceNote, leaked) {
+				t.Fatalf("sourceNote leaked internal detail %q: %q", leaked, outcome.SourceNote)
+			}
+		}
+	})
+}
+
+type urlErrorStub struct {
+	op  string
+	url string
+	err error
+}
+
+func (e *urlErrorStub) Error() string   { return e.op + ` "` + e.url + `": ` + e.err.Error() }
+func (e *urlErrorStub) Unwrap() error   { return e.err }
+func (e *urlErrorStub) Timeout() bool   { return errors.Is(e.err, context.DeadlineExceeded) }

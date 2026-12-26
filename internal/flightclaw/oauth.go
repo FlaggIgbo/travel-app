@@ -77,7 +77,7 @@ func NewClient(mcpURL string, httpClient *http.Client) *Client {
 		mcpURL = DefaultMCPURL
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
+		httpClient = &http.Client{Timeout: 35 * time.Second}
 	}
 	return &Client{
 		MCPURL:     mcpURL,
@@ -90,7 +90,7 @@ func (c *Client) httpClient() *http.Client {
 	if c != nil && c.HTTPClient != nil {
 		return c.HTTPClient
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return &http.Client{Timeout: 35 * time.Second}
 }
 
 // GeneratePKCEVerifier returns a cryptographically random RFC 7636 code verifier.

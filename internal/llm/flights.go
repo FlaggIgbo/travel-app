@@ -678,9 +678,12 @@ func FetchFlightCandidates(ctx context.Context, intent *FlightSearchIntent, sear
 			if errors.Is(searchErr, ErrSearcherUnauthorized) {
 				source = "flightclaw_auth_expired"
 				sourceNote = "Your FlightClaw session expired or was revoked. Reconnect FlightClaw to search live fares, or view fares on KAYAK."
+			} else if isFlightSearchTimeoutError(searchErr) {
+				source = "flightclaw_error"
+				sourceNote = "FlightClaw live search timed out before results arrived. You can retry or view live fares directly on KAYAK."
 			} else {
 				source = "flightclaw_error"
-				sourceNote = "FlightClaw live search failed (" + searchErr.Error() + "). You can retry or view live fares directly on KAYAK."
+				sourceNote = "FlightClaw live search is temporarily unavailable. You can retry or view live fares directly on KAYAK."
 			}
 		} else {
 			source = "flightclaw"
@@ -714,6 +717,17 @@ func FetchFlightCandidates(ctx context.Context, intent *FlightSearchIntent, sear
 		SourceNote: sourceNote,
 		PartnerURL: kayakURL,
 	}
+}
+
+func isFlightSearchTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var netErr interface{ Timeout() bool }
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 // ExecuteLLMFlightSearchWithSearcher orchestrates prompt parsing -> validation -> live searcher -> ranking.

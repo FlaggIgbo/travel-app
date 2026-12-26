@@ -257,6 +257,13 @@ func normalizeParsedConfirmation(p *ParsedConfirmation) {
 	if p.CabinClass == "" {
 		p.CabinClass = "Economy"
 	}
+	if p.Type == "flight" || p.Type == "plane" {
+		if trimmedCarrier := strings.TrimSpace(p.Carrier); len(trimmedCarrier) == 2 {
+			if al, ok := traveldata.GetAirline(trimmedCarrier); ok && al.Name != "" {
+				p.Carrier = al.Name
+			}
+		}
+	}
 	if p.Origin != "" {
 		p.Origin = strings.ToUpper(strings.TrimSpace(p.Origin))
 		if p.OriginName == "" {

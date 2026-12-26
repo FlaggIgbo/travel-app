@@ -678,7 +678,7 @@ func (d *DB) CreateBooking(userID string, b Booking) (*Booking, error) {
 	}
 
 	if b.ID == "" {
-		b.ID = fmt.Sprintf("bk-%d", time.Now().UnixNano()%1000000)
+		b.ID = "bk-" + uuid.NewString()
 	}
 	b.UserID = userID
 	if b.Currency == "" {

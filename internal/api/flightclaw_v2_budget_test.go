@@ -328,3 +328,113 @@ func TestFlightSearch_ValkeyDownReturns503(t *testing.T) {
 		t.Fatalf("expected Retry-After: 5 header, got %q", rec.Header().Get("Retry-After"))
 	}
 }
+
+type deadlineCapturingTransport struct {
+	mu        sync.Mutex
+	deadlines []time.Duration
+	inner     http.Handler
+}
+
+func (d *deadlineCapturingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if dl, ok := req.Context().Deadline(); ok {
+		d.mu.Lock()
+		d.deadlines = append(d.deadlines, time.Until(dl))
+		d.mu.Unlock()
+	}
+	rec := httptest.NewRecorder()
+	d.inner.ServeHTTP(rec, req)
+	resp := rec.Result()
+	resp.Request = req
+	return resp, nil
+}
+
+func TestFlightClawPerLegTimeout_HeadroomAndEnvOverrides(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	runProbe := func(t *testing.T, intent *llm.FlightSearchIntent) []time.Duration {
+		t.Helper()
+		fcHandler := &recordingFCHandler{
+			metroOffers: []map[string]any{{
+				"id":            "off_probe_1",
+				"airline":       "American Airlines",
+				"airline_code":  "AA",
+				"flight_number": "AA 1",
+				"origin":        "ORD",
+				"destination":   "JFK",
+				"stops":         0,
+				"price":         200,
+				"currency":      "USD",
+			}},
+		}
+		tr := &deadlineCapturingTransport{inner: fcHandler}
+		kv := newMockKVStore()
+		apiHandler := &API{
+			Sessions:   kv,
+			KV:         kv,
+			FlightClaw: flightclaw.NewClient("https://mock.fc.test/mcp", &http.Client{Transport: tr}),
+		}
+		searcher := &flightClawRequestSearcher{
+			api: apiHandler,
+			tok: &flightclaw.Token{AccessToken: "mock-token"},
+			key: "test-tok-key",
+			ttl: 5 * time.Minute,
+		}
+		if _, err := searcher.Search(context.Background(), intent); err != nil {
+			t.Fatalf("unexpected search error: %v", err)
+		}
+		return tr.deadlines
+	}
+
+	t.Run("single airport search gets full prompt time cap headroom", func(t *testing.T) {
+		deadlines := runProbe(t, &llm.FlightSearchIntent{
+			Origin:        "ORD",
+			Destination:   "JFK",
+			DepartureDate: "2026-12-19",
+			CabinClass:    "Economy",
+			Passengers:    1,
+		})
+		if len(deadlines) == 0 {
+			t.Fatal("expected request deadlines to be captured")
+		}
+		// search_flights is the last call in the MCP handshake and must have > 30s left (35s cap).
+		if last := deadlines[len(deadlines)-1]; last < 30*time.Second {
+			t.Fatalf("expected single-leg search_flights deadline >= 30s, got %s", last)
+		}
+	})
+
+	t.Run("metro search gets at least 25s per-leg timeout", func(t *testing.T) {
+		deadlines := runProbe(t, &llm.FlightSearchIntent{
+			Origin:              "CHI",
+			OriginAirports:      []string{"ORD", "MDW"},
+			Destination:         "NYC",
+			DestinationAirports: []string{"JFK", "LGA", "EWR"},
+			DepartureDate:       "2026-12-19",
+			CabinClass:          "Economy",
+			Passengers:          1,
+		})
+		if len(deadlines) == 0 {
+			t.Fatal("expected request deadlines to be captured")
+		}
+		if last := deadlines[len(deadlines)-1]; last < 20*time.Second {
+			t.Fatalf("expected metro search_flights deadline >= 20s, got %s", last)
+		}
+	})
+
+	t.Run("FLIGHTCLAW_PER_LEG_TIMEOUT_SECS overrides default per-leg cap", func(t *testing.T) {
+		t.Setenv("FLIGHTCLAW_TIME_CAP_SECS", "12")
+		t.Setenv("FLIGHTCLAW_PER_LEG_TIMEOUT_SECS", "4")
+		deadlines := runProbe(t, &llm.FlightSearchIntent{
+			Origin:        "ORD",
+			Destination:   "JFK",
+			DepartureDate: "2026-12-19",
+			CabinClass:    "Economy",
+			Passengers:    1,
+		})
+		if len(deadlines) == 0 {
+			t.Fatal("expected request deadlines to be captured")
+		}
+		if last := deadlines[len(deadlines)-1]; last > 4500*time.Millisecond || last < 2*time.Second {
+			t.Fatalf("expected search_flights deadline ~4s from env override, got %s", last)
+		}
+	})
+}

@@ -67,7 +67,7 @@ Cache keys are derived from a SHA-256 of normalized, uppercased inputs, so no ra
 `flightSearchBudget` is created once per prompt and threaded through every leg call:
 
 - **Hard call budget**: `FLIGHTCLAW_PROMPT_BUDGET` (default **4**) calls per prompt, encompassing the metro-code search plus any constituent fan-out.
-- **Time cap**: `FLIGHTCLAW_TIME_CAP_SECS` (default **20s**) for the whole prompt; each individual leg gets at most **8s** and never more than the remaining prompt time.
+- **Time cap**: `FLIGHTCLAW_TIME_CAP_SECS` (default **35s**) for the whole prompt; each individual leg gets at most `FLIGHTCLAW_PER_LEG_TIMEOUT_SECS` (default **25s**, or the full prompt cap when there is no constituent fan-out) and never more than the remaining prompt time.
 - **Ordered pruning**: metro/primary code (`CHI`→`NYC`) is always attempted first — one call, no fan-out when it succeeds. Only on rejection/empty results does fan-out sort constituent pairs by `traveldata.AirportPairHubScore(orig, dst, intent.PreferredAirlines)`, which weights **+10** for each endpoint that is a hub of a preferred carrier (e.g. `ORD`/`JFK` for `AA`) and **+2** for generic hub membership, then spends remaining calls in that order until the call or time budget is exhausted.
 - **Cache-aware**: a cached leg is served without consuming budget, and cached pairs are skipped during pruning, so a repeated scenario costs zero provider calls.
 - Exhausted budget and pruning decisions emit `flightclaw.budget_exhausted_pruning` / `flightclaw.time_cap_pruning` telemetry with the call count so tuning is observable.

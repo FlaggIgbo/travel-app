@@ -482,6 +482,7 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     page,
     request,
   }) => {
+    test.setTimeout(60_000);
     // Build a minimal valid PDF 1.4 in memory with generic synthetic confirmation text (zero PII)
     const buildMinimalPDF = (lines: string[]): Buffer => {
       const contentLines: string[] = [];
@@ -564,7 +565,9 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     });
     await page.locator('.btn-pdf-autofill').click();
 
-    await expect(page.locator('.pdf-status-ok')).toContainText('Autofilled from trip-confirmation.pdf');
+    await expect(page.locator('.pdf-status-ok')).toContainText('Autofilled from trip-confirmation.pdf', {
+      timeout: 35_000,
+    });
     await expect(page.locator('.modal-form input[placeholder*="DL-88912"]')).toHaveValue('PDF991');
     await expect(page.locator('.modal-form input[placeholder*="Delta"]')).toHaveValue('American Airlines');
     await expect(page.locator('.modal-form input[placeholder*="JFK, NYP"]')).toHaveValue('JFK');

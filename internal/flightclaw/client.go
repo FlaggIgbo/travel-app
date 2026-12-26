@@ -152,7 +152,7 @@ func (c *Client) SearchFlights(ctx context.Context, accessToken string, params S
 	}
 
 	// 2. Send notifications/initialized (best-effort; short timeout so it cannot stall searches).
-	notifCtx, notifCancel := context.WithTimeout(ctx, 5*time.Second)
+	notifCtx, notifCancel := context.WithTimeout(ctx, 2*time.Second)
 	_ = c.doMCPNotification(notifCtx, accessToken, sessionID, jsonRPCRequest{
 		JSONRPC: "2.0",
 		Method:  "notifications/initialized",

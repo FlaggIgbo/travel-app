@@ -32,7 +32,6 @@ const (
 	flightClawTokenTTL           = 5 * time.Minute
 	flightClawAnonCookieTTL      = 7 * 24 * time.Hour
 	flightClawSearchCacheTTL     = 5 * time.Minute
-	flightClawSearchTimeout      = 35 * time.Second
 	flightClawTokenKeyPrefix     = "flightclaw_token:"
 	flightClawCacheKeyPrefix     = "flightclaw_search:"
 	flightClawStatusConnected    = "connected"
@@ -435,8 +434,8 @@ func (a *API) flightClawSearcherForRequest(c *gin.Context) llm.FlightSearcher {
 const (
 	flightClawLegCacheKeyPrefix       = "flightclaw_leg:"
 	defaultFlightClawPromptCallBudget = 4
-	defaultFlightClawPromptTimeCap    = 20 * time.Second
-	flightClawPerLegTimeout           = 8 * time.Second
+	defaultFlightClawPromptTimeCap    = 35 * time.Second
+	defaultFlightClawPerLegTimeout    = 25 * time.Second
 )
 
 // errFlightSearchBudgetExhausted is returned when a prompt exhausts its FlightClaw call budget.
@@ -445,23 +444,37 @@ var errFlightSearchBudgetExhausted = errors.New("flight search call budget exhau
 // flightSearchBudget enforces a hard per-prompt FlightClaw call budget plus a wall-clock
 // time cap so a multi-date / multi-airport scenario cannot fan out unbounded.
 type flightSearchBudget struct {
-	mu        sync.Mutex
-	maxCalls  int
-	usedCalls int
-	deadline  time.Time
+	mu            sync.Mutex
+	maxCalls      int
+	usedCalls     int
+	perLegTimeout time.Duration
+	deadline      time.Time
 }
 
-func newFlightSearchBudget(maxCalls int, timeCap time.Duration) *flightSearchBudget {
+func newFlightSearchBudget(maxCalls int, timeCap, perLegTimeout time.Duration) *flightSearchBudget {
 	if maxCalls <= 0 {
 		maxCalls = defaultFlightClawPromptCallBudget
 	}
 	if timeCap <= 0 {
 		timeCap = defaultFlightClawPromptTimeCap
 	}
-	return &flightSearchBudget{
-		maxCalls: maxCalls,
-		deadline: time.Now().Add(timeCap),
+	if perLegTimeout <= 0 {
+		perLegTimeout = defaultFlightClawPerLegTimeout
 	}
+	if perLegTimeout > timeCap {
+		perLegTimeout = timeCap
+	}
+	return &flightSearchBudget{
+		maxCalls:      maxCalls,
+		perLegTimeout: perLegTimeout,
+		deadline:      time.Now().Add(timeCap),
+	}
+}
+
+func (b *flightSearchBudget) PerLegTimeout() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.perLegTimeout
 }
 
 func (b *flightSearchBudget) TryAcquire() bool {
@@ -542,7 +555,7 @@ func (s *flightClawRequestSearcher) searchLeg(ctx context.Context, fc *flightcla
 		if remaining <= 0 {
 			return nil, context.DeadlineExceeded
 		}
-		perLeg := flightClawPerLegTimeout
+		perLeg := budget.PerLegTimeout()
 		if remaining < perLeg {
 			perLeg = remaining
 		}
@@ -612,6 +625,8 @@ func (s *flightClawRequestSearcher) Search(ctx context.Context, intent *llm.Flig
 		params.MaxConnections = &zero
 	}
 
+	hasConstituents := len(intent.OriginAirports) > 1 || len(intent.DestinationAirports) > 1
+
 	callBudget := defaultFlightClawPromptCallBudget
 	if envBudget := os.Getenv("FLIGHTCLAW_PROMPT_BUDGET"); envBudget != "" {
 		if b, err := strconv.Atoi(envBudget); err == nil && b > 0 {
@@ -624,6 +639,16 @@ func (s *flightClawRequestSearcher) Search(ctx context.Context, intent *llm.Flig
 			timeCap = time.Duration(s) * time.Second
 		}
 	}
+	perLegTimeout := defaultFlightClawPerLegTimeout
+	if !hasConstituents {
+		// Single-airport searches do not fan out, so allow the leg up to the full prompt time cap.
+		perLegTimeout = timeCap
+	}
+	if envLeg := os.Getenv("FLIGHTCLAW_PER_LEG_TIMEOUT_SECS"); envLeg != "" {
+		if s, err := strconv.Atoi(envLeg); err == nil && s > 0 {
+			perLegTimeout = time.Duration(s) * time.Second
+		}
+	}
 
 	searchStart := time.Now()
 	searchCtx := ctx
@@ -632,12 +657,11 @@ func (s *flightClawRequestSearcher) Search(ctx context.Context, intent *llm.Flig
 		searchCtx, cancel = context.WithTimeout(ctx, timeCap)
 		defer cancel()
 	}
-	budget := newFlightSearchBudget(callBudget, timeCap)
+	budget := newFlightSearchBudget(callBudget, timeCap, perLegTimeout)
 
 	// Step 1: Prefer metro-code / primary route search first (e.g. CHI -> NYC)
 	offers, err := s.searchLeg(searchCtx, fc, tok, params, intent.DirectOnly, budget)
 	isTimeout := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || searchCtx.Err() != nil
-	hasConstituents := len(intent.OriginAirports) > 1 || len(intent.DestinationAirports) > 1
 
 	// Step 2: If metro-code search returned 0 offers or failed, prune smartly under hard budget across constituent hubs
 	if !isTimeout && (err != nil || len(offers) == 0) && hasConstituents {
