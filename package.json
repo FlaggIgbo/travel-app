@@ -11,7 +11,7 @@
     "server": "go run .",
     "build:full": "npm run build && go build -o travel-app .",
     "test:e2e": "npx playwright test",
-    "test:frontend": "node --test tests/rateLimit.test.mjs"
+    "test:frontend": "node --test tests/rateLimit.test.mjs tests/flightSearchStream.test.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

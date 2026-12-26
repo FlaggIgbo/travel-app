@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,6 +146,61 @@ func TestLLMFlightSearchContract_HTTPStatusCodes(t *testing.T) {
 
 		if w.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("SSE stream returns 422 before flushing headers on invalid input", func(t *testing.T) {
+		body, _ := json.Marshal(llm.LLMSearchRequest{
+			Origin:        "JFK",
+			Destination:   "NARNIA",
+			DepartureDate: futureDate,
+			TripType:      "oneway",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/llm/flights/search", bytes.NewBuffer(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("expected 422 before SSE stream starts, got %d: %s", w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Header().Get("Content-Type"), "text/event-stream") {
+			t.Fatalf("expected JSON error content-type on 422, got %q", w.Header().Get("Content-Type"))
+		}
+	})
+
+	t.Run("SSE stream emits typed intent, stage, results, explanation, and done events", func(t *testing.T) {
+		origGw := llm.DefaultGateway()
+		t.Cleanup(func() { llm.SetDefaultGateway(origGw) })
+		llm.SetDefaultGateway(llm.NewGateway(llm.WithProviders()))
+
+		body, _ := json.Marshal(llm.LLMSearchRequest{
+			Origin:        "JFK",
+			Destination:   "LHR",
+			DepartureDate: futureDate,
+			TripType:      "oneway",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/llm/flights/search", bytes.NewBuffer(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Header().Get("Content-Type"), "text/event-stream") {
+			t.Fatalf("expected text/event-stream content-type, got %q", w.Header().Get("Content-Type"))
+		}
+		if w.Header().Get("X-Accel-Buffering") != "no" {
+			t.Fatalf("expected X-Accel-Buffering: no, got %q", w.Header().Get("X-Accel-Buffering"))
+		}
+		raw := w.Body.String()
+		for _, wantEvent := range []string{"event: intent\n", "event: stage\n", "event: results\n", "event: explanation\n", "event: done\n"} {
+			if !strings.Contains(raw, wantEvent) {
+				t.Fatalf("expected SSE body to contain %q, got:\n%s", wantEvent, raw)
+			}
 		}
 	})
 }
