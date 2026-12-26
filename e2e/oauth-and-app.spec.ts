@@ -369,19 +369,30 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(page.locator('.modal-form .benefits-pills')).toContainText('1 free checked bag');
     await expect(page.locator('.modal-form .benefits-pills')).toContainText('24h before departure');
 
-    // Switch to Round-trip, fill Leg 1 & Leg 2, and create a single multi-leg booking
+    // Switch to Round-trip, mirror Leg 1 -> Leg 2, set distinct arrival times, and verify Edit preserves Leg 1 arrival
+    const rtCode = `RT-${Date.now().toString().slice(-5)}`;
+    await page.locator('.modal-form input[placeholder*="DL-88912"]').fill(rtCode);
     await page.locator('.trip-type-btn', { hasText: 'Round-trip' }).click();
-    await expect(page.locator('.extra-leg-card')).toBeVisible();
+    const leg2Card = page.locator('.extra-legs-section .extra-leg-card').first();
+    await expect(leg2Card).toBeVisible();
     await page.locator('.modal-form input[placeholder*="JFK, NYP"]').fill('LGA');
     await page.locator('.modal-form input[placeholder*="LHR, WAS"]').fill('ORD');
-    await page.locator('.extra-leg-card input[placeholder*="AA 2389"]').fill('AA 2389');
-    await page.locator('.extra-leg-card input[placeholder*="ORD"]').fill('ORD');
-    await page.locator('.extra-leg-card input[placeholder*="LGA"]').fill('LGA');
+    await page.locator('.leg-editor-card input[type="datetime-local"]').first().fill('2026-12-14T18:00');
+    await page.locator('.leg-editor-card input[type="datetime-local"]').nth(1).fill('2026-12-14T19:45');
+    await leg2Card.locator('.btn-mirror-route').click();
+    await expect(leg2Card.locator('input[placeholder*="ORD"]')).toHaveValue('ORD');
+    await expect(leg2Card.locator('input[placeholder*="LGA"]')).toHaveValue('LGA');
+    await leg2Card.locator('input[placeholder*="AA 2389"]').fill('AA 2389');
+    await leg2Card.locator('input[type="datetime-local"]').first().fill('2026-12-16T20:10');
+    await leg2Card.locator('input[type="datetime-local"]').nth(1).fill('2026-12-16T22:15');
     await page.locator('.modal-form button[type="submit"]').click();
 
-    const rtCard = page.locator('.booking-card', { hasText: 'Round-trip' }).first();
+    const rtCard = page.locator('.booking-card', { hasText: rtCode }).first();
     await expect(rtCard).toBeVisible();
+    await expect(rtCard.locator('.carrier-title')).toContainText('Chicago trip');
+    await expect(rtCard.locator('.carrier-subtitle')).toContainText('American Airlines');
     await expect(rtCard).toContainText(/\bE[SD]T\b/);
+    await expect(rtCard.locator('.roundtrip-return-line')).toContainText('AA 2389');
     await expect(rtCard.locator('img.carrier-logo')).toHaveAttribute('src', /\/AA\.png$/);
     await rtCard.locator('.card-summary').click();
     const rtDrawer = page.locator('.booking-drawer');
@@ -394,6 +405,13 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(rtDrawer.locator('.card-details')).toContainText('Estimated Rewards');
     await expect(rtDrawer.locator('.card-details')).toContainText('Chase UR pts');
     await expect(rtDrawer.locator('.card-details')).toContainText('Avios');
+
+    // Open Edit on the round-trip booking and confirm Leg 1 arrival wasn't overwritten by Leg 2 arrival
+    await rtDrawer.locator('.card-details button.btn-subtle', { hasText: 'Edit' }).click();
+    await expect(page.locator('.modal-card')).toBeVisible();
+    await expect(page.locator('.leg-editor-card input[type="datetime-local"]').nth(1)).toHaveValue('2026-12-14T19:45');
+    await expect(page.locator('.extra-legs-section .extra-leg-card').first().locator('input[type="datetime-local"]').nth(1)).toHaveValue('2026-12-16T22:15');
+    await page.locator('.modal-card .close-btn').click();
   });
 
   test('KAYAK-style airport typeahead groups metro airports (Mumbai BOM/NMI, NYC) and route directory links to KAYAK', async ({

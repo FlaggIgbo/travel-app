@@ -145,6 +145,27 @@ def capture_suite(
         wait.until(lambda d: not d.find_elements(By.CSS_SELECTOR, ".booking-drawer"))
         driver.execute_script("window.scrollTo(0, 0);")
 
+    # 2h. Round-trip modal showing Outbound (Leg 1) + Return (Leg 2) clearly side-by-side in flow
+    add_btn = driver.find_element(By.CSS_SELECTOR, "header.bookings-header .action-btn-primary")
+    js_click(driver, add_btn)
+    wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".modal-card")))
+    rt_btn = driver.find_element(By.XPATH, "//button[contains(@class, 'trip-type-btn')][contains(., 'Round-trip')]")
+    js_click(driver, rt_btn)
+    leg2 = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".extra-legs-section .extra-leg-card")))
+    driver.find_element(By.CSS_SELECTOR, ".leg-editor-card input[placeholder*='Delta']").send_keys("American Airlines")
+    driver.find_element(By.CSS_SELECTOR, ".leg-editor-card input[placeholder*='JFK, NYP']").send_keys("ORD")
+    driver.find_element(By.CSS_SELECTOR, ".leg-editor-card input[placeholder*='LHR, WAS']").send_keys("LGA")
+    js_click(driver, leg2.find_element(By.CSS_SELECTOR, ".btn-mirror-route"))
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", leg2)
+    time.sleep(0.25)
+    driver.save_screenshot(str(pages_dir / "02h-bookings-roundtrip-modal.png"))
+    if components_dir is not None:
+        driver.find_element(By.CSS_SELECTOR, ".modal-card").screenshot(
+            str(components_dir / "component-roundtrip-modal.png")
+        )
+    js_click(driver, driver.find_element(By.CSS_SELECTOR, ".modal-card .close-btn"))
+    wait.until(lambda d: not d.find_elements(By.CSS_SELECTOR, ".modal-card"))
+
     # 2e. Trips & Timeline view (grouped trips, alert banners, and day-by-day timeline)
     driver.execute_script("window.scrollTo(0, 0);")
     driver.find_element(

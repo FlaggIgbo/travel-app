@@ -130,3 +130,43 @@ func TestSeedDataIncludesNormalizedTimestamps(t *testing.T) {
 		}
 	}
 }
+
+func TestDestinationCityFor(t *testing.T) {
+	cases := []struct {
+		name string
+		b    db.Booking
+		want string
+	}{
+		{
+			name: "flight airport",
+			b:    db.Booking{Type: db.BookingTypeFlight, Origin: "LGA", Destination: "ORD"},
+			want: "Chicago",
+		},
+		{
+			name: "london airport",
+			b:    db.Booking{Type: db.BookingTypeFlight, Origin: "JFK", Destination: "LHR"},
+			want: "London",
+		},
+		{
+			name: "train station",
+			b:    db.Booking{Type: db.BookingTypeTrain, Origin: "NYP", Destination: "WAS"},
+			want: "Washington",
+		},
+		{
+			name: "bus terminal in New York",
+			b:    db.Booking{Type: db.BookingTypeBus, Origin: "BOS", Destination: "PABT"},
+			want: "New York",
+		},
+		{
+			name: "hotel uses city origin",
+			b:    db.Booking{Type: db.BookingTypeHotel, Origin: "TYO", Destination: "PROP", DestinationName: "Park Hyatt"},
+			want: "Tokyo",
+		},
+	}
+
+	for _, tc := range cases {
+		if got := destinationCityFor(tc.b); got != tc.want {
+			t.Fatalf("%s: destinationCityFor() = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
