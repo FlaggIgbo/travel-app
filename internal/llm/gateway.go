@@ -99,10 +99,12 @@ type JSONSchema struct {
 
 // Property represents an attribute definition within a JSONSchema.
 type Property struct {
-	Type        string    `json:"type"` // "string", "number", "integer", "boolean", "array", "object"
-	Description string    `json:"description,omitempty"`
-	Enum        []string  `json:"enum,omitempty"`
-	Items       *Property `json:"items,omitempty"`
+	Type        string              `json:"type"` // "string", "number", "integer", "boolean", "array", "object"
+	Description string              `json:"description,omitempty"`
+	Enum        []string            `json:"enum,omitempty"`
+	Items       *Property           `json:"items,omitempty"`
+	Properties  map[string]Property `json:"properties,omitempty"`
+	Required    []string            `json:"required,omitempty"`
 }
 
 func propertyToGeminiMap(v Property) map[string]any {
@@ -117,6 +119,16 @@ func propertyToGeminiMap(v Property) map[string]any {
 	}
 	if v.Items != nil {
 		propMap["items"] = propertyToGeminiMap(*v.Items)
+	}
+	if len(v.Properties) > 0 {
+		nested := make(map[string]any, len(v.Properties))
+		for k, prop := range v.Properties {
+			nested[k] = propertyToGeminiMap(prop)
+		}
+		propMap["properties"] = nested
+	}
+	if len(v.Required) > 0 {
+		propMap["required"] = v.Required
 	}
 	return propMap
 }
@@ -156,6 +168,16 @@ func propertyToOllamaMap(v Property) map[string]any {
 	if v.Items != nil {
 		propMap["items"] = propertyToOllamaMap(*v.Items)
 	}
+	if len(v.Properties) > 0 {
+		nested := make(map[string]any, len(v.Properties))
+		for k, prop := range v.Properties {
+			nested[k] = propertyToOllamaMap(prop)
+		}
+		propMap["properties"] = nested
+	}
+	if len(v.Required) > 0 {
+		propMap["required"] = v.Required
+	}
 	return propMap
 }
 
@@ -181,23 +203,76 @@ func (s *JSONSchema) ToOllamaSchema() any {
 // ErrSchemaValidation indicates a provider responded, but its payload failed JSON schema validation.
 var ErrSchemaValidation = errors.New("schema validation failed")
 
-// Validate checks that raw data is valid JSON and contains all required schema fields.
+// Validate checks that raw data is valid JSON and contains all required schema fields
+// (recursing into present nested objects and object arrays).
 func (s *JSONSchema) Validate(raw []byte) error {
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return fmt.Errorf("%w: invalid JSON: %v", ErrSchemaValidation, err)
 	}
-	if s == nil || len(s.Required) == 0 {
+	if s == nil {
 		return nil
 	}
+	return validateObjectFields("", m, s.Properties, s.Required)
+}
+
+func validateObjectFields(prefix string, obj map[string]any, props map[string]Property, required []string) error {
 	var missing []string
-	for _, reqField := range s.Required {
-		if val, exists := m[reqField]; !exists || val == nil {
-			missing = append(missing, reqField)
+	for _, reqField := range required {
+		if val, exists := obj[reqField]; !exists || val == nil {
+			if prefix != "" {
+				missing = append(missing, prefix+"."+reqField)
+			} else {
+				missing = append(missing, reqField)
+			}
 		}
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("%w: missing required fields [%s]", ErrSchemaValidation, strings.Join(missing, ", "))
+	}
+
+	for field, prop := range props {
+		val, exists := obj[field]
+		if !exists || val == nil {
+			continue
+		}
+		fieldPath := field
+		if prefix != "" {
+			fieldPath = prefix + "." + field
+		}
+		switch strings.ToLower(prop.Type) {
+		case "object":
+			if len(prop.Properties) > 0 || len(prop.Required) > 0 {
+				child, ok := val.(map[string]any)
+				if !ok {
+					return fmt.Errorf("%w: field %s must be an object", ErrSchemaValidation, fieldPath)
+				}
+				if err := validateObjectFields(fieldPath, child, prop.Properties, prop.Required); err != nil {
+					return err
+				}
+			}
+		case "array":
+			if prop.Items != nil && strings.EqualFold(prop.Items.Type, "object") &&
+				(len(prop.Items.Properties) > 0 || len(prop.Items.Required) > 0) {
+				arr, ok := val.([]any)
+				if !ok {
+					return fmt.Errorf("%w: field %s must be an array", ErrSchemaValidation, fieldPath)
+				}
+				for idx, elem := range arr {
+					if elem == nil {
+						continue
+					}
+					child, ok := elem.(map[string]any)
+					if !ok {
+						return fmt.Errorf("%w: field %s[%d] must be an object", ErrSchemaValidation, fieldPath, idx)
+					}
+					itemPath := fmt.Sprintf("%s[%d]", fieldPath, idx)
+					if err := validateObjectFields(itemPath, child, prop.Items.Properties, prop.Items.Required); err != nil {
+						return err
+					}
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -210,6 +285,7 @@ type GatewayRequest struct {
 	PDFData       []byte      // For multimodal Gemini input
 	Schema        *JSONSchema // Enforces output schema
 	Timeout       time.Duration
+	MaxTokens     int // Optional output token ceiling (provider default applies when <= 0)
 }
 
 // GatewayResponse returns structured output and call metadata.
@@ -625,6 +701,9 @@ func (p *GeminiProvider) Execute(ctx context.Context, req GatewayRequest) (*Prov
 		"responseMimeType": "application/json",
 		"temperature":      0.1,
 	}
+	if req.MaxTokens > 0 {
+		generationConfig["maxOutputTokens"] = req.MaxTokens
+	}
 	if req.Schema != nil {
 		generationConfig["responseSchema"] = req.Schema.ToGeminiSchema()
 	}
@@ -753,6 +832,11 @@ func (p *OllamaProvider) Execute(ctx context.Context, req GatewayRequest) (*Prov
 		formatValue = req.Schema.ToOllamaSchema()
 	}
 
+	numPredict := req.MaxTokens
+	if numPredict <= 0 {
+		numPredict = 512
+	}
+
 	reqBody := map[string]any{
 		"model":  cfg.model,
 		"stream": false,
@@ -761,7 +845,7 @@ func (p *OllamaProvider) Execute(ctx context.Context, req GatewayRequest) (*Prov
 		"options": map[string]any{
 			"temperature": 0.1,
 			"num_ctx":     8192,
-			"num_predict": 512,
+			"num_predict": numPredict,
 		},
 		"messages": messages,
 	}

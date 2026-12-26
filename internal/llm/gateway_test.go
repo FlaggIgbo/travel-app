@@ -491,3 +491,122 @@ func TestJSONSchema_ToOllamaSchemaForwardsEnumAndItems(t *testing.T) {
 		t.Fatalf("expected preferredAirlines items forwarded with type=string, got %#v", airlinesProp["items"])
 	}
 }
+
+func TestJSONSchema_NestedObjectAndArrayValidationAndConversion(t *testing.T) {
+	nestedSchema := &JSONSchema{
+		Type: "object",
+		Properties: map[string]Property{
+			"origin": {
+				Type: "object",
+				Properties: map[string]Property{
+					"query":    {Type: "string"},
+					"cityHint": {Type: "string"},
+				},
+				Required: []string{"query"},
+			},
+			"pairs": {
+				Type: "array",
+				Items: &Property{
+					Type: "object",
+					Properties: map[string]Property{
+						"outboundDate": {Type: "string"},
+					},
+					Required: []string{"outboundDate"},
+				},
+			},
+		},
+		Required: []string{"origin"},
+	}
+
+	gem := nestedSchema.ToGeminiSchema()
+	gemProps := gem["properties"].(map[string]any)
+	gemOrigin := gemProps["origin"].(map[string]any)
+	if gemOrigin["type"] != "OBJECT" {
+		t.Fatalf("expected Gemini nested object type OBJECT, got %#v", gemOrigin["type"])
+	}
+	if _, ok := gemOrigin["properties"].(map[string]any)["query"]; !ok {
+		t.Fatalf("expected Gemini nested properties.query, got %#v", gemOrigin)
+	}
+	if req, ok := gemOrigin["required"].([]string); !ok || len(req) != 1 || req[0] != "query" {
+		t.Fatalf("expected Gemini nested required=[query], got %#v", gemOrigin["required"])
+	}
+
+	ollama := nestedSchema.ToOllamaSchema().(map[string]any)
+	olProps := ollama["properties"].(map[string]any)
+	olPairs := olProps["pairs"].(map[string]any)
+	olPairItems := olPairs["items"].(map[string]any)
+	if olPairItems["type"] != "object" {
+		t.Fatalf("expected Ollama array item type object, got %#v", olPairItems["type"])
+	}
+	if _, ok := olPairItems["properties"].(map[string]any)["outboundDate"]; !ok {
+		t.Fatalf("expected Ollama nested item property outboundDate, got %#v", olPairItems)
+	}
+
+	if err := nestedSchema.Validate([]byte(`{"origin":{"cityHint":"Chicago"}}`)); !errors.Is(err, ErrSchemaValidation) {
+		t.Fatalf("expected missing nested required field error, got: %v", err)
+	}
+	if err := nestedSchema.Validate([]byte(`{"origin":{"query":"Hyde Park"},"pairs":[{"outboundDate":""},{"other":"missing"}]}`)); !errors.Is(err, ErrSchemaValidation) {
+		t.Fatalf("expected missing array item required field error, got: %v", err)
+	}
+	if err := nestedSchema.Validate([]byte(`{"origin":{"query":"Hyde Park"},"pairs":[{"outboundDate":"2026-12-27"}]}`)); err != nil {
+		t.Fatalf("expected valid nested payload to pass, got: %v", err)
+	}
+}
+
+func TestGatewayProviders_ForwardMaxTokens(t *testing.T) {
+	var seenGeminiMaxTokens int
+	gemSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			GenerationConfig struct {
+				MaxOutputTokens int `json:"maxOutputTokens"`
+			} `json:"generationConfig"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode Gemini body: %v", err)
+		}
+		seenGeminiMaxTokens = body.GenerationConfig.MaxOutputTokens
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{}"}]}}]}`))
+	}))
+	defer gemSrv.Close()
+
+	origGem := geminiAPIBaseURL
+	geminiAPIBaseURL = gemSrv.URL
+	t.Cleanup(func() { geminiAPIBaseURL = origGem })
+
+	gem := NewGeminiProvider("test-key", gemSrv.Client())
+	if _, err := gem.Execute(context.Background(), GatewayRequest{Prompt: "hi", MaxTokens: 1536}); err != nil {
+		t.Fatalf("Gemini Execute failed: %v", err)
+	}
+	if seenGeminiMaxTokens != 1536 {
+		t.Fatalf("expected maxOutputTokens=1536, got %d", seenGeminiMaxTokens)
+	}
+
+	var seenOllamaNumPredict []int
+	olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Options struct {
+				NumPredict int `json:"num_predict"`
+			} `json:"options"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode Ollama body: %v", err)
+		}
+		seenOllamaNumPredict = append(seenOllamaNumPredict, body.Options.NumPredict)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message":{"content":"{}"},"prompt_eval_count":5,"eval_count":5}`))
+	}))
+	defer olSrv.Close()
+
+	t.Setenv("OLLAMA_BASE_URL", olSrv.URL)
+	ol := NewOllamaProvider(olSrv.Client())
+	if _, err := ol.Execute(context.Background(), GatewayRequest{Prompt: "hi"}); err != nil {
+		t.Fatalf("Ollama default Execute failed: %v", err)
+	}
+	if _, err := ol.Execute(context.Background(), GatewayRequest{Prompt: "hi", MaxTokens: 1536}); err != nil {
+		t.Fatalf("Ollama custom Execute failed: %v", err)
+	}
+	if len(seenOllamaNumPredict) != 2 || seenOllamaNumPredict[0] != 512 || seenOllamaNumPredict[1] != 1536 {
+		t.Fatalf("expected Ollama num_predict [512 1536], got %v", seenOllamaNumPredict)
+	}
+}
