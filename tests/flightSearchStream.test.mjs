@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseSSEBuffer } from '../src/lib/flightSearchStream.ts';
+import { parseSSEBuffer } from '../src/lib/sseParser.ts';
 
 test('parseSSEBuffer handles split chunks and typed events', () => {
   const received = [];
