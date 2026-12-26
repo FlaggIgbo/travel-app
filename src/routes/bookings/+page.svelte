@@ -207,17 +207,21 @@
   }
 
   function mirrorLeg1Route(index: number) {
-    const leg = extraLegs[index];
-    if (!leg) return;
-    leg.carrier = leg.carrier || formCarrier;
-    leg.origin = formDestination.toUpperCase();
-    leg.originName = formDestinationName;
-    leg.destination = formOrigin.toUpperCase();
-    leg.destinationName = formOriginName;
-    if (formArrivalTz) leg.departureTz = formArrivalTz;
-    if (formDepartureTz) leg.arrivalTz = formDepartureTz;
-    if (formDestinationTz) leg.originTimezone = formDestinationTz;
-    if (formOriginTz) leg.destinationTimezone = formOriginTz;
+    extraLegs = extraLegs.map((leg, i) => {
+      if (i !== index) return leg;
+      return {
+        ...leg,
+        carrier: leg.carrier || formCarrier,
+        origin: formDestination.trim().toUpperCase(),
+        originName: formDestinationName,
+        destination: formOrigin.trim().toUpperCase(),
+        destinationName: formOriginName,
+        departureTz: formArrivalTz || leg.departureTz,
+        arrivalTz: formDepartureTz || leg.arrivalTz,
+        originTimezone: formDestinationTz || leg.originTimezone,
+        destinationTimezone: formOriginTz || leg.destinationTimezone,
+      };
+    });
   }
 
   function summaryDisplayFields(b: Booking) {
@@ -452,9 +456,23 @@
     return trimmed.replace('T', ' ').slice(0, 16);
   }
 
+  let flightLookupAbort: AbortController | null = null;
+  let flightLookupSeq = 0;
+
+  function cancelPendingFlightLookup() {
+    flightLookupSeq += 1;
+    flightLookupAbort?.abort();
+    flightLookupAbort = null;
+    flightLookupLoading = false;
+  }
+
   async function lookupFlightByCode(rawCode?: string) {
     const code = (rawCode ?? formVehicleNumber).trim();
     if (!code || (formType !== 'flight' && formType !== 'plane')) return;
+    const seq = ++flightLookupSeq;
+    flightLookupAbort?.abort();
+    const controller = new AbortController();
+    flightLookupAbort = controller;
     flightLookupLoading = true;
     flightLookupError = null;
     try {
@@ -463,7 +481,10 @@
       if (/^\d{4}-\d{2}-\d{2}$/.test(lookupDate)) {
         params.set('date', lookupDate);
       }
-      const res = await fetch(`/api/flights/lookup?${params.toString()}`);
+      const res = await fetch(`/api/flights/lookup?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      if (seq !== flightLookupSeq) return;
       if (!res.ok) {
         flightLookupStatus = null;
         const errData = await res.json().catch(() => ({}));
@@ -477,6 +498,7 @@
         return;
       }
       const data = await res.json();
+      if (seq !== flightLookupSeq) return;
       formCarrier = data.airlineName || formCarrier;
       formVehicleNumber = data.flightNumber || formVehicleNumber;
       formOrigin = data.origin || formOrigin;
@@ -494,10 +516,13 @@
       const arrTz = data.destinationTimezone ? ` ${data.destinationTimezone}` : '';
       const sourceNote = data.source ? ` · ${data.source}` : '';
       flightLookupStatus = `${data.origin} (${data.originCity}) → ${data.destination} (${data.destinationCity}) · ${data.departureTime}${depTz} – ${data.arrivalTime}${arrTz}${sourceNote}`;
-    } catch {
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError' || seq !== flightLookupSeq) return;
       flightLookupError = 'Unable to look up flight right now.';
     } finally {
-      flightLookupLoading = false;
+      if (seq === flightLookupSeq) {
+        flightLookupLoading = false;
+      }
     }
   }
 
@@ -2049,7 +2074,11 @@
                     bind:value={formVehicleNumber}
                     placeholder="e.g. DL 112, UA 450, BA 117, or DL"
                     class="modal-input"
-                    onblur={() => { if (formVehicleNumber.trim() && !formOrigin.trim()) lookupFlightByCode(); }}
+                    onblur={(e) => {
+                      const box = e.currentTarget.closest('.flight-lookup-box');
+                      if (e.relatedTarget instanceof Node && box?.contains(e.relatedTarget)) return;
+                      if (formVehicleNumber.trim() && !formOrigin.trim()) lookupFlightByCode();
+                    }}
                     onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); lookupFlightByCode(); } }}
                   />
                   <input
@@ -2092,6 +2121,7 @@
                   <input
                     type="text"
                     bind:value={formOrigin}
+                    oninput={cancelPendingFlightLookup}
                     placeholder="e.g. JFK, NYP, BOS"
                     class="modal-input"
                     required
@@ -2105,6 +2135,7 @@
                   <input
                     type="text"
                     bind:value={formDestination}
+                    oninput={cancelPendingFlightLookup}
                     placeholder="e.g. LHR, WAS, MIA"
                     class="modal-input"
                     required
