@@ -13,7 +13,7 @@ import (
 )
 
 // UserTravelProfile carries a user's saved loyalty statuses and travel credit cards
-// into the deterministic Stage 4 ranking engine.
+// into the deterministic flight ranking engine.
 type UserTravelProfile struct {
 	LoyaltyStatuses []db.LoyaltyStatus
 	PaymentCards    []db.PaymentCard
@@ -90,7 +90,7 @@ func isPreferredAirline(code string, preferred []string) bool {
 	return false
 }
 
-// RankFlights executes Stage 4: deterministically scores and ranks candidate flights
+// RankFlights deterministically scores and ranks candidate flights
 // using base fare, requested bags, loyalty bag waivers/perks, credit card rewards,
 // stops, duration, and soft budget alignment. It never mutates the caller's slice.
 func RankFlights(intent *FlightSearchIntent, flights []FlightResult, profile UserTravelProfile) []FlightResult {
