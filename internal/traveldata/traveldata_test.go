@@ -203,6 +203,41 @@ func TestResolveFlightBenefits(t *testing.T) {
 	}
 }
 
+func TestGeneralMemberTier(t *testing.T) {
+	// Every program offers the non-elite entry level so members without status can save it.
+	programs := ListLoyaltyPrograms()
+	if len(programs) == 0 {
+		t.Fatal("expected loyalty programs")
+	}
+	for _, prog := range programs {
+		if len(prog.Tiers) == 0 || prog.Tiers[0].Tier != GeneralMemberTier {
+			t.Fatalf("expected %s to list %q first, got %+v", prog.AirlineCode, GeneralMemberTier, prog.Tiers)
+		}
+	}
+
+	prog, tierOpt, ok := NormalizeLoyaltyProgram("ua", "general member")
+	if !ok {
+		t.Fatal("expected UA General Member to be a valid tier")
+	}
+	if prog.ProgramName != "MileagePlus" || tierOpt.AllianceTier != "" || tierOpt.Rank != 0 {
+		t.Fatalf("unexpected General Member normalization: %+v %+v", prog, tierOpt)
+	}
+
+	// A saved General Member status keeps the program on file but earns no elite perks.
+	uaGeneral := db.LoyaltyStatus{
+		AirlineCode:  prog.AirlineCode,
+		AirlineName:  prog.AirlineName,
+		ProgramName:  prog.ProgramName,
+		Tier:         tierOpt.Tier,
+		Alliance:     prog.Alliance,
+		AllianceTier: tierOpt.AllianceTier,
+	}
+	b := ResolveFlightBenefits("United Airlines", "UA 512", "Economy", "L", "", []db.LoyaltyStatus{uaGeneral})
+	if b.MatchType != "fare_only" || b.CheckedBags != 0 || b.LoungeAccess || b.PriorityCheckIn {
+		t.Fatalf("expected fare_only with no elite perks for General Member, got %+v", b)
+	}
+}
+
 func TestResolveCarrierMetaAndSeatMap(t *testing.T) {
 	aaMeta := ResolveCarrierMeta("flight", "American Airlines", "AA 2388", "B738")
 	if aaMeta.Code != "AA" || aaMeta.LogoURL != "https://pics.avs.io/80/80/AA.png" {

@@ -2006,7 +2006,7 @@
 
   .search-submit-btn {
     background-color: var(--brand-cta);
-    color: #ffffff;
+    color: var(--brand-cta-contrast);
     border: none;
     padding: 0 1.75rem;
     border-radius: var(--radius-md);
@@ -2175,7 +2175,7 @@
 
   .retry-btn:hover {
     background-color: var(--color-price-rise);
-    color: #ffffff;
+    color: var(--brand-primary-contrast);
   }
 
   /* AI Summary Card */
@@ -2198,7 +2198,7 @@
 
   .badge-ai {
     background-color: var(--brand-primary);
-    color: #ffffff;
+    color: var(--brand-primary-contrast);
     font-size: 0.75rem;
     font-weight: 800;
     padding: 2px 8px;
@@ -2679,7 +2679,7 @@
   .reset-cta-btn {
     margin-top: 0.35rem;
     background-color: var(--brand-primary);
-    color: #ffffff;
+    color: var(--brand-primary-contrast);
     border: none;
     padding: 0.55rem 1.15rem;
     border-radius: var(--radius-sm);
@@ -2964,7 +2964,7 @@
 
   .flightclaw-checkout-btn {
     background-color: var(--brand-primary);
-    color: #ffffff;
+    color: var(--brand-primary-contrast);
     border: none;
     padding: 0.5rem 0.85rem;
     border-radius: var(--radius-sm);
@@ -3167,7 +3167,7 @@
 
   .view-deal-btn {
     background-color: var(--brand-cta);
-    color: #ffffff;
+    color: var(--brand-cta-contrast);
     border: none;
     padding: 0.5rem 0.95rem;
     border-radius: var(--radius-sm);
