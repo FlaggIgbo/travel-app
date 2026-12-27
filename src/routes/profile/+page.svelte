@@ -27,7 +27,7 @@
 
   // Loyalty form
   let loyaltyAirline = $state('BA');
-  let loyaltyTier = $state('Bronze');
+  let loyaltyTier = $state('General Member');
   let loyaltyMemberNum = $state('');
   let loyaltySaving = $state(false);
   let deletingLoyaltyId = $state<string | null>(null);
@@ -414,10 +414,13 @@
                         <strong>{st.airlineName || st.airlineCode} · {st.tier}</strong>
                         <span class="item-meta">
                           {st.programName}
-                          {#if st.allianceTier} · {formatAllianceTier(st.allianceTier)}{/if}
+                          {#if st.allianceTier}
+                            · {formatAllianceTier(st.allianceTier)}
+                          {:else}
+                            · no elite status
+                          {/if}
                           {#if st.memberNumber} · #{st.memberNumber}{/if}
-                        </span>
-                      </div>
+                        </span>                      </div>
                       <button
                         type="button"
                         class="btn-remove"
@@ -430,7 +433,7 @@
                   {/each}
                 </div>
               {:else}
-                <div class="empty-box">No airline statuses saved yet (e.g. British Airways · Bronze).</div>
+                <div class="empty-box">No airline statuses saved yet (e.g. British Airways · Bronze, or United · General Member).</div>
               {/if}
 
               <form class="add-form loyalty-add-form" onsubmit={saveLoyaltyStatus}>
@@ -455,7 +458,9 @@
                     <select bind:value={loyaltyTier}>
                       {#each selectedProgramTiers as t}
                         <option value={t.tier}>
-                          {t.tier}{t.allianceTier ? ` (${formatAllianceTier(t.allianceTier)})` : ''}
+                          {t.tier}{t.allianceTier
+                            ? ` (${formatAllianceTier(t.allianceTier)})`
+                            : ' (no elite status)'}
                         </option>
                       {/each}
                     </select>

@@ -2433,7 +2433,9 @@
                       <optgroup label="{prog.airlineName} ({prog.airlineCode})">
                         {#each prog.tiers as t}
                           <option value="{prog.airlineCode}:{t.tier}">
-                            {prog.airlineCode} {t.tier}{t.allianceTier ? ` (${formatAllianceTier(t.allianceTier)})` : ''}
+                            {prog.airlineCode} {t.tier}{t.allianceTier
+                              ? ` (${formatAllianceTier(t.allianceTier)})`
+                              : ' (no elite status)'}
                           </option>
                         {/each}
                       </optgroup>
