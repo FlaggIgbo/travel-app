@@ -732,4 +732,113 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(readyLink).toHaveAttribute('href', 'https://checkout.flightclaw.com/pay/chk_e2e_456');
     await expect(page.locator('.fc-checkout-total')).toContainText('260.00 USD');
   });
+
+  test('FlightClaw direct checkout Traveler Details sends ISO-2 nationality', async ({ page }) => {
+    await page.route('**/api/auth/flightclaw/status**', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ connected: true, status: 'connected' }),
+      })
+    );
+
+    const resultsPayload = {
+      queryIntent: {
+        origin: 'LHR',
+        destination: 'JFK',
+        departureDate: '2027-04-15',
+        cabinClass: 'Economy',
+        tripType: 'oneway',
+        directOnly: false,
+      },
+      results: [
+        {
+          id: 'nto_03c446931e0064b7_0',
+          airline: 'British Airways',
+          airlineCode: 'BA',
+          flightNumber: 'BA 117',
+          origin: 'LHR',
+          originCity: 'London',
+          destination: 'JFK',
+          destinationCity: 'New York',
+          departureTime: '08:25',
+          arrivalTime: '11:20',
+          duration: '7h 55m',
+          stops: 0,
+          price: 495,
+          currency: 'GBP',
+          cabinClass: 'Economy',
+          bookingLink: 'https://www.kayak.com/flights/LHR-JFK/2027-04-15',
+          partnerUrl: 'https://www.kayak.com/flights/LHR-JFK/2027-04-15',
+          llmRecommendationReason: 'Nonstop via FlightClaw.',
+          tags: ['Best'],
+        },
+      ],
+      source: 'flightclaw',
+      sourceNote: '',
+      partnerUrl: 'https://www.kayak.com/flights/LHR-JFK/2027-04-15',
+    };
+
+    const sseBody = [
+      `event: intent\ndata: ${JSON.stringify(resultsPayload.queryIntent)}\n\n`,
+      `event: results\ndata: ${JSON.stringify(resultsPayload)}\n\n`,
+      `event: done\ndata: ${JSON.stringify({ ...resultsPayload, summary: 'Found 1 option.', reasoning: 'BA 117 nonstop.', suggestedFollowUps: [] })}\n\n`,
+    ].join('');
+
+    await page.route('**/api/llm/flights/search', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream; charset=utf-8',
+        body: sseBody,
+      });
+    });
+
+    await page.route('**/api/flightclaw/checkout', async (route) => {
+      const reqBody = route.request().postDataJSON();
+      expect(reqBody.offerId).toBe('nto_03c446931e0064b7_0');
+      expect(reqBody.passengers).toHaveLength(1);
+      expect(reqBody.passengers[0]).toMatchObject({
+        givenName: 'Ada',
+        familyName: 'Lovelace',
+        bornOn: '1990-01-01',
+        nationality: 'GB',
+        email: 'ada@example.com',
+        phoneNumber: '+442071838750',
+      });
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          checkoutId: 'chk_e2e_gb',
+          checkoutUrl: 'https://checkout.flightclaw.com/pay/chk_e2e_gb',
+          totalAmount: 520.0,
+          totalCurrency: 'GBP',
+        }),
+      });
+    });
+
+    await page.goto('/');
+    await expect(page.locator('.fc-status-pill.connected')).toBeVisible();
+    await page.locator('#flight-origin').fill('LHR');
+    await page.locator('#flight-destination').fill('JFK');
+    await page.locator('#flight-depart').fill('2027-04-15');
+    await page.locator('.search-submit-btn').click();
+
+    await page.locator('.flight-card .flightclaw-checkout-btn').click();
+    const form = page.locator('.fc-checkout-form');
+    await expect(form).toBeVisible();
+    await form.getByLabel('First name').fill('Ada');
+    await form.getByLabel('Last name').fill('Lovelace');
+    await form.getByLabel('Date of birth').fill('1990-01-01');
+    await form.getByLabel('Nationality').selectOption('GB');
+    await form.getByLabel('Phone (E.164)').fill('+442071838750');
+    await form.getByLabel('Email').fill('ada@example.com');
+    await form.locator('button[type="submit"]').click();
+
+    await expect(page.locator('.fc-checkout-ready a')).toHaveAttribute(
+      'href',
+      'https://checkout.flightclaw.com/pay/chk_e2e_gb'
+    );
+    await expect(page.locator('.fc-checkout-total')).toContainText('520.00 GBP');
+  });
 });
