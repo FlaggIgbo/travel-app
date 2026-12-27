@@ -86,7 +86,7 @@
   }
 
   // Search form state
-  type SearchVertical = 'flights' | 'stays' | 'cars' | 'planner';
+  type SearchVertical = 'flights' | 'planner';
   let activeVertical = $state<SearchVertical>('flights');
   let origin = $state('');
   let destination = $state('');
@@ -1147,8 +1147,8 @@
   <!-- Flight Search Banner -->
   <section class="hero-section">
     <div class="hero-container">
-      <h1 class="hero-title">Plan your next flight.</h1>
-      <p class="hero-subtitle">Search flight schedules, compare fares, and ask AI for route recommendations.</p>
+      <h1 class="hero-title">Solve complex trips.</h1>
+      <p class="hero-subtitle">Compare multi-date, event-anchored flights by true loyalty-adjusted cost, then save winning trips to your timeline.</p>
 
       <!-- Vertical Switcher -->
       <div class="vertical-tabs" role="tablist" aria-label="Travel categories">
@@ -1164,40 +1164,6 @@
             <path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>
           </svg>
           <span>Flights</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeVertical === 'stays'}
-          class="vertical-tab"
-          class:active={activeVertical === 'stays'}
-          onclick={() => (activeVertical = 'stays')}
-        >
-          <svg class="vertical-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M2 20v-8a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v8"/>
-            <path d="M4 10V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4"/>
-            <path d="M12 4v6"/>
-            <path d="M2 18h20"/>
-          </svg>
-          <span>Stays</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeVertical === 'cars'}
-          class="vertical-tab"
-          class:active={activeVertical === 'cars'}
-          onclick={() => (activeVertical = 'cars')}
-        >
-          <svg class="vertical-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/>
-            <circle cx="7" cy="17" r="2"/>
-            <path d="M9 17h6"/>
-            <circle cx="17" cy="17" r="2"/>
-          </svg>
-          <span>Cars</span>
         </button>
 
         <button
@@ -1322,9 +1288,7 @@
           <!-- Unified Horizontal Search Bar -->
           <div class="unified-search-bar" class:oneway-bar={tripType === 'oneway'}>
             <div class="input-segment origin-segment airport-autocomplete">
-              <label for="flight-origin" class="card-label">
-                {activeVertical === 'stays' ? 'CITY OR HOTEL' : activeVertical === 'cars' ? 'PICK-UP' : 'FROM'}
-              </label>
+              <label for="flight-origin" class="card-label">FROM</label>
               <input
                 id="flight-origin"
                 type="text"
@@ -1333,7 +1297,7 @@
                 oninput={(e) => handleAirportInput('origin', (e.currentTarget as HTMLInputElement).value)}
                 onfocus={() => { if (origin.trim()) fetchAirportSuggestions('origin', origin); }}
                 onblur={() => { originDropdownOpen = false; origin = normalizeIATA(origin); }}
-                placeholder={activeVertical === 'stays' ? 'London, UK' : 'City or IATA (e.g. NYC, JFK)'}
+                placeholder="City or IATA (e.g. NYC, JFK)"
                 maxlength="32"
                 class="airport-input"
               />
@@ -1413,9 +1377,7 @@
             </div>
 
             <div class="input-segment dest-segment airport-autocomplete">
-              <label for="flight-destination" class="card-label">
-                {activeVertical === 'cars' ? 'DROP-OFF' : 'TO'}
-              </label>
+              <label for="flight-destination" class="card-label">TO</label>
               <input
                 id="flight-destination"
                 type="text"
@@ -1492,9 +1454,7 @@
             </div>
 
             <div class="input-segment date-segment">
-              <label for="flight-depart" class="card-label">
-                {activeVertical === 'stays' ? 'CHECK-IN' : 'DEPART'}
-              </label>
+              <label for="flight-depart" class="card-label">DEPART</label>
               <input
                 id="flight-depart"
                 type="date"
@@ -1506,9 +1466,7 @@
 
             {#if tripType !== 'oneway'}
               <div class="input-segment date-segment">
-                <label for="flight-return" class="card-label">
-                  {activeVertical === 'stays' ? 'CHECK-OUT' : 'RETURN'}
-                </label>
+                <label for="flight-return" class="card-label">RETURN</label>
                 <input
                   id="flight-return"
                   type="date"
@@ -1528,13 +1486,9 @@
               >
                 {loading
                   ? 'Searching…'
-                  : activeVertical === 'stays'
-                    ? 'Search Stays'
-                    : activeVertical === 'cars'
-                      ? 'Search Cars'
-                      : activeVertical === 'planner'
-                        ? 'Plan Trip'
-                        : 'Search Flights'}
+                  : activeVertical === 'planner'
+                    ? 'Plan Trip'
+                    : 'Search Flights'}
               </button>
             {:else}
               <button
@@ -1618,19 +1572,6 @@
               class="kayak-cta-btn flightclaw-gate-kayak"
             >
               Search on KAYAK ↗
-            </a>
-          </div>
-        {/if}
-
-        {#if activeVertical === 'stays' || activeVertical === 'cars'}
-          <div class="vertical-hint-banner">
-            <span>
-              {activeVertical === 'stays'
-                ? 'Stays inventory is currently preview-only — running Search Stays will find matching flights to your destination, or visit Manage Bookings to log hotel & homestay reservations.'
-                : 'Car rental search is currently preview-only — running Search Cars will find flights to your pick-up city.'}
-            </span>
-            <a href={activeVertical === 'stays' ? '/bookings' : '/route-finder'} class="vertical-hint-link">
-              {activeVertical === 'stays' ? 'Go to Bookings Hub →' : 'Open Route Finder →'}
             </a>
           </div>
         {/if}
@@ -2273,7 +2214,7 @@
             <h2 id="popular-deals-heading">Popular Route Deals</h2>
             <p class="deals-subtitle">Explore trending city pairs with live starting fares.</p>
           </div>
-          <a href="/route-finder" class="deals-explore-link">Try Sample Route Finder →</a>
+          <a href="/bookings" class="deals-explore-link">Open Trips &amp; Timelines →</a>
         </div>
 
         <div class="deals-grid">
@@ -2925,31 +2866,6 @@
     padding: 0.42rem 0.9rem;
     font-size: 0.82rem;
     white-space: nowrap;
-  }
-
-  .vertical-hint-banner {
-    margin-top: 0.85rem;
-    padding: 0.65rem 0.9rem;
-    border-radius: var(--radius-sm);
-    background-color: var(--surface-alt);
-    border: 1px solid var(--border);
-    font-size: 0.82rem;
-    color: var(--text-muted);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-  }
-
-  .vertical-hint-link {
-    color: var(--brand-primary);
-    font-weight: 700;
-    white-space: nowrap;
-  }
-
-  .vertical-hint-link:hover {
-    text-decoration: underline;
   }
 
   @media (max-width: 900px) {
