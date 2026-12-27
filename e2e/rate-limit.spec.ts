@@ -27,7 +27,7 @@ test.describe('Rate limit client feedback', () => {
 
     await page.goto('/');
     await expect(page.locator('.fc-status-pill.connected')).toBeVisible();
-    await page.locator('.deal-card').first().click();
+    await page.locator('.prompt-chip').first().click();
     await expect(page.locator('.error-banner')).toContainText(
       'Too many requests. Try again in 42 seconds'
     );
@@ -56,7 +56,7 @@ test.describe('Rate limit client feedback', () => {
 
     await page.goto('/');
     await expect(page.locator('.fc-status-pill.connected')).toBeVisible();
-    await page.locator('.deal-card').first().click();
+    await page.locator('.prompt-chip').first().click();
     await expect(page.locator('.error-banner')).toContainText(
       'Search is temporarily unavailable. Try again in 5 seconds'
     );
