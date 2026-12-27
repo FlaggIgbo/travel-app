@@ -571,7 +571,7 @@
   .seat-cell.selected {
     background-color: var(--brand-primary);
     border-color: var(--brand-primary);
-    color: #ffffff;
+    color: var(--brand-primary-contrast);
     font-weight: 700;
     box-shadow: 0 0 0 2px var(--brand-primary-soft);
   }

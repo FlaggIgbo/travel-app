@@ -459,7 +459,7 @@
 
   .send-btn {
     background-color: var(--brand-cta);
-    color: #ffffff;
+    color: var(--brand-cta-contrast);
     border: none;
     border-radius: var(--radius-sm);
     padding: 0.65rem 1.25rem;

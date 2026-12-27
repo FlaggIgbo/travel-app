@@ -510,7 +510,7 @@
     border-radius: var(--radius-sm);
     border: none;
     background-color: var(--brand-primary);
-    color: #ffffff;
+    color: var(--brand-primary-contrast);
     font-weight: 600;
     cursor: pointer;
     align-self: flex-start;

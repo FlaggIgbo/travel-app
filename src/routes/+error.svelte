@@ -55,7 +55,7 @@
     display: inline-block;
     padding: 0.6rem 1.2rem;
     background: var(--brand-primary);
-    color: #ffffff;
+    color: var(--brand-primary-contrast);
     border-radius: var(--radius-sm);
     text-decoration: none;
     font-weight: 600;

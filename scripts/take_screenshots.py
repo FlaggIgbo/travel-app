@@ -23,8 +23,7 @@ def set_color_scheme(driver: webdriver.Chrome, scheme: str) -> None:
 
 
 def set_viewport(driver: webdriver.Chrome, width: int, height: int, mobile: bool) -> None:
-    """Resize browser window and set exact device viewport metrics via CDP."""
-    driver.set_window_size(width, height)
+    """Set exact device viewport metrics via CDP (avoids flaky OS window resizing in headless Chrome)."""
     driver.execute_cdp_cmd(
         "Emulation.setDeviceMetricsOverride",
         {
@@ -423,7 +422,15 @@ def capture_suite(
         seatmap = wait.until(
             EC.presence_of_element_located((By.CSS_SELECTOR, ".booking-drawer .seatmap-panel"))
         )
-        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", seatmap)
+        driver.execute_script(
+            """
+            const panel = arguments[0];
+            panel.scrollIntoView({block: 'center'});
+            const selected = panel.querySelector('.seat-cell.selected');
+            if (selected) selected.scrollIntoView({block: 'center'});
+            """,
+            seatmap,
+        )
         time.sleep(0.25)
         driver.save_screenshot(str(pages_dir / "02d-bookings-seatmap.png"))
         if components_dir is not None:
@@ -462,36 +469,119 @@ def capture_suite(
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".trip-card")))
     time.sleep(0.5)
 
-    # Focus the trip with alerts + uncovered-night dismissal controls to exercise the PR's new UI
+    # Focus the trip with alerts + uncovered-night dismissal controls; seed one temporarily if needed
     alert_trip_cards = driver.find_elements(
         By.XPATH,
         "//article[contains(@class, 'trip-card')][.//button[contains(@class, 'btn-dismiss-night')]]",
     )
-    trip_card = alert_trip_cards[0] if alert_trip_cards else driver.find_element(
-        By.CSS_SELECTOR, ".trip-card"
-    )
-    driver.execute_script(
-        "arguments[0].scrollIntoView({block: 'start'}); window.scrollBy(0, -80);",
-        trip_card,
-    )
-    time.sleep(0.3)
-    driver.save_screenshot(str(pages_dir / "02e-bookings-trips-timeline.png"))
-    if components_dir is not None:
-        trip_card.screenshot(str(components_dir / "component-trip-card.png"))
+    temp_booking_ids = []
+    if not alert_trip_cards:
+        temp_booking_ids = driver.execute_script(
+            """
+            return (async () => {
+              const created = [];
+              const legs = [
+                {
+                  type: 'flight',
+                  confirmationCode: 'SS-40001',
+                  carrier: 'American Airlines',
+                  vehicleNumber: 'AA 401',
+                  origin: 'LGA',
+                  destination: 'ORD',
+                  departureTime: '2027-04-01 09:00',
+                  arrivalTime: '2027-04-01 10:45',
+                  passengerName: 'Alex Rivers',
+                  price: 180,
+                  status: 'confirmed',
+                },
+                {
+                  type: 'flight',
+                  confirmationCode: 'SS-40002',
+                  carrier: 'American Airlines',
+                  vehicleNumber: 'AA 402',
+                  origin: 'ORD',
+                  destination: 'LGA',
+                  departureTime: '2027-04-05 18:00',
+                  arrivalTime: '2027-04-05 21:10',
+                  passengerName: 'Alex Rivers',
+                  price: 180,
+                  status: 'confirmed',
+                },
+              ];
+              for (const leg of legs) {
+                const res = await fetch('/api/bookings', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(leg),
+                });
+                if (res.ok) {
+                  const data = await res.json();
+                  if (data.id) created.push(data.id);
+                }
+              }
+              return created;
+            })();
+            """
+        )
+        driver.refresh()
+        wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".bookings-page")))
+        driver.find_element(
+            By.XPATH, "//button[@role='tab'][contains(., 'Trips & Timeline')]"
+        ).click()
+        wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".btn-dismiss-night")))
+        alert_trip_cards = driver.find_elements(
+            By.XPATH,
+            "//article[contains(@class, 'trip-card')][.//button[contains(@class, 'btn-dismiss-night')]]",
+        )
 
-    # 2f. Dismiss an uncovered night to capture covered-night persistence UI, then undo it
-    dismiss_btn = trip_card.find_element(By.CSS_SELECTOR, ".btn-dismiss-night")
-    js_click(driver, dismiss_btn)
-    wait.until(
-        lambda d: trip_card.find_elements(By.CSS_SELECTOR, ".covered-nights-row")
-    )
-    time.sleep(0.3)
-    driver.save_screenshot(str(pages_dir / "02f-bookings-trips-timeline-covered-night.png"))
-    js_click(driver, trip_card.find_element(By.CSS_SELECTOR, ".covered-remove"))
-    wait.until(
-        lambda d: not trip_card.find_elements(By.CSS_SELECTOR, ".covered-nights-row")
-    )
-    driver.execute_script("window.scrollTo(0, 0);")
+    try:
+        trip_card = alert_trip_cards[0] if alert_trip_cards else driver.find_element(
+            By.CSS_SELECTOR, ".trip-card"
+        )
+        driver.execute_script(
+            "arguments[0].scrollIntoView({block: 'start'}); window.scrollBy(0, -80);",
+            trip_card,
+        )
+        time.sleep(0.3)
+        driver.save_screenshot(str(pages_dir / "02e-bookings-trips-timeline.png"))
+        if components_dir is not None:
+            trip_card.screenshot(str(components_dir / "component-trip-card.png"))
+
+        # 2f. Dismiss an uncovered night to capture covered-night persistence UI, then undo it
+        dismiss_btn = trip_card.find_element(By.CSS_SELECTOR, ".btn-dismiss-night")
+        js_click(driver, dismiss_btn)
+        wait.until(
+            lambda d: trip_card.find_elements(By.CSS_SELECTOR, ".covered-nights-row")
+        )
+        time.sleep(0.3)
+        driver.save_screenshot(str(pages_dir / "02f-bookings-trips-timeline-covered-night.png"))
+        js_click(driver, trip_card.find_element(By.CSS_SELECTOR, ".covered-remove"))
+        wait.until(
+            lambda d: not trip_card.find_elements(By.CSS_SELECTOR, ".covered-nights-row")
+        )
+        driver.execute_script("window.scrollTo(0, 0);")
+    finally:
+        if temp_booking_ids:
+            driver.execute_script(
+                """
+                return (async (ids) => {
+                  for (const id of ids) {
+                    await fetch(`/api/bookings/${encodeURIComponent(id)}`, {
+                      method: 'DELETE',
+                      credentials: 'same-origin',
+                    });
+                  }
+                })(arguments[0]);
+                """,
+                temp_booking_ids,
+            )
+
+    # 6. Profile page (covers primary Save Airline Status & Save Credit Card buttons)
+    driver.get(f"{BASE_URL}/profile")
+    wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".loyalty-add-form .btn-primary")))
+    time.sleep(0.4)
+    driver.save_screenshot(str(pages_dir / "06-profile.png"))
 
     # Sign out so subsequent passes start unauthenticated
     driver.find_element(By.CSS_SELECTOR, "header.top-nav .user-pill").click()

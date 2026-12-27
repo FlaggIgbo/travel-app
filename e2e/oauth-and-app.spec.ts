@@ -732,4 +732,55 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(readyLink).toHaveAttribute('href', 'https://checkout.flightclaw.com/pay/chk_e2e_456');
     await expect(page.locator('.fc-checkout-total')).toContainText('260.00 USD');
   });
+
+  test('dark mode primary and CTA buttons meet WCAG AA contrast', async ({ page }) => {
+    const contrastRatio = async (locator: ReturnType<typeof page.locator>) =>
+      locator.evaluate((el) => {
+        const parseRgb = (css: string) => {
+          const m = css.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+          if (!m) throw new Error(`Unexpected color: ${css}`);
+          return [Number(m[1]), Number(m[2]), Number(m[3])];
+        };
+        const lum = (rgb: number[]) => {
+          const [r, g, b] = rgb.map((v) => {
+            const s = v / 255;
+            return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const style = getComputedStyle(el);
+        const l1 = lum(parseRgb(style.color));
+        const l2 = lum(parseRgb(style.backgroundColor));
+        const [lighter, darker] = l1 >= l2 ? [l1, l2] : [l2, l1];
+        return (lighter + 0.05) / (darker + 0.05);
+      });
+
+    await page.emulateMedia({ colorScheme: 'dark' });
+
+    // Home page CTA button
+    await page.goto('/');
+    expect(await contrastRatio(page.locator('.search-submit-btn'))).toBeGreaterThanOrEqual(4.5);
+
+    // Sign in and verify Bookings + Profile primary/CTA buttons in dark mode
+    await page.goto('/bookings');
+    await page.locator('.auth-gate-actions button', { hasText: 'Continue with Google' }).click();
+    await page.waitForURL('**/api/auth/mock/google/authorize**');
+    await page.locator('button.preset', { hasText: 'Alex Rivers (Seeded)' }).click();
+    await page.locator('button.btn-approve').click();
+    await page.waitForURL('**/bookings');
+    await expect(page.locator('header.bookings-header .action-btn-primary')).toBeVisible();
+    expect(
+      await contrastRatio(page.locator('header.bookings-header .action-btn-primary'))
+    ).toBeGreaterThanOrEqual(4.5);
+
+    await page.locator('header.bookings-header .action-btn-primary').click();
+    await expect(page.locator('.lookup-btn')).toBeVisible();
+    expect(await contrastRatio(page.locator('.lookup-btn'))).toBeGreaterThanOrEqual(4.5);
+
+    await page.goto('/profile');
+    await expect(page.locator('.loyalty-add-form .btn-primary')).toBeVisible();
+    expect(
+      await contrastRatio(page.locator('.loyalty-add-form .btn-primary'))
+    ).toBeGreaterThanOrEqual(4.5);
+  });
 });

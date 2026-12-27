@@ -564,7 +564,7 @@
     height: 1.5rem;
     border-radius: 999px;
     background-color: var(--brand-primary);
-    color: #fff;
+    color: var(--brand-primary-contrast);
     display: inline-flex;
     align-items: center;
     justify-content: center;

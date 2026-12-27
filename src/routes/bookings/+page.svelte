@@ -2652,7 +2652,7 @@
 
   .action-btn-primary {
     background-color: var(--brand-cta);
-    color: #ffffff;
+    color: var(--brand-cta-contrast);
     border: none;
     padding: 0.65rem 1.25rem;
     border-radius: var(--radius-sm);
@@ -3309,7 +3309,7 @@
 
   .btn-pdf-autofill {
     background-color: var(--brand-primary);
-    color: #ffffff;
+    color: var(--brand-primary-contrast);
   }
 
   .btn-pdf-create {
@@ -3520,7 +3520,7 @@
 
   .lookup-btn {
     background-color: var(--brand-primary);
-    color: #fff;
+    color: var(--brand-primary-contrast);
     border: none;
     border-radius: var(--radius-sm);
     padding: 0.55rem 0.9rem;
