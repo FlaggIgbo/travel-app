@@ -43,6 +43,19 @@ func (a *API) LLMScenarioSearch(c *gin.Context) {
 		ExpandedScenarioSet: *expanded,
 	}
 
+	searcher := a.flightClawSearcherForRequest(c)
+	if searcher != nil && !req.ExpandOnly {
+		execResp, execErr := llm.DefaultScenarioExecutor.ExecuteScenarioSearch(ctx, expanded, searcher, nil)
+		if execErr != nil {
+			_ = c.Error(execErr)
+			writeLLMSearchError(c, execErr)
+			return
+		}
+		if execResp != nil {
+			resp = *execResp
+		}
+	}
+
 	if strings.Contains(strings.ToLower(c.GetHeader("Accept")), "text/event-stream") {
 		streamScenarioSearchExpansion(c, resp)
 		return

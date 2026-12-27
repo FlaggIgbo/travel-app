@@ -679,17 +679,7 @@ func (b *flightSearchBudget) Remaining() int {
 }
 
 func flightLegCacheKey(orig, dest, depDate, retDate, cabin string, adults int, directOnly bool) string {
-	raw := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v",
-		strings.ToUpper(strings.TrimSpace(orig)),
-		strings.ToUpper(strings.TrimSpace(dest)),
-		strings.TrimSpace(depDate),
-		strings.TrimSpace(retDate),
-		strings.ToLower(strings.TrimSpace(cabin)),
-		adults,
-		directOnly,
-	)
-	sum := sha256.Sum256([]byte(raw))
-	return flightClawLegCacheKeyPrefix + hex.EncodeToString(sum[:12])
+	return llm.FlightLegCacheKey(orig, dest, depDate, retDate, cabin, adults, directOnly)
 }
 
 func (s *flightClawRequestSearcher) searchLeg(ctx context.Context, fc *flightclaw.Client, tok *flightclaw.Token, p flightclaw.SearchParams, directOnly bool, budget *flightSearchBudget) ([]flightclaw.FlightOffer, error) {

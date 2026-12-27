@@ -40,7 +40,8 @@ type ScenarioSearchRequest struct {
 
 // ScenarioSearchResponse is the structured output of POST /api/llm/scenarios/search.
 type ScenarioSearchResponse struct {
-	Status string `json:"status"` // "expanded"
+	Status     string               `json:"status"` // "expanded" | "completed" | "partial" | "failed"
+	LegResults []ScenarioLegResult  `json:"legResults,omitempty"`
 	ExpandedScenarioSet
 }
 
@@ -157,16 +158,32 @@ type ResolvedScenarioHub struct {
 
 // ScenarioCandidate represents a single concrete candidate trip generated from the template.
 type ScenarioCandidate struct {
-	ID             string             `json:"id"`
-	Label          string             `json:"label"`
-	AnchorDate     string             `json:"anchorDate"`
-	OutboundIntent FlightSearchIntent `json:"outboundIntent"`
-	ReturnIntent   FlightSearchIntent `json:"returnIntent"`
-	LodgingNights  int                `json:"lodgingNights"`
-	OutboundWindow string             `json:"outboundWindow,omitempty"`
-	ReturnWindow   string             `json:"returnWindow,omitempty"`
-	AnchorStartISO string             `json:"anchorStartIso,omitempty"`
-	AnchorEndISO   string             `json:"anchorEndIso,omitempty"`
+	ID              string             `json:"id"`
+	Label           string             `json:"label"`
+	AnchorDate      string             `json:"anchorDate"`
+	OutboundIntent  FlightSearchIntent `json:"outboundIntent"`
+	ReturnIntent    FlightSearchIntent `json:"returnIntent"`
+	LodgingNights   int                `json:"lodgingNights"`
+	OutboundWindow  string             `json:"outboundWindow,omitempty"`
+	ReturnWindow    string             `json:"returnWindow,omitempty"`
+	AnchorStartISO  string             `json:"anchorStartIso,omitempty"`
+	AnchorEndISO    string             `json:"anchorEndIso,omitempty"`
+	Status          string             `json:"status,omitempty"` // "complete" | "partial" | "failed"
+	OutboundFlights []FlightResult     `json:"outboundFlights,omitempty"`
+	ReturnFlights   []FlightResult     `json:"returnFlights,omitempty"`
+	OutboundError   string             `json:"outboundError,omitempty"`
+	ReturnError     string             `json:"returnError,omitempty"`
+}
+
+// ScenarioLegResult represents the execution outcome of a single unique flight leg.
+type ScenarioLegResult struct {
+	LegKey    string             `json:"legKey"`
+	Intent    FlightSearchIntent `json:"intent"`
+	Flights   []FlightResult     `json:"flights,omitempty"`
+	Status    string             `json:"status"`              // "ok" | "failed"
+	ErrorCode string             `json:"errorCode,omitempty"` // "timeout" | "budget_exhausted" | "no_fares" | "upstream_error"
+	Error     string             `json:"error,omitempty"`
+	Cached    bool               `json:"cached,omitempty"`
 }
 
 // ScenarioAssumption documents an explicit assumption made during expansion.

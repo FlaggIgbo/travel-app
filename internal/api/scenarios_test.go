@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"travel-app/internal/db"
+	"travel-app/internal/flightclaw"
 	"travel-app/internal/llm"
 )
 
@@ -125,6 +126,55 @@ func TestLLMScenarioSearch_BenchmarkAndSSE(t *testing.T) {
 			if !strings.Contains(body, marker) {
 				t.Fatalf("expected SSE body to contain %q, got:\n%s", marker, body)
 			}
+		}
+	})
+
+	t.Run("Executes flight legs and populates offers when FlightClaw searcher is available", func(t *testing.T) {
+		fcHandler := &recordingFCHandler{}
+		fcHTTPClient := &http.Client{Transport: handlerRoundTripper{handler: fcHandler}}
+		execKV := newMockKVStore()
+		apiWithFC := &API{
+			Sessions:   execKV,
+			KV:         execKV,
+			FlightClaw: flightclaw.NewClient("https://mock.fc.test/mcp", fcHTTPClient),
+		}
+		fcRouter := gin.New()
+		fcRouter.POST("/api/llm/scenarios/search", apiWithFC.LLMScenarioSearch)
+
+		sid := "scenario-fc-sid"
+		tokenKey := flightClawTokenKeyPrefix + "sid:" + sid
+		_ = apiWithFC.saveFlightClawToken(tokenKey, &flightclaw.Token{AccessToken: "mock-token"}, flightClawTokenTTL)
+		defer apiWithFC.clearFlightClawToken(tokenKey)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/llm/scenarios/search", bytes.NewBuffer(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: FlightClawAnonCookieName, Value: sid})
+		w := httptest.NewRecorder()
+		fcRouter.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		var fcResp llm.ScenarioSearchResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &fcResp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if fcResp.Status != "completed" && fcResp.Status != "partial" {
+			t.Fatalf("expected status=completed or partial, got %q", fcResp.Status)
+		}
+		if len(fcResp.LegResults) == 0 {
+			t.Fatalf("expected leg results to be populated")
+		}
+		// Assert that at least some candidates were populated with real offers
+		var hasFlights bool
+		for _, sc := range fcResp.Scenarios {
+			if len(sc.OutboundFlights) > 0 || len(sc.ReturnFlights) > 0 {
+				hasFlights = true
+				break
+			}
+		}
+		if !hasFlights {
+			t.Fatalf("expected at least one scenario to have flights populated, got: %+v", fcResp.Scenarios)
 		}
 	})
 }
