@@ -206,20 +206,61 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     expect((await (await page.request.get('/api/auth/me')).json()).authenticated).toBe(false);
   });
 
-  test('Public Flight Search gate, KAYAK shortcut, and auth modal work without login', async ({
+  test('Public AI Trip Planner gate and auth modal work without login', async ({
     page,
   }) => {
-    // Disconnected users clicking a popular deal populate the form and get the Connect CTA + KAYAK shortcut
+    // Disconnected users clicking a prompt chip populate the input and keep the Connect CTA gated
     await page.goto('/');
-    await page.locator('.deal-card').first().click();
+    await expect(page.locator('#ai-flight-query')).toBeVisible();
+    const firstChip = page.locator('.prompt-chip').first();
+    const chipText = (await firstChip.textContent())?.trim() || '';
+    await firstChip.click();
+    await expect(page.locator('#ai-flight-query')).toHaveValue(chipText);
     await expect(page.locator('.search-submit-btn.connect-cta')).toContainText('Connect FlightClaw');
-    await expect(page.locator('.flightclaw-gate-banner')).toBeVisible();
-    await expect(page.locator('.flightclaw-gate-kayak')).toHaveAttribute(
-      'href',
-      /^https:\/\/www\.kayak\.com\/flights\/[A-Z]{3}-[A-Z]{3}\/\d{4}-\d{2}-\d{2}/
-    );
 
-    // When FlightClaw is connected, searching shows results and clicking Save to trips prompts OAuth Sign In
+    // When FlightClaw is connected, clicking a prompt chip searches and clicking Save to trips prompts OAuth Sign In
+    const mockResp = {
+      queryIntent: {
+        origin: 'SEA',
+        destination: 'AUS',
+        departureDate: '2027-02-10',
+        cabinClass: 'Economy',
+        tripType: 'oneway',
+        directOnly: false,
+      },
+      results: [
+        {
+          id: 'off_gate_1',
+          airline: 'Delta Air Lines',
+          airlineCode: 'DL',
+          flightNumber: 'DL 404',
+          origin: 'AUS',
+          originCity: 'Austin',
+          destination: 'SEA',
+          destinationCity: 'Seattle',
+          departureTime: '19:15',
+          arrivalTime: '21:40',
+          duration: '4h 25m',
+          stops: 0,
+          price: 289,
+          currency: 'USD',
+          cabinClass: 'Economy',
+          bookingLink: 'https://www.kayak.com/flights/AUS-SEA/2027-02-09',
+          partnerUrl: 'https://www.kayak.com/flights/AUS-SEA/2027-02-09',
+          llmRecommendationReason: 'Nonstop evening arrival ahead of morning workshop.',
+          tags: ['Best'],
+        },
+      ],
+      source: 'flightclaw',
+      sourceNote: '',
+      partnerUrl: 'https://www.kayak.com/flights/AUS-SEA/2027-02-09',
+    };
+    const mockSSE = [
+      `event: intent\ndata: ${JSON.stringify(mockResp.queryIntent)}\n\n`,
+      `event: results\ndata: ${JSON.stringify(mockResp)}\n\n`,
+      `event: done\ndata: ${JSON.stringify({ ...mockResp, summary: 'Found 1 flight.', reasoning: 'DL 404 nonstop.', suggestedFollowUps: [] })}\n\n`,
+    ].join('');
+
     await page.route('**/api/auth/flightclaw/status**', (route) =>
       route.fulfill({
         status: 200,
@@ -227,9 +268,16 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
         body: JSON.stringify({ connected: true, status: 'connected' }),
       })
     );
+    await page.route('**/api/llm/flights/search', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream; charset=utf-8',
+        body: mockSSE,
+      })
+    );
     await page.goto('/');
     await expect(page.locator('.fc-status-pill.connected')).toBeVisible();
-    await page.locator('.deal-card').first().click();
+    await page.locator('.prompt-chip').first().click();
     await expect(page.locator('.flight-card').first()).toBeVisible();
 
     await page.locator('.flight-card .view-deal-btn').first().click();
@@ -618,33 +666,13 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     expect(mumbaiCodes).toContain('BOM');
     expect(mumbaiCodes).toContain('NMI');
 
-    // 2. Empty FROM / TO inputs must not open a dropdown on focus
+    // 2. Home page exposes the AI Trip Planner input, prompt chips, and FlightClaw gate (no legacy structured bar)
     await page.goto('/');
-    await page.locator('#flight-origin').click();
-    await expect(page.locator('.airport-dropdown')).toHaveCount(0);
-
-    // 3. Typing "NYC" opens grouped metro dropdown and selecting it keeps "NYC"
-    await page.locator('#flight-origin').fill('NYC');
-    await expect(page.locator('.origin-segment .airport-dropdown')).toBeVisible();
-    await expect(page.locator('.origin-segment .airport-option.metro-option').first()).toContainText('All airports');
-    await page.locator('.origin-segment .airport-option.metro-option').first().dispatchEvent('mousedown');
-    await expect(page.locator('#flight-origin')).toHaveValue('NYC');
-
-    // 4. Typing "Mumbai" in TO shows BOM and NMI under Mumbai metro
-    await page.locator('#flight-destination').fill('Mumbai');
-    await expect(page.locator('.dest-segment .airport-dropdown')).toBeVisible();
-    await expect(page.locator('.dest-segment .airport-option.metro-option').first()).toContainText('BOM');
-    await expect(page.locator('.dest-segment .airport-option.metro-option').first()).toContainText('NMI');
-
-    // 5. Switch TO to CHI without FlightClaw -> search gated with Connect CTA + KAYAK shortcut link
-    await page.locator('#flight-destination').fill('CHI');
-    await page.locator('#flight-depart').fill('2026-12-19');
-    await expect(page.locator('.search-submit-btn.connect-cta')).toContainText('Connect FlightClaw');
-    await expect(page.locator('.flightclaw-gate-banner')).toBeVisible();
-
-    const kayakHref = await page.locator('.flightclaw-gate-kayak').getAttribute('href');
-    expect(kayakHref).toMatch(/^https:\/\/www\.kayak\.com\/flights\/NYC-CHI\/2026-12-19/);
-    expect(kayakHref).toContain('sort=bestflight_a');
+    await expect(page.locator('#ai-flight-query')).toBeVisible();
+    await expect(page.locator('.prompt-chip').first()).toBeVisible();
+    await expect(page.locator('.fc-connect-btn')).toBeVisible();
+    await expect(page.locator('#flight-origin')).toHaveCount(0);
+    await expect(page.locator('.deal-card')).toHaveCount(0);
   });
 
   test('FlightClaw OAuth status endpoint and forged callback CSRF rejection work cleanly', async ({
@@ -894,9 +922,7 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
 
     await page.goto('/');
     await expect(page.locator('.fc-status-pill.connected')).toBeVisible();
-    await page.locator('#flight-origin').fill('ORD');
-    await page.locator('#flight-destination').fill('JFK');
-    await page.locator('#flight-depart').fill('2027-03-10');
+    await page.locator('#ai-flight-query').fill('Nonstop ORD to JFK on 2027-03-10');
     await page.locator('.search-submit-btn').click();
 
     const cards = page.locator('.flight-card');
@@ -1007,9 +1033,7 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
 
     await page.goto('/');
     await expect(page.locator('.fc-status-pill.connected')).toBeVisible();
-    await page.locator('#flight-origin').fill('LHR');
-    await page.locator('#flight-destination').fill('JFK');
-    await page.locator('#flight-depart').fill('2027-04-15');
+    await page.locator('#ai-flight-query').fill('LHR to JFK on 2027-04-15');
     await page.locator('.search-submit-btn').click();
 
     await page.locator('.flight-card .flightclaw-checkout-btn').click();

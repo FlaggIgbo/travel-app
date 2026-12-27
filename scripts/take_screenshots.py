@@ -301,7 +301,7 @@ def capture_suite(
           const encoder = new TextEncoder();
           let reqBody = {};
           try { reqBody = JSON.parse((init && init.body) || '{}'); } catch {}
-          const isRoundTrip = Boolean(reqBody.returnDate);
+          const isRoundTrip = Boolean(reqBody.returnDate) || /round-?trip/i.test(String(reqBody.prompt || ''));
 
           const intentObj = isRoundTrip
             ? { origin: 'JFK', destination: 'LHR', departureDate: '2027-06-10', returnDate: '2027-06-17', cabinClass: 'Economy', tripType: 'roundtrip', directOnly: false }
@@ -509,11 +509,7 @@ def capture_suite(
     try:
         driver.get(f"{BASE_URL}/")
         wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".fc-status-pill.connected")))
-        driver.find_element(By.CSS_SELECTOR, "#flight-origin").send_keys("ORD")
-        driver.find_element(By.CSS_SELECTOR, "#flight-destination").send_keys("JFK")
-        driver.execute_script(
-            "const el = document.querySelector('#flight-depart'); el.value = '2027-03-10'; el.dispatchEvent(new Event('input', { bubbles: true }));"
-        )
+        driver.find_element(By.CSS_SELECTOR, "#ai-flight-query").send_keys("One-way nonstop ORD to JFK on 2027-03-10")
         js_click(driver, driver.find_element(By.CSS_SELECTOR, ".search-submit-btn"))
 
         progress_card = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".search-progress-card")))
@@ -543,18 +539,7 @@ def capture_suite(
         # 1e. Round-trip search results showing Outbound + Return legs stacked per card
         driver.get(f"{BASE_URL}/")
         wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".fc-status-pill.connected")))
-        driver.find_element(By.CSS_SELECTOR, "#flight-origin").send_keys("JFK")
-        driver.find_element(By.CSS_SELECTOR, "#flight-destination").send_keys("LHR")
-        driver.execute_script(
-            """
-            const dep = document.querySelector('#flight-depart');
-            dep.value = '2027-06-10';
-            dep.dispatchEvent(new Event('input', { bubbles: true }));
-            const ret = document.querySelector('#flight-return');
-            ret.value = '2027-06-17';
-            ret.dispatchEvent(new Event('input', { bubbles: true }));
-            """
-        )
+        driver.find_element(By.CSS_SELECTOR, "#ai-flight-query").send_keys("Round-trip JFK to LHR June 10 to June 17 2027")
         js_click(driver, driver.find_element(By.CSS_SELECTOR, ".search-submit-btn"))
         wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".search-progress-card")))
         driver.execute_script("window.__releaseScreenshotResults && window.__releaseScreenshotResults();")
