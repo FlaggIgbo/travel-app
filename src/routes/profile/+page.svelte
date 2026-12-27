@@ -1,7 +1,15 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import type { CreditCardSpec, LoyaltyProgram, LoyaltyStatus, PaymentCard } from '$lib/types';
   import { authState, initAuth, startOAuthLogin, demoLogin } from '$lib/auth.svelte';
+
+  type ToastKind = 'success' | 'error';
+
+  interface ToastState {
+    id: number;
+    kind: ToastKind;
+    message: string;
+  }
 
   let loyaltyPrograms = $state<LoyaltyProgram[]>([]);
   let userLoyalty = $state<LoyaltyStatus[]>([]);
@@ -9,18 +17,26 @@
   let userCards = $state<PaymentCard[]>([]);
 
   let loading = $state(true);
-  let toastMessage = $state<string | null>(null);
+  let toast = $state<ToastState | null>(null);
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+  let loyaltyLoadFailed = $state(false);
+  let cardsLoadFailed = $state(false);
+  let loyaltyRetrying = $state(false);
+  let cardsRetrying = $state(false);
 
   // Loyalty form
   let loyaltyAirline = $state('BA');
   let loyaltyTier = $state('Bronze');
   let loyaltyMemberNum = $state('');
   let loyaltySaving = $state(false);
+  let deletingLoyaltyId = $state<string | null>(null);
 
   // Card form
   let selectedCardSlug = $state('chase_sapphire_reserve');
   let cardIsDefault = $state(true);
   let cardSaving = $state(false);
+  let deletingCardId = $state<string | null>(null);
 
   let lastUserId = $state<string | null>(null);
 
@@ -28,12 +44,25 @@
     loyaltyPrograms.find((p) => p.airlineCode === loyaltyAirline)?.tiers || []
   );
 
-  function showToast(msg: string) {
-    toastMessage = msg;
-    setTimeout(() => {
-      if (toastMessage === msg) toastMessage = null;
-    }, 3500);
+  function showToast(kind: ToastKind, message: string) {
+    if (toastTimer) clearTimeout(toastTimer);
+    const id = Date.now() + Math.random();
+    toast = { id, kind, message };
+    toastTimer = setTimeout(() => {
+      if (toast?.id === id) toast = null;
+      toastTimer = undefined;
+    }, 4000);
   }
+
+  function dismissToast() {
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = undefined;
+    toast = null;
+  }
+
+  onDestroy(() => {
+    if (toastTimer) clearTimeout(toastTimer);
+  });
 
   function formatAllianceTier(allianceTier?: string): string {
     switch (allianceTier) {
@@ -48,27 +77,110 @@
     }
   }
 
+  async function fetchJson<T>(url: string, authenticated = false): Promise<T> {
+    const res = await fetch(url, authenticated ? { credentials: 'same-origin' } : undefined);
+    if (!res.ok) throw new Error(`Request failed with status ${res.status}`);
+    return (await res.json()) as T;
+  }
+
+  async function fetchLoyaltyData(): Promise<boolean> {
+    const [programsRes, statusesRes] = await Promise.allSettled([
+      fetchJson<{ programs?: LoyaltyProgram[] }>('/api/loyalty/programs'),
+      fetchJson<{ statuses?: LoyaltyStatus[] }>('/api/profile/loyalty', true),
+    ]);
+
+    let failed = false;
+    if (programsRes.status === 'fulfilled') {
+      loyaltyPrograms = programsRes.value.programs || [];
+      const selectedProgram = loyaltyPrograms.find((p) => p.airlineCode === loyaltyAirline);
+      if (!selectedProgram && loyaltyPrograms.length > 0) {
+        loyaltyAirline = loyaltyPrograms[0].airlineCode;
+        loyaltyTier = loyaltyPrograms[0].tiers?.[0]?.tier || '';
+      } else if (
+        selectedProgram &&
+        !selectedProgram.tiers.some((t) => t.tier === loyaltyTier)
+      ) {
+        loyaltyTier = selectedProgram.tiers[0]?.tier || '';
+      }
+    } else {
+      failed = true;
+    }
+
+    if (statusesRes.status === 'fulfilled') {
+      userLoyalty = statusesRes.value.statuses || [];
+    } else {
+      failed = true;
+    }
+
+    return !failed;
+  }
+
+  async function fetchCardsData(): Promise<boolean> {
+    const [catalogRes, cardsRes] = await Promise.allSettled([
+      fetchJson<{ cards?: CreditCardSpec[] }>('/api/cards/catalog'),
+      fetchJson<{ cards?: PaymentCard[] }>('/api/profile/cards', true),
+    ]);
+
+    let failed = false;
+    if (catalogRes.status === 'fulfilled') {
+      cardCatalog = catalogRes.value.cards || [];
+      if (
+        cardCatalog.length > 0 &&
+        !cardCatalog.some((card) => card.slug === selectedCardSlug)
+      ) {
+        selectedCardSlug = cardCatalog[0].slug;
+      }
+    } else {
+      failed = true;
+    }
+
+    if (cardsRes.status === 'fulfilled') {
+      userCards = cardsRes.value.cards || [];
+    } else {
+      failed = true;
+    }
+
+    return !failed;
+  }
+
   async function loadProfileData() {
     loading = true;
+    loyaltyLoadFailed = false;
+    cardsLoadFailed = false;
     try {
-      const [progRes, loyRes, catRes, cardRes] = await Promise.all([
-        fetch('/api/loyalty/programs'),
-        fetch('/api/profile/loyalty', { credentials: 'same-origin' }),
-        fetch('/api/cards/catalog'),
-        fetch('/api/profile/cards', { credentials: 'same-origin' }),
-      ]);
-      if (progRes.ok) loyaltyPrograms = (await progRes.json()).programs || [];
-      if (loyRes.ok) userLoyalty = (await loyRes.json()).statuses || [];
-      if (catRes.ok) cardCatalog = (await catRes.json()).cards || [];
-      if (cardRes.ok) userCards = (await cardRes.json()).cards || [];
+      const [loyaltyOk, cardsOk] = await Promise.all([fetchLoyaltyData(), fetchCardsData()]);
+      loyaltyLoadFailed = !loyaltyOk;
+      cardsLoadFailed = !cardsOk;
     } finally {
       loading = false;
     }
   }
 
+  async function retryLoyaltyLoad() {
+    if (loyaltyRetrying) return;
+    loyaltyRetrying = true;
+    try {
+      const ok = await fetchLoyaltyData();
+      loyaltyLoadFailed = !ok;
+    } finally {
+      loyaltyRetrying = false;
+    }
+  }
+
+  async function retryCardsLoad() {
+    if (cardsRetrying) return;
+    cardsRetrying = true;
+    try {
+      const ok = await fetchCardsData();
+      cardsLoadFailed = !ok;
+    } finally {
+      cardsRetrying = false;
+    }
+  }
+
   async function saveLoyaltyStatus(e: Event) {
     e.preventDefault();
-    if (!loyaltyAirline || !loyaltyTier) return;
+    if (!loyaltyAirline || !loyaltyTier || loyaltySaving) return;
     loyaltySaving = true;
     try {
       const res = await fetch('/api/profile/loyalty', {
@@ -82,30 +194,49 @@
         }),
       });
       if (!res.ok) throw new Error('Save failed');
-      await loadProfileData();
+      const payload = (await res.json()) as { status?: LoyaltyStatus };
+      if (!payload.status) throw new Error('Save failed');
+
+      const saved = payload.status;
+      const existingIndex = userLoyalty.findIndex(
+        (s) => s.id === saved.id || s.airlineCode === saved.airlineCode
+      );
+      if (existingIndex === -1) {
+        userLoyalty = [...userLoyalty, saved];
+      } else {
+        userLoyalty = userLoyalty.map((s, i) => (i === existingIndex ? saved : s));
+      }
+
       loyaltyMemberNum = '';
-      showToast(`Saved ${loyaltyAirline} ${loyaltyTier} to your profile.`);
+      showToast('success', `Saved ${saved.airlineCode} ${saved.tier} to your profile.`);
     } catch {
-      showToast('Could not save loyalty status.');
+      showToast('error', 'Could not save loyalty status.');
     } finally {
       loyaltySaving = false;
     }
   }
 
   async function deleteLoyaltyStatus(id: string) {
-    const res = await fetch(`/api/profile/loyalty/${id}`, {
-      method: 'DELETE',
-      credentials: 'same-origin',
-    });
-    if (res.ok) {
+    if (deletingLoyaltyId) return;
+    deletingLoyaltyId = id;
+    try {
+      const res = await fetch(`/api/profile/loyalty/${id}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      if (!res.ok) throw new Error('Delete failed');
       userLoyalty = userLoyalty.filter((s) => s.id !== id);
-      showToast('Removed airline loyalty status.');
+      showToast('success', 'Removed airline loyalty status.');
+    } catch {
+      showToast('error', 'Could not remove airline loyalty status.');
+    } finally {
+      deletingLoyaltyId = null;
     }
   }
 
   async function savePaymentCard(e: Event) {
     e.preventDefault();
-    if (!selectedCardSlug) return;
+    if (!selectedCardSlug || cardSaving) return;
     cardSaving = true;
     try {
       const res = await fetch('/api/profile/cards', {
@@ -118,23 +249,45 @@
         }),
       });
       if (!res.ok) throw new Error('Save failed');
-      await loadProfileData();
-      showToast('Saved travel credit card to your profile.');
+      const payload = (await res.json()) as { card?: PaymentCard };
+      if (!payload.card) throw new Error('Save failed');
+
+      const saved = payload.card;
+      const existingIndex = userCards.findIndex(
+        (c) => c.id === saved.id || c.cardSlug === saved.cardSlug
+      );
+      let nextCards =
+        existingIndex === -1
+          ? [...userCards, saved]
+          : userCards.map((c, i) => (i === existingIndex ? saved : c));
+      if (saved.isDefault) {
+        nextCards = nextCards.map((c) => (c.id === saved.id ? c : { ...c, isDefault: false }));
+      }
+      userCards = nextCards;
+
+      showToast('success', 'Saved travel credit card to your profile.');
     } catch {
-      showToast('Could not save credit card.');
+      showToast('error', 'Could not save credit card.');
     } finally {
       cardSaving = false;
     }
   }
 
   async function deletePaymentCard(id: string) {
-    const res = await fetch(`/api/profile/cards/${id}`, {
-      method: 'DELETE',
-      credentials: 'same-origin',
-    });
-    if (res.ok) {
+    if (deletingCardId) return;
+    deletingCardId = id;
+    try {
+      const res = await fetch(`/api/profile/cards/${id}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      if (!res.ok) throw new Error('Delete failed');
       userCards = userCards.filter((c) => c.id !== id);
-      showToast('Removed credit card.');
+      showToast('success', 'Removed credit card.');
+    } catch {
+      showToast('error', 'Could not remove credit card.');
+    } finally {
+      deletingCardId = null;
     }
   }
 
@@ -147,13 +300,17 @@
     if (authState.user) {
       if (lastUserId !== authState.user.id) {
         lastUserId = authState.user.id;
-        loadProfileData();
+        dismissToast();
+        void loadProfileData();
       }
     } else {
       lastUserId = null;
       userLoyalty = [];
       userCards = [];
       loading = false;
+      loyaltyLoadFailed = false;
+      cardsLoadFailed = false;
+      dismissToast();
     }
   });
 </script>
@@ -201,10 +358,24 @@
     </header>
 
     <div class="profile-container">
-      {#if toastMessage}
-        <div class="toast-bar">
-          <span>✓ {toastMessage}</span>
-          <button class="toast-close" onclick={() => (toastMessage = null)}>✕</button>
+      {#if toast}
+        <div
+          class="toast-bar"
+          class:toast-error={toast.kind === 'error'}
+          class:toast-success={toast.kind === 'success'}
+          role={toast.kind === 'error' ? 'alert' : 'status'}
+          aria-live={toast.kind === 'error' ? 'assertive' : 'polite'}
+        >
+          <span class="toast-content">
+            <span class="toast-icon" aria-hidden="true">{toast.kind === 'error' ? '⚠' : '✓'}</span>
+            <span>{toast.message}</span>
+          </span>
+          <button
+            type="button"
+            class="toast-close"
+            aria-label="Dismiss notification"
+            onclick={dismissToast}
+          >✕</button>
         </div>
       {/if}
 
@@ -219,64 +390,88 @@
               Partner airlines in the same alliance (oneworld, Star Alliance, SkyTeam) automatically inherit reciprocal baggage, seat selection, and Avios/miles estimates.
             </p>
 
-            {#if userLoyalty.length > 0}
-              <div class="item-list">
-                {#each userLoyalty as st (st.id)}
-                  <div class="saved-item">
-                    <div class="item-info">
-                      <strong>{st.airlineName || st.airlineCode} · {st.tier}</strong>
-                      <span class="item-meta">
-                        {st.programName}
-                        {#if st.allianceTier} · {formatAllianceTier(st.allianceTier)}{/if}
-                        {#if st.memberNumber} · #{st.memberNumber}{/if}
-                      </span>
-                    </div>
-                    <button type="button" class="btn-remove" onclick={() => deleteLoyaltyStatus(st.id)}>Remove</button>
-                  </div>
-                {/each}
+            {#if loyaltyLoadFailed}
+              <div class="section-error" role="alert">
+                <div>
+                  <strong>Couldn't load your airline loyalty data.</strong>
+                  <p>Check your connection and retry — saved statuses are still on your account.</p>
+                </div>
+                <button
+                  type="button"
+                  class="btn-secondary retry-btn"
+                  disabled={loyaltyRetrying}
+                  onclick={retryLoyaltyLoad}
+                >
+                  {loyaltyRetrying ? 'Retrying…' : 'Retry'}
+                </button>
               </div>
             {:else}
-              <div class="empty-box">No airline statuses saved yet (e.g. British Airways · Bronze).</div>
+              {#if userLoyalty.length > 0}
+                <div class="item-list">
+                  {#each userLoyalty as st (st.id)}
+                    <div class="saved-item">
+                      <div class="item-info">
+                        <strong>{st.airlineName || st.airlineCode} · {st.tier}</strong>
+                        <span class="item-meta">
+                          {st.programName}
+                          {#if st.allianceTier} · {formatAllianceTier(st.allianceTier)}{/if}
+                          {#if st.memberNumber} · #{st.memberNumber}{/if}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        class="btn-remove"
+                        disabled={deletingLoyaltyId !== null}
+                        onclick={() => deleteLoyaltyStatus(st.id)}
+                      >
+                        {deletingLoyaltyId === st.id ? 'Removing…' : 'Remove'}
+                      </button>
+                    </div>
+                  {/each}
+                </div>
+              {:else}
+                <div class="empty-box">No airline statuses saved yet (e.g. British Airways · Bronze).</div>
+              {/if}
+
+              <form class="add-form loyalty-add-form" onsubmit={saveLoyaltyStatus}>
+                <div class="form-row">
+                  <label class="form-group">
+                    <span>Airline</span>
+                    <select
+                      bind:value={loyaltyAirline}
+                      onchange={() => {
+                        const tiers = loyaltyPrograms.find((p) => p.airlineCode === loyaltyAirline)?.tiers || [];
+                        loyaltyTier = tiers[0]?.tier || '';
+                      }}
+                    >
+                      {#each loyaltyPrograms as prog}
+                        <option value={prog.airlineCode}>{prog.airlineName} ({prog.airlineCode})</option>
+                      {/each}
+                    </select>
+                  </label>
+
+                  <label class="form-group">
+                    <span>Status Tier</span>
+                    <select bind:value={loyaltyTier}>
+                      {#each selectedProgramTiers as t}
+                        <option value={t.tier}>
+                          {t.tier}{t.allianceTier ? ` (${formatAllianceTier(t.allianceTier)})` : ''}
+                        </option>
+                      {/each}
+                    </select>
+                  </label>
+                </div>
+
+                <label class="form-group">
+                  <span>Membership Number (Optional)</span>
+                  <input type="text" bind:value={loyaltyMemberNum} placeholder="e.g. 12345678" />
+                </label>
+
+                <button type="submit" class="btn-primary" disabled={loyaltySaving || !loyaltyTier}>
+                  {loyaltySaving ? 'Saving…' : 'Save Airline Status'}
+                </button>
+              </form>
             {/if}
-
-            <form class="add-form loyalty-add-form" onsubmit={saveLoyaltyStatus}>
-              <div class="form-row">
-                <label class="form-group">
-                  <span>Airline</span>
-                  <select
-                    bind:value={loyaltyAirline}
-                    onchange={() => {
-                      const tiers = loyaltyPrograms.find((p) => p.airlineCode === loyaltyAirline)?.tiers || [];
-                      loyaltyTier = tiers[0]?.tier || '';
-                    }}
-                  >
-                    {#each loyaltyPrograms as prog}
-                      <option value={prog.airlineCode}>{prog.airlineName} ({prog.airlineCode})</option>
-                    {/each}
-                  </select>
-                </label>
-
-                <label class="form-group">
-                  <span>Status Tier</span>
-                  <select bind:value={loyaltyTier}>
-                    {#each selectedProgramTiers as t}
-                      <option value={t.tier}>
-                        {t.tier}{t.allianceTier ? ` (${formatAllianceTier(t.allianceTier)})` : ''}
-                      </option>
-                    {/each}
-                  </select>
-                </label>
-              </div>
-
-              <label class="form-group">
-                <span>Membership Number (Optional)</span>
-                <input type="text" bind:value={loyaltyMemberNum} placeholder="e.g. 12345678" />
-              </label>
-
-              <button type="submit" class="btn-primary" disabled={loyaltySaving || !loyaltyTier}>
-                {loyaltySaving ? 'Saving…' : 'Save Airline Status'}
-              </button>
-            </form>
           </section>
 
           <!-- Travel Credit Cards -->
@@ -286,53 +481,77 @@
               Save the cards you book travel with to estimate points, cash value, and built-in trip/baggage protections on every reservation.
             </p>
 
-            {#if userCards.length > 0}
-              <div class="item-list">
-                {#each userCards as card (card.id)}
-                  {@const spec = cardCatalog.find((c) => c.slug === card.cardSlug)}
-                  <div class="saved-item">
-                    <div class="item-info">
-                      <div class="card-title-row">
-                        <strong>{card.cardName}</strong>
-                        {#if card.isDefault}
-                          <span class="default-pill">Default</span>
-                        {/if}
-                      </div>
-                      {#if spec}
-                        <span class="item-meta">
-                          {spec.flightMultiplier}x flights · {spec.travelMultiplier}x travel ({spec.pointsCurrency})
-                        </span>
-                      {/if}
-                    </div>
-                    <button type="button" class="btn-remove" onclick={() => deletePaymentCard(card.id)}>Remove</button>
-                  </div>
-                {/each}
+            {#if cardsLoadFailed}
+              <div class="section-error" role="alert">
+                <div>
+                  <strong>Couldn't load your travel credit cards.</strong>
+                  <p>Check your connection and retry — saved cards are still on your account.</p>
+                </div>
+                <button
+                  type="button"
+                  class="btn-secondary retry-btn"
+                  disabled={cardsRetrying}
+                  onclick={retryCardsLoad}
+                >
+                  {cardsRetrying ? 'Retrying…' : 'Retry'}
+                </button>
               </div>
             {:else}
-              <div class="empty-box">No travel credit cards saved yet (e.g. Chase Sapphire Reserve).</div>
-            {/if}
-
-            <form class="add-form card-add-form" onsubmit={savePaymentCard}>
-              <label class="form-group">
-                <span>Credit Card</span>
-                <select bind:value={selectedCardSlug}>
-                  {#each cardCatalog as card}
-                    <option value={card.slug}>
-                      {card.name} ({card.flightMultiplier}x flights · {card.pointsCurrency})
-                    </option>
+              {#if userCards.length > 0}
+                <div class="item-list">
+                  {#each userCards as card (card.id)}
+                    {@const spec = cardCatalog.find((c) => c.slug === card.cardSlug)}
+                    <div class="saved-item">
+                      <div class="item-info">
+                        <div class="card-title-row">
+                          <strong>{card.cardName}</strong>
+                          {#if card.isDefault}
+                            <span class="default-pill">Default</span>
+                          {/if}
+                        </div>
+                        {#if spec}
+                          <span class="item-meta">
+                            {spec.flightMultiplier}x flights · {spec.travelMultiplier}x travel ({spec.pointsCurrency})
+                          </span>
+                        {/if}
+                      </div>
+                      <button
+                        type="button"
+                        class="btn-remove"
+                        disabled={deletingCardId !== null}
+                        onclick={() => deletePaymentCard(card.id)}
+                      >
+                        {deletingCardId === card.id ? 'Removing…' : 'Remove'}
+                      </button>
+                    </div>
                   {/each}
-                </select>
-              </label>
+                </div>
+              {:else}
+                <div class="empty-box">No travel credit cards saved yet (e.g. Chase Sapphire Reserve).</div>
+              {/if}
 
-              <label class="checkbox-row">
-                <input type="checkbox" bind:checked={cardIsDefault} />
-                <span>Use as default card for new bookings</span>
-              </label>
+              <form class="add-form card-add-form" onsubmit={savePaymentCard}>
+                <label class="form-group">
+                  <span>Credit Card</span>
+                  <select bind:value={selectedCardSlug}>
+                    {#each cardCatalog as card}
+                      <option value={card.slug}>
+                        {card.name} ({card.flightMultiplier}x flights · {card.pointsCurrency})
+                      </option>
+                    {/each}
+                  </select>
+                </label>
 
-              <button type="submit" class="btn-primary" disabled={cardSaving}>
-                {cardSaving ? 'Saving…' : 'Save Credit Card'}
-              </button>
-            </form>
+                <label class="checkbox-row">
+                  <input type="checkbox" bind:checked={cardIsDefault} />
+                  <span>Use as default card for new bookings</span>
+                </label>
+
+                <button type="submit" class="btn-primary" disabled={cardSaving}>
+                  {cardSaving ? 'Saving…' : 'Save Credit Card'}
+                </button>
+              </form>
+            {/if}
           </section>
         </div>
       {/if}
@@ -463,6 +682,40 @@
     border-radius: var(--radius-sm);
   }
 
+  .section-error {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--danger);
+    border-radius: var(--radius-sm);
+    background-color: var(--danger-soft);
+  }
+
+  .section-error strong {
+    display: block;
+    color: var(--danger);
+    font-size: 0.9rem;
+  }
+
+  .section-error p {
+    margin: 0.25rem 0 0;
+    color: var(--text);
+    font-size: 0.82rem;
+    line-height: 1.45;
+  }
+
+  .section-error .retry-btn {
+    padding: 0.4rem 0.8rem;
+    font-size: 0.8rem;
+  }
+
+  .section-error .retry-btn:disabled {
+    opacity: 0.65;
+    cursor: progress;
+  }
+
   .add-form {
     display: flex;
     flex-direction: column;
@@ -481,6 +734,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
+    min-width: 0;
     font-size: 0.82rem;
     font-weight: 600;
     color: var(--text-muted);
@@ -488,12 +742,20 @@
 
   .form-group input,
   .form-group select {
+    width: 100%;
+    min-width: 0;
     padding: 0.55rem 0.7rem;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background-color: var(--surface);
     color: var(--text);
     font-size: 0.88rem;
+  }
+
+  @media (max-width: 640px) {
+    .form-row {
+      grid-template-columns: 1fr;
+    }
   }
 
   .checkbox-row {
@@ -543,23 +805,77 @@
     cursor: pointer;
   }
 
+  .btn-remove:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+  }
+
   .toast-bar {
+    position: fixed;
+    left: 50%;
+    bottom: 1.5rem;
+    transform: translateX(-50%);
+    z-index: 1200;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 0.75rem;
+    width: max-content;
+    max-width: min(460px, calc(100vw - 2rem));
     padding: 0.75rem 1rem;
+    border: 1px solid transparent;
     border-radius: var(--radius-sm);
-    background-color: var(--success-soft);
-    color: var(--success);
+    box-shadow: var(--shadow-lg);
     font-weight: 600;
-    margin-bottom: 1rem;
+    font-size: 0.88rem;
+    line-height: 1.35;
+  }
+
+  .toast-success {
+    background-color: var(--success-soft);
+    background-color: color-mix(in srgb, var(--success) 12%, var(--surface));
+    border-color: var(--success);
+    color: var(--success);
+  }
+
+  .toast-error {
+    background-color: var(--danger-soft);
+    background-color: color-mix(in srgb, var(--danger) 12%, var(--surface));
+    border-color: var(--danger);
+    color: var(--danger);
+  }
+
+  .toast-content {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 0.45rem;
+    min-width: 0;
+  }
+
+  .toast-icon {
+    flex-shrink: 0;
   }
 
   .toast-close {
+    flex-shrink: 0;
     background: none;
     border: none;
     color: inherit;
     cursor: pointer;
+    font-size: 0.95rem;
+    line-height: 1;
+    padding: 0.15rem;
+  }
+
+  .toast-close:hover {
+    opacity: 0.75;
+  }
+
+  @media (max-width: 960px) {
+    .toast-bar {
+      bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+      max-width: calc(100vw - 2rem);
+    }
   }
 
   .auth-gate-wrapper {

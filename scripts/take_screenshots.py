@@ -72,6 +72,191 @@ def reset_trip_covered_nights(driver: webdriver.Chrome) -> None:
     print(f"[screenshots] Reset covered-night state ({len(cleared)} cleared)")
 
 
+def reset_profile_data(driver: webdriver.Chrome) -> None:
+    """Delete the demo user's saved loyalty statuses and credit cards for repeatable captures."""
+    cleared = driver.execute_script(
+        """
+        return (async () => {
+          const cleared = { loyalty: 0, cards: 0 };
+          const loyaltyRes = await fetch('/api/profile/loyalty', { credentials: 'same-origin' });
+          if (loyaltyRes.ok) {
+            const data = await loyaltyRes.json();
+            for (const status of data.statuses || []) {
+              const res = await fetch(`/api/profile/loyalty/${status.id}`, {
+                method: 'DELETE',
+                credentials: 'same-origin',
+              });
+              if (res.ok) cleared.loyalty += 1;
+            }
+          }
+          const cardsRes = await fetch('/api/profile/cards', { credentials: 'same-origin' });
+          if (cardsRes.ok) {
+            const data = await cardsRes.json();
+            for (const card of data.cards || []) {
+              const res = await fetch(`/api/profile/cards/${card.id}`, {
+                method: 'DELETE',
+                credentials: 'same-origin',
+              });
+              if (res.ok) cleared.cards += 1;
+            }
+          }
+          return cleared;
+        })();
+        """
+    )
+    print(f"[screenshots] Reset profile state ({cleared})")
+
+
+def capture_profile_states(driver: webdriver.Chrome, wait: WebDriverWait, pages_dir: Path) -> None:
+    """Capture populated profile, success/error toasts, and section load-failure retry state."""
+    reset_profile_data(driver)
+
+    driver.get(f"{BASE_URL}/profile")
+    wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".profile-grid")))
+    wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".loyalty-add-form")))
+    wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".card-add-form")))
+
+    def set_select(element, value: str) -> None:
+        driver.execute_script(
+            "arguments[0].value = arguments[1];"
+            "arguments[0].dispatchEvent(new Event('change', { bubbles: true }));",
+            element,
+            value,
+        )
+
+    # Populate one airline loyalty status and one default travel card
+    airline_select = driver.find_elements(By.CSS_SELECTOR, ".loyalty-add-form select")[0]
+    set_select(airline_select, "BA")
+    tier_select = driver.find_elements(By.CSS_SELECTOR, ".loyalty-add-form select")[1]
+    set_select(tier_select, "Bronze")
+    member_input = driver.find_element(
+        By.CSS_SELECTOR, ".loyalty-add-form input[type='text']"
+    )
+    driver.execute_script(
+        "arguments[0].value = '12345678';"
+        "arguments[0].dispatchEvent(new Event('input', { bubbles: true }));",
+        member_input,
+    )
+    js_click(driver, driver.find_element(By.CSS_SELECTOR, ".loyalty-add-form button[type='submit']"))
+    wait.until(
+        lambda d: any(
+            "British Airways · Bronze" in el.text
+            for el in d.find_elements(By.CSS_SELECTOR, ".saved-item")
+        )
+    )
+
+    set_select(driver.find_element(By.CSS_SELECTOR, ".card-add-form select"), "chase_sapphire_reserve")
+    js_click(driver, driver.find_element(By.CSS_SELECTOR, ".card-add-form button[type='submit']"))
+    wait.until(
+        lambda d: any(
+            "Chase Sapphire Reserve" in el.text
+            for el in d.find_elements(By.CSS_SELECTOR, ".saved-item")
+        )
+    )
+
+    # 06b. Success toast stays fixed above mobile bottom nav while panels remain in place
+    wait.until(
+        EC.visibility_of_element_located((By.CSS_SELECTOR, ".toast-bar.toast-success"))
+    )
+    wait.until(
+        EC.text_to_be_present_in_element(
+            (By.CSS_SELECTOR, ".toast-bar.toast-success"), "Saved travel credit card to your profile."
+        )
+    )
+    card_submit = driver.find_element(By.CSS_SELECTOR, ".card-add-form button[type='submit']")
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", card_submit)
+    driver.execute_script("window.scrollBy(0, -200);")
+    time.sleep(0.2)
+    driver.save_screenshot(str(pages_dir / "06b-profile-success-toast.png"))
+
+    driver.execute_script("document.querySelector('.toast-close')?.click();")
+    wait.until(lambda d: not d.find_elements(By.CSS_SELECTOR, ".toast-bar"))
+    driver.execute_script("window.scrollTo(0, 0);")
+    time.sleep(0.25)
+    driver.save_screenshot(str(pages_dir / "06-profile-populated.png"))
+
+    # 06c. Failed save renders clear error toast (danger icon, not green success checkmark)
+    driver.execute_script(
+        """
+        window.__profileOrigFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : input.url;
+          const method = ((init && init.method) || 'GET').toUpperCase();
+          if (url.split('?')[0].endsWith('/api/profile/cards') && method === 'POST') {
+            return new Response(JSON.stringify({ error: 'Injected screenshot failure' }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return window.__profileOrigFetch(input, init);
+        };
+        """
+    )
+    card_submit = driver.find_element(By.CSS_SELECTOR, ".card-add-form button[type='submit']")
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", card_submit)
+    js_click(driver, card_submit)
+    wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, ".toast-bar.toast-error")))
+    wait.until(
+        EC.text_to_be_present_in_element(
+            (By.CSS_SELECTOR, ".toast-bar.toast-error"), "Could not save credit card."
+        )
+    )
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", card_submit)
+    driver.execute_script("window.scrollBy(0, -200);")
+    time.sleep(0.2)
+    driver.save_screenshot(str(pages_dir / "06c-profile-error-toast.png"))
+    driver.execute_script(
+        "if (window.__profileOrigFetch) {"
+        "window.fetch = window.__profileOrigFetch;"
+        "delete window.__profileOrigFetch;"
+        "}"
+    )
+    driver.execute_script("document.querySelector('.toast-close')?.click();")
+    wait.until(lambda d: not d.find_elements(By.CSS_SELECTOR, ".toast-bar"))
+
+    # 06d. Failed profile loads show per-section error boxes with Retry instead of empty-state text
+    load_fail_script = """
+    (() => {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : input.url;
+        const method = ((init && init.method) || 'GET').toUpperCase();
+        const path = url.split('?')[0];
+        if (
+          method === 'GET' &&
+          (path.endsWith('/api/profile/loyalty') || path.endsWith('/api/profile/cards'))
+        ) {
+          return new Response(JSON.stringify({ error: 'Injected screenshot failure' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return origFetch(input, init);
+      };
+    })();
+    """
+    reg = driver.execute_cdp_cmd(
+        "Page.addScriptToEvaluateOnNewDocument", {"source": load_fail_script}
+    )
+    try:
+        driver.get(f"{BASE_URL}/profile")
+        wait.until(
+            lambda d: len(d.find_elements(By.CSS_SELECTOR, ".profile-grid .section-error")) >= 2
+        )
+        driver.execute_script("window.scrollTo(0, 0);")
+        time.sleep(0.3)
+        driver.save_screenshot(str(pages_dir / "06d-profile-load-error.png"))
+    finally:
+        driver.execute_cdp_cmd(
+            "Page.removeScriptToEvaluateOnNewDocument", {"identifier": reg["identifier"]}
+        )
+
+    # Restore a clean demo profile for subsequent runs/passes
+    driver.get(f"{BASE_URL}/profile")
+    wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".profile-grid")))
+    reset_profile_data(driver)
+
+
 def capture_suite(
     driver: webdriver.Chrome,
     wait: WebDriverWait,
@@ -399,7 +584,9 @@ def capture_suite(
     # 2c. Sign in with dev-only demo bypass (ENABLE_DEMO_LOGIN=true) and capture dashboard
     driver.find_element(By.CSS_SELECTOR, ".demo-login-btn").click()
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".bookings-page")))
-    time.sleep(0.8)
+    wait.until(lambda d: not d.find_elements(By.CSS_SELECTOR, ".loading-state"))
+    wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".booking-card")))
+    time.sleep(0.5)
     driver.save_screenshot(str(pages_dir / "02c-bookings-authenticated.png"))
 
     # Reset leftover covered-night state so 2f always starts from a clean slate
@@ -491,6 +678,9 @@ def capture_suite(
         lambda d: not trip_card.find_elements(By.CSS_SELECTOR, ".covered-nights-row")
     )
     driver.execute_script("window.scrollTo(0, 0);")
+
+    # 6. Profile page states: populated, fixed success/error toasts, and load-failure retry
+    capture_profile_states(driver, wait, pages_dir)
 
     # Sign out so subsequent passes start unauthenticated
     driver.find_element(By.CSS_SELECTOR, "header.top-nav .user-pill").click()
