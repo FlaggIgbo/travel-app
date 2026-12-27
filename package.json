@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
   "scripts": {
     "dev": "vite dev --port 5173 --open",
     "build": "vite build",
@@ -11,7 +14,7 @@
     "server": "go run .",
     "build:full": "npm run build && go build -o travel-app .",
     "test:e2e": "npx playwright test",
-    "test:frontend": "node --test tests/rateLimit.test.mjs tests/flightSearchStream.test.mjs tests/themeContrast.test.mjs"
+    "test:frontend": "node --test tests/rateLimit.test.mjs tests/flightSearchStream.test.mjs tests/routeFinder.test.mjs tests/themeContrast.test.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

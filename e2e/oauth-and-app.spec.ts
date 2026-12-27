@@ -239,15 +239,39 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     );
     await page.locator('.auth-modal .auth-close').click();
 
-    // Route Finder responds to user questions without auth
+    // Route Finder is labeled as sample data, rejects wrong routes, and auto-scrolls replies into view
     await page.goto('/route-finder');
     await expect(page.locator('.chat-card')).toBeVisible();
+    await expect(page.locator('.sample-banner')).toContainText('not AI');
+    await expect(page.locator('.send-btn')).toContainText('Show Sample Route');
     await page.locator('.chat-input').fill('Best way from NYC to Boston without flying?');
     await page.locator('.send-btn').click();
     await expect(page.locator('.message-row.user')).toContainText(
       'Best way from NYC to Boston without flying?'
     );
     await expect(page.locator('.option-card', { hasText: 'Amtrak' }).first()).toBeVisible();
+
+    const optionCountBefore = await page.locator('.option-card').count();
+    await page.locator('.chat-input').fill('Tokyo to London?');
+    await page.locator('.send-btn').click();
+    await expect(page.locator('.message-row.user', { hasText: 'Tokyo to London?' })).toBeVisible();
+    const unmatchedReply = page.locator('.message-row.assistant').last();
+    await expect(unmatchedReply).toContainText('not an AI service');
+    await expect(unmatchedReply.locator('.option-card')).toHaveCount(0);
+    expect(await page.locator('.option-card').count()).toBe(optionCountBefore);
+
+    await page.locator('.chat-input').fill('LA to New York?');
+    await page.locator('.send-btn').click();
+    await expect(page.locator('.message-row.user', { hasText: 'LA to New York?' })).toBeVisible();
+    await expect(page.locator('.message-row.assistant').last()).toContainText('not an AI service');
+
+    await expect
+      .poll(() =>
+        page
+          .locator('.messages-list')
+          .evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)
+      )
+      .toBeLessThanOrEqual(2);
   });
 
   test('Flight autofill infers route/times from airline code and booking cards expand on click', async ({
@@ -412,6 +436,152 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(page.locator('.leg-editor-card input[type="datetime-local"]').nth(1)).toHaveValue('2026-12-14T19:45');
     await expect(page.locator('.extra-legs-section .extra-leg-card').first().locator('input[type="datetime-local"]').nth(1)).toHaveValue('2026-12-16T22:15');
     await page.locator('.modal-card .close-btn').click();
+  });
+
+  test('profile keeps saves in place, styles errors clearly, handles failed deletes, and retries failed loads', async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    // 1. Sign in as an isolated user so profile state starts empty
+    await page.goto('/');
+    await page.locator('header.top-nav .signin-btn', { hasText: 'Sign In' }).click();
+    await page.locator('.oauth-btn.oauth-github').click();
+    await page.waitForURL('**/api/auth/mock/github/authorize**');
+    await page.fill('#f-name', 'Profile Tester');
+    await page.fill('#f-email', `profile.${Date.now()}@example.com`);
+    await page.fill('#f-id', String(Math.floor(700000 + Math.random() * 200000)));
+    await page.check('#f-verified');
+    await page.locator('button.btn-approve').click();
+    await page.waitForURL('**/bookings');
+
+    // Count profile GET requests to prove saves update local state without reloading the page
+    let loyaltyGets = 0;
+    let cardGets = 0;
+    page.on('request', (request) => {
+      if (request.method() !== 'GET') return;
+      const { pathname } = new URL(request.url());
+      if (pathname === '/api/profile/loyalty') loyaltyGets += 1;
+      if (pathname === '/api/profile/cards') cardGets += 1;
+    });
+
+    // 2. Simulate load failures: error state with Retry instead of a misleading empty state
+    await page.route(/\/api\/profile\/(loyalty|cards)$/, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'simulated load failure' }),
+      });
+    });
+    await page.goto('/profile');
+    await expect(page.locator('.section-error')).toHaveCount(2);
+    await expect(page.locator('.section-error').first()).toContainText("Couldn't load your airline loyalty data");
+    await expect(page.locator('.section-error').nth(1)).toContainText("Couldn't load your travel credit cards");
+    await expect(page.locator('.empty-box')).toHaveCount(0);
+    await expect(page.locator('.profile-grid')).not.toContainText('No airline statuses saved yet');
+    await page.unroute(/\/api\/profile\/(loyalty|cards)$/);
+
+    await page.locator('.section-error .retry-btn').first().click();
+    await expect(page.locator('.loyalty-add-form')).toBeVisible();
+    await expect(page.locator('.section-error')).toHaveCount(1);
+    await page.locator('.section-error .retry-btn').click();
+    await expect(page.locator('.card-add-form')).toBeVisible();
+    await expect(page.locator('.section-error')).toHaveCount(0);
+    await expect(page.locator('.empty-box')).toHaveCount(2);
+
+    const loyaltyGetsAfterLoad = loyaltyGets;
+    const cardGetsAfterLoad = cardGets;
+    const loyaltyPanel = page.locator('.panel', { hasText: 'Airline Loyalty Programs' });
+    const cardPanel = page.locator('.panel', { hasText: 'Travel Credit Cards' });
+
+    // 3. Saving loyalty keeps both panels rendered, preserves scroll, and shows a fixed success toast
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('.loyalty-add-form select').first().selectOption('BA');
+    await page.locator('.loyalty-add-form select').nth(1).selectOption('Bronze');
+    await page.locator('.loyalty-add-form input[type="text"]').fill('12345678');
+    const loyaltySaveButton = page.locator('.loyalty-add-form button[type="submit"]');
+    await page.evaluate(() => {
+      document
+        .querySelector('.loyalty-add-form button[type="submit"]')
+        ?.scrollIntoView({ block: 'center' });
+    });
+    const scrollBeforeSave = await page.evaluate(() => window.scrollY);
+    expect(scrollBeforeSave).toBeGreaterThan(0);
+
+    await loyaltySaveButton.click();
+    await expect(loyaltyPanel.locator('.saved-item')).toContainText('British Airways · Bronze');
+    const successToast = page.locator('.toast-bar.toast-success');
+    await expect(successToast).toBeVisible();
+    await expect(successToast).toContainText('Saved BA Bronze to your profile.');
+    await expect(successToast).toHaveAttribute('role', 'status');
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeSave);
+    expect(loyaltyGets).toBe(loyaltyGetsAfterLoad);
+    const toastBox = await successToast.boundingBox();
+    expect(toastBox).toBeTruthy();
+    expect(toastBox!.y).toBeGreaterThan(0);
+    expect(toastBox!.y + toastBox!.height).toBeLessThan(844);
+    await page.locator('.toast-close').click();
+
+    // 4. Saving a credit card also updates in place without reloading
+    await page.locator('.card-add-form select').selectOption('chase_sapphire_reserve');
+    await page.locator('.card-add-form button[type="submit"]').click();
+    await expect(cardPanel.locator('.saved-item')).toContainText('Chase Sapphire Reserve');
+    await expect(page.locator('.toast-bar.toast-success')).toContainText('Saved travel credit card to your profile.');
+    expect(cardGets).toBe(cardGetsAfterLoad);
+    await page.locator('.toast-close').click();
+
+    // 5. Failed delete surfaces an error toast and keeps the saved item
+    await page.route('**/api/profile/loyalty/*', async (route) => {
+      if (route.request().method() === 'DELETE') {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'simulated delete failure' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.locator('.saved-item', { hasText: 'British Airways' }).locator('.btn-remove').click();
+    const deleteErrorToast = page.locator('.toast-bar.toast-error');
+    await expect(deleteErrorToast).toBeVisible();
+    await expect(deleteErrorToast).toHaveAttribute('role', 'alert');
+    await expect(deleteErrorToast).toContainText('Could not remove airline loyalty status.');
+    await expect(loyaltyPanel.locator('.saved-item')).toContainText('British Airways · Bronze');
+    await page.unroute('**/api/profile/loyalty/*');
+    await page.locator('.toast-close').click();
+
+    // 6. Failed card save uses danger styling/icon, not a green success checkmark
+    await page.route('**/api/profile/cards', async (route) => {
+      if (route.request().method() === 'POST') {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'simulated save failure' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.locator('.card-add-form select').selectOption('chase_sapphire_preferred');
+    await page.locator('.card-add-form button[type="submit"]').click();
+    const saveErrorToast = page.locator('.toast-bar.toast-error');
+    await expect(saveErrorToast).toBeVisible();
+    await expect(saveErrorToast).toContainText('Could not save credit card.');
+    await expect(saveErrorToast.locator('.toast-icon')).toHaveText('⚠');
+    await expect(saveErrorToast).toHaveAttribute('role', 'alert');
+    expect(cardGets).toBe(cardGetsAfterLoad);
+    await page.unroute('**/api/profile/cards');
+    await page.locator('.toast-close').click();
+
+    // 7. Successful delete removes the item and confirms
+    await page.locator('.saved-item', { hasText: 'Chase Sapphire Reserve' }).locator('.btn-remove').click();
+    await expect(cardPanel.locator('.saved-item')).toHaveCount(0);
+    await expect(cardPanel.locator('.empty-box')).toContainText('No travel credit cards saved yet');
+    await expect(page.locator('.toast-bar.toast-success')).toContainText('Removed credit card.');
   });
 
   test('KAYAK-style airport typeahead groups metro airports (Mumbai BOM/NMI, NYC) and route directory links to KAYAK', async ({
@@ -731,6 +901,115 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(readyLink).toBeVisible();
     await expect(readyLink).toHaveAttribute('href', 'https://checkout.flightclaw.com/pay/chk_e2e_456');
     await expect(page.locator('.fc-checkout-total')).toContainText('260.00 USD');
+  });
+
+  test('FlightClaw direct checkout Traveler Details sends ISO-2 nationality', async ({ page }) => {
+    await page.route('**/api/auth/flightclaw/status**', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ connected: true, status: 'connected' }),
+      })
+    );
+
+    const resultsPayload = {
+      queryIntent: {
+        origin: 'LHR',
+        destination: 'JFK',
+        departureDate: '2027-04-15',
+        cabinClass: 'Economy',
+        tripType: 'oneway',
+        directOnly: false,
+      },
+      results: [
+        {
+          id: 'nto_03c446931e0064b7_0',
+          airline: 'British Airways',
+          airlineCode: 'BA',
+          flightNumber: 'BA 117',
+          origin: 'LHR',
+          originCity: 'London',
+          destination: 'JFK',
+          destinationCity: 'New York',
+          departureTime: '08:25',
+          arrivalTime: '11:20',
+          duration: '7h 55m',
+          stops: 0,
+          price: 495,
+          currency: 'GBP',
+          cabinClass: 'Economy',
+          bookingLink: 'https://www.kayak.com/flights/LHR-JFK/2027-04-15',
+          partnerUrl: 'https://www.kayak.com/flights/LHR-JFK/2027-04-15',
+          llmRecommendationReason: 'Nonstop via FlightClaw.',
+          tags: ['Best'],
+        },
+      ],
+      source: 'flightclaw',
+      sourceNote: '',
+      partnerUrl: 'https://www.kayak.com/flights/LHR-JFK/2027-04-15',
+    };
+
+    const sseBody = [
+      `event: intent\ndata: ${JSON.stringify(resultsPayload.queryIntent)}\n\n`,
+      `event: results\ndata: ${JSON.stringify(resultsPayload)}\n\n`,
+      `event: done\ndata: ${JSON.stringify({ ...resultsPayload, summary: 'Found 1 option.', reasoning: 'BA 117 nonstop.', suggestedFollowUps: [] })}\n\n`,
+    ].join('');
+
+    await page.route('**/api/llm/flights/search', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream; charset=utf-8',
+        body: sseBody,
+      });
+    });
+
+    await page.route('**/api/flightclaw/checkout', async (route) => {
+      const reqBody = route.request().postDataJSON();
+      expect(reqBody.offerId).toBe('nto_03c446931e0064b7_0');
+      expect(reqBody.passengers).toHaveLength(1);
+      expect(reqBody.passengers[0]).toMatchObject({
+        givenName: 'Ada',
+        familyName: 'Lovelace',
+        bornOn: '1990-01-01',
+        nationality: 'GB',
+        email: 'ada@example.com',
+        phoneNumber: '+442071838750',
+      });
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          checkoutId: 'chk_e2e_gb',
+          checkoutUrl: 'https://checkout.flightclaw.com/pay/chk_e2e_gb',
+          totalAmount: 520.0,
+          totalCurrency: 'GBP',
+        }),
+      });
+    });
+
+    await page.goto('/');
+    await expect(page.locator('.fc-status-pill.connected')).toBeVisible();
+    await page.locator('#flight-origin').fill('LHR');
+    await page.locator('#flight-destination').fill('JFK');
+    await page.locator('#flight-depart').fill('2027-04-15');
+    await page.locator('.search-submit-btn').click();
+
+    await page.locator('.flight-card .flightclaw-checkout-btn').click();
+    const form = page.locator('.fc-checkout-form');
+    await expect(form).toBeVisible();
+    await form.getByLabel('First name').fill('Ada');
+    await form.getByLabel('Last name').fill('Lovelace');
+    await form.getByLabel('Date of birth').fill('1990-01-01');
+    await form.getByLabel('Nationality').selectOption('GB');
+    await form.getByLabel('Phone (E.164)').fill('+442071838750');
+    await form.getByLabel('Email').fill('ada@example.com');
+    await form.locator('button[type="submit"]').click();
+
+    await expect(page.locator('.fc-checkout-ready a')).toHaveAttribute(
+      'href',
+      'https://checkout.flightclaw.com/pay/chk_e2e_gb'
+    );
+    await expect(page.locator('.fc-checkout-total')).toContainText('520.00 GBP');
   });
 
   test('dark mode primary and CTA buttons meet WCAG AA contrast', async ({ page }) => {
