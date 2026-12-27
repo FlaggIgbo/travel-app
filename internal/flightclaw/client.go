@@ -81,8 +81,19 @@ type CheckoutPassenger struct {
 	BornOn      string `json:"born_on"`
 	Gender      string `json:"gender,omitempty"`
 	Title       string `json:"title,omitempty"`
+	Nationality string `json:"nationality,omitempty"`
 	Email       string `json:"email"`
 	PhoneNumber string `json:"phone_number"`
+}
+
+// ToolError is returned when a FlightClaw MCP tool responds with isError: true.
+type ToolError struct {
+	Tool    string
+	Message string
+}
+
+func (e *ToolError) Error() string {
+	return e.Message
 }
 
 // CheckoutParams defines arguments passed to FlightClaw's create_checkout MCP tool.
@@ -245,7 +256,7 @@ func (c *Client) callMCPTool(ctx context.Context, accessToken, toolName string, 
 		if msg == "" {
 			msg = fmt.Sprintf("FlightClaw returned an error for %s", toolName)
 		}
-		return nil, time.Since(start), errors.New(msg)
+		return nil, time.Since(start), &ToolError{Tool: toolName, Message: msg}
 	}
 	return &toolResult, time.Since(start), nil
 }

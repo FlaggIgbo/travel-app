@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -414,8 +415,21 @@ type flightClawCheckoutPassengerRequest struct {
 	BornOn      string `json:"bornOn"`
 	Gender      string `json:"gender"`
 	Title       string `json:"title"`
+	Nationality string `json:"nationality"`
 	Email       string `json:"email"`
 	PhoneNumber string `json:"phoneNumber"`
+}
+
+var reISO2CountryCode = regexp.MustCompile(`^[A-Z]{2}$`)
+
+func isFlightClawPassengerValidationError(err error) bool {
+	var toolErr *flightclaw.ToolError
+	if !errors.As(err, &toolErr) {
+		return false
+	}
+	lower := strings.ToLower(toolErr.Message)
+	return strings.Contains(lower, "fix these passenger details") ||
+		strings.Contains(lower, "passengers[")
 }
 
 type flightClawCheckoutRequest struct {
@@ -469,11 +483,18 @@ func (a *API) FlightClawCreateCheckout(c *gin.Context) {
 		given := strings.TrimSpace(p.GivenName)
 		family := strings.TrimSpace(p.FamilyName)
 		bornOn := strings.TrimSpace(p.BornOn)
+		nationality := strings.ToUpper(strings.TrimSpace(p.Nationality))
 		email := strings.TrimSpace(p.Email)
 		phone := strings.TrimSpace(p.PhoneNumber)
 		if given == "" || family == "" || bornOn == "" || email == "" || phone == "" {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": fmt.Sprintf("Traveler %d is missing required fields (first name, last name, date of birth, email, and phone number).", i+1),
+			})
+			return
+		}
+		if nationality != "" && !reISO2CountryCode.MatchString(nationality) {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": fmt.Sprintf("Traveler %d nationality must be a 2-letter country code (e.g. US, GB).", i+1),
 			})
 			return
 		}
@@ -483,6 +504,7 @@ func (a *API) FlightClawCreateCheckout(c *gin.Context) {
 			BornOn:      bornOn,
 			Gender:      strings.TrimSpace(p.Gender),
 			Title:       strings.TrimSpace(p.Title),
+			Nationality: nationality,
 			Email:       email,
 			PhoneNumber: phone,
 		})
@@ -521,6 +543,17 @@ func (a *API) FlightClawCreateCheckout(c *gin.Context) {
 			c.JSON(http.StatusGatewayTimeout, gin.H{
 				"error": "FlightClaw checkout timed out. Please try again or check fares on KAYAK.",
 				"code":  "checkout_timeout",
+			})
+			return
+		}
+		if isFlightClawPassengerValidationError(err) {
+			telemetry.Log("warn", "flightclaw.create_checkout_validation_failed", map[string]any{
+				"offer_id": offerID,
+				"error":    err.Error(),
+			})
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": err.Error(),
+				"code":  "invalid_passenger_details",
 			})
 			return
 		}

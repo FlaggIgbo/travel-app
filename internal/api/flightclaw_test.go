@@ -307,6 +307,8 @@ func TestFlightClawCreateCheckoutEndpoint(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	const fcBaseURL = "https://mock.flightclaw.test"
+	var gotCallArgs map[string]any
+	var returnValidationErr bool
 	fcHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/mcp" {
 			http.NotFound(w, r)
@@ -334,7 +336,22 @@ func TestFlightClawCreateCheckoutEndpoint(t *testing.T) {
 			w.WriteHeader(http.StatusAccepted)
 		case "tools/call":
 			args, _ := rpc.Params["arguments"].(map[string]any)
+			gotCallArgs = args
 			offerID, _ := args["offer_id"].(string)
+			if returnValidationErr {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      rpc.ID,
+					"result": map[string]any{
+						"isError": true,
+						"content": []map[string]any{{
+							"type": "text",
+							"text": "Fix these passenger details, then call create_checkout again: passengers[0].nationality is required for this airline: a 2-letter country code, e.g. GB",
+						}},
+					},
+				})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      rpc.ID,
@@ -376,7 +393,7 @@ func TestFlightClawCreateCheckoutEndpoint(t *testing.T) {
 	}
 	defer apiHandler.clearFlightClawToken(tokenKey)
 
-	okBody := `{"offerId":"off_live_1","passengers":[{"givenName":"Ada","familyName":"Lovelace","bornOn":"1990-01-01","gender":"f","title":"ms","email":"ada@example.com","phoneNumber":"+15551234567"}]}`
+	okBody := `{"offerId":"off_live_1","passengers":[{"givenName":"Ada","familyName":"Lovelace","bornOn":"1990-01-01","gender":"f","title":"ms","nationality":"gb","email":"ada@example.com","phoneNumber":"+15551234567"}]}`
 	okRec := httptest.NewRecorder()
 	okReq := httptest.NewRequest(http.MethodPost, "/api/flightclaw/checkout", bytes.NewBufferString(okBody))
 	okReq.Header.Set("Content-Type", "application/json")
@@ -392,6 +409,13 @@ func TestFlightClawCreateCheckoutEndpoint(t *testing.T) {
 	if out.CheckoutURL != "https://checkout.flightclaw.com/session/off_live_1" || out.TotalAmount != 542.0 {
 		t.Fatalf("unexpected checkout response: %+v", out)
 	}
+	gotPax, ok := gotCallArgs["passengers"].([]any)
+	if !ok || len(gotPax) != 1 {
+		t.Fatalf("expected 1 passenger sent to FlightClaw, got %#v", gotCallArgs["passengers"])
+	}
+	if firstPax, ok := gotPax[0].(map[string]any); !ok || firstPax["nationality"] != "GB" {
+		t.Fatalf("expected normalized nationality GB sent to FlightClaw, got %#v", gotPax[0])
+	}
 
 	// 3. Invalid payload missing passenger info -> 400
 	badRec := httptest.NewRecorder()
@@ -401,6 +425,40 @@ func TestFlightClawCreateCheckoutEndpoint(t *testing.T) {
 	router.ServeHTTP(badRec, badReq)
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 when missing passenger info, got %d", badRec.Code)
+	}
+
+	// 4. Invalid nationality code (not ISO-2) -> 400
+	badNatBody := `{"offerId":"off_live_1","passengers":[{"givenName":"Ada","familyName":"Lovelace","bornOn":"1990-01-01","nationality":"GBR","email":"ada@example.com","phoneNumber":"+15551234567"}]}`
+	badNatRec := httptest.NewRecorder()
+	badNatReq := httptest.NewRequest(http.MethodPost, "/api/flightclaw/checkout", bytes.NewBufferString(badNatBody))
+	badNatReq.Header.Set("Content-Type", "application/json")
+	badNatReq.AddCookie(anonCookie)
+	router.ServeHTTP(badNatRec, badNatReq)
+	if badNatRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid nationality code, got %d: %s", badNatRec.Code, badNatRec.Body.String())
+	}
+
+	// 5. FlightClaw passenger validation error -> 422 invalid_passenger_details
+	returnValidationErr = true
+	valBody := `{"offerId":"off_live_1","passengers":[{"givenName":"Ada","familyName":"Lovelace","bornOn":"1990-01-01","email":"ada@example.com","phoneNumber":"+15551234567"}]}`
+	valRec := httptest.NewRecorder()
+	valReq := httptest.NewRequest(http.MethodPost, "/api/flightclaw/checkout", bytes.NewBufferString(valBody))
+	valReq.Header.Set("Content-Type", "application/json")
+	valReq.AddCookie(anonCookie)
+	router.ServeHTTP(valRec, valReq)
+	returnValidationErr = false
+	if valRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for FlightClaw passenger validation error, got %d: %s", valRec.Code, valRec.Body.String())
+	}
+	var valResp map[string]any
+	if err := json.Unmarshal(valRec.Body.Bytes(), &valResp); err != nil {
+		t.Fatalf("failed to decode 422 response: %v", err)
+	}
+	if valResp["code"] != "invalid_passenger_details" {
+		t.Fatalf("expected code invalid_passenger_details, got %#v", valResp["code"])
+	}
+	if msg, _ := valResp["error"].(string); !strings.Contains(msg, "nationality is required") {
+		t.Fatalf("expected error to mention nationality is required, got %q", msg)
 	}
 }
 
