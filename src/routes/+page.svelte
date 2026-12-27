@@ -2273,7 +2273,7 @@
             <h2 id="popular-deals-heading">Popular Route Deals</h2>
             <p class="deals-subtitle">Explore trending city pairs with live starting fares.</p>
           </div>
-          <a href="/route-finder" class="deals-explore-link">Ask AI Route Finder →</a>
+          <a href="/route-finder" class="deals-explore-link">Try Sample Route Finder →</a>
         </div>
 
         <div class="deals-grid">

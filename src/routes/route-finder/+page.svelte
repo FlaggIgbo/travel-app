@@ -1,10 +1,7 @@
 <script lang="ts">
-  interface RouteOption {
-    mode: string;
-    summary: string;
-    duration: string;
-    estimatedCost: string;
-  }
+  import { tick } from 'svelte';
+  import { lookupSampleRoute, type RouteOption } from '$lib/routeFinder';
+  import { reportClientError } from '$lib/telemetry';
 
   interface ChatMessage {
     id: string;
@@ -13,15 +10,15 @@
     options?: RouteOption[];
   }
 
-  import { reportClientError } from '$lib/telemetry';
-
   let input = $state('');
   let loading = $state(false);
+  let messagesListEl = $state<HTMLDivElement | null>(null);
+  let hasSentMessage = $state(false);
   let messages = $state<ChatMessage[]>([
     {
       id: 'welcome',
       role: 'assistant',
-      text: 'Hi! Ask me about any trip and I will suggest routing options across flights, trains, buses, and multi-modal connections.',
+      text: 'Hi! Ask about one of the built-in sample routes below and I\'ll show sample options across flights, trains, buses, and multi-modal connections. These options are fixed example data — not live schedules or pricing.',
       options: [
         {
           mode: 'Train',
@@ -46,111 +43,44 @@
   ];
 
   /**
-   * FUNCTION STUB: Generate AI routing options for a user question.
+   * FUNCTION STUB: Look up built-in sample routing options for a user question.
    *
    * TODO(route-finder-ai):
    *  1. Connect to a backend endpoint (e.g. POST /api/llm/routes/chat) with streaming support.
    *  2. Combine live transit schedules (flights, Amtrak/Eurostar, intercity buses).
    */
-  function buildRouteReply(question: string): { text: string; options: RouteOption[] } {
-    const q = question.toLowerCase();
+  function buildRouteReply(question: string) {
+    const reply = lookupSampleRoute(question);
 
-    if (q.includes('nyc') || q.includes('new york') || q.includes('boston')) {
-      return {
-        text: 'For New York to Boston, rail is usually the smoothest city-center option, while intercity buses offer the lowest fare:',
-        options: [
-          {
-            mode: 'Train (Amtrak Acela / Northeast Regional)',
-            summary: 'NY Penn Station → Boston South Station (direct)',
-            duration: '3h 40m – 4h 15m',
-            estimatedCost: '$58 – $175'
-          },
-          {
-            mode: 'Bus (FlixBus / Greyhound)',
-            summary: 'Midtown / Port Authority → Boston South Station',
-            duration: '4h 30m – 5h 15m',
-            estimatedCost: '$22 – $45'
-          },
-          {
-            mode: 'Flight (Delta / JetBlue)',
-            summary: 'JFK or LGA → BOS (plus airport security & transfers)',
-            duration: '1h 15m flight (~3h 30m door-to-door)',
-            estimatedCost: '$115 – $240'
-          }
-        ]
-      };
+    if (!reply.matched) {
+      // Unmatched questions are reported to telemetry so fallback usage is observable.
+      reportClientError(
+        'client.route_finder_unmatched_question',
+        `No sample route matched question: "${question.trim().slice(0, 120)}"`,
+        'warn'
+      );
     }
 
-    if (q.includes('paris') || q.includes('london')) {
-      return {
-        text: 'For Paris to London, Eurostar through the Channel Tunnel is fastest door-to-door:',
-        options: [
-          {
-            mode: 'Train (Eurostar)',
-            summary: 'Paris Gare du Nord → London St Pancras Intl',
-            duration: '2h 16m',
-            estimatedCost: '$85 – $210'
-          },
-          {
-            mode: 'Flight',
-            summary: 'CDG / ORY → LHR / LGW',
-            duration: '1h 20m flight (~4h door-to-door)',
-            estimatedCost: '$95 – $230'
-          },
-          {
-            mode: 'Coach + Ferry / Tunnel',
-            summary: 'Paris Bercy → London Victoria Coach Station',
-            duration: '7h 30m – 9h',
-            estimatedCost: '$35 – $65'
-          }
-        ]
-      };
-    }
-
-    if (q.includes('seattle') || q.includes('vancouver')) {
-      return {
-        text: 'Here are the main routing options between Seattle and Vancouver:',
-        options: [
-          {
-            mode: 'Train (Amtrak Cascades)',
-            summary: 'King Street Station → Pacific Central Station (coastal route)',
-            duration: '4h 00m',
-            estimatedCost: '$42 – $75'
-          },
-          {
-            mode: 'Bus (FlixBus / Greyhound)',
-            summary: 'Seattle Downtown → Vancouver Pacific Central',
-            duration: '3h 45m – 4h 30m',
-            estimatedCost: '$28 – $48'
-          },
-          {
-            mode: 'Flight',
-            summary: 'SEA → YVR (nonstop)',
-            duration: '55m flight (~3h door-to-door)',
-            estimatedCost: '$140 – $260'
-          }
-        ]
-      };
-    }
-
-    // No canned route matched: report to telemetry so fallback usage is observable,
-    // and ask the user to rephrase instead of fabricating routing options.
-    reportClientError(
-      'client.route_finder_unmatched_question',
-      `No sample route matched question: "${question.trim().slice(0, 120)}"`,
-      'warn'
-    );
-
-    return {
-      text: 'I can\'t understand your question. Please try asking travel-specific questions like "Best way from NYC to Boston?"',
-      options: []
-    };
+    return reply;
   }
+
+  $effect(() => {
+    if (!hasSentMessage) return;
+    // Re-run whenever a message is appended or the pending reply indicator changes.
+    messages.length;
+    loading;
+
+    void tick().then(() => {
+      const el = messagesListEl;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+  });
 
   async function sendMessage(promptOverride?: string) {
     const text = (promptOverride ?? input).trim();
     if (!text || loading) return;
 
+    hasSentMessage = true;
     messages = [
       ...messages,
       {
@@ -196,10 +126,14 @@
     <div>
       <h1>Route Finder</h1>
       <p class="subtitle">
-        Ask the AI assistant for routing options across flights, trains, buses, and multi-modal connections.
+        Explore built-in sample routes across flights, trains, buses, and multi-modal connections.
       </p>
     </div>
   </header>
+
+  <p class="sample-banner" role="note">
+    <strong>Sample data only:</strong> Route Finder is not AI and is not connected to live schedules or pricing.
+  </p>
 
   <div class="chips-row" aria-label="Sample route questions">
     {#each sampleQuestions as sample}
@@ -210,11 +144,11 @@
   </div>
 
   <div class="chat-card">
-    <div class="messages-list" aria-live="polite">
+    <div class="messages-list" bind:this={messagesListEl} aria-live="polite">
       {#each messages as msg (msg.id)}
         <div class="message-row" class:user={msg.role === 'user'} class:assistant={msg.role === 'assistant'}>
           <div class="message-bubble">
-            <div class="message-role">{msg.role === 'user' ? 'You' : 'Route Assistant'}</div>
+            <div class="message-role">{msg.role === 'user' ? 'You' : 'Sample Route Guide'}</div>
             <p class="message-text">{msg.text}</p>
 
             {#if msg.options && msg.options.length > 0}
@@ -239,8 +173,8 @@
       {#if loading}
         <div class="message-row assistant">
           <div class="message-bubble">
-            <div class="message-role">Route Assistant</div>
-            <p class="message-text muted">Finding routing options…</p>
+            <div class="message-role">Sample Route Guide</div>
+            <p class="message-text muted">Finding sample routing options…</p>
           </div>
         </div>
       {/if}
@@ -258,11 +192,11 @@
         class="chat-input"
         bind:value={input}
         onkeydown={handleKeydown}
-        placeholder="Ask about a route (e.g. Best way from NYC to Boston?)"
-        aria-label="Ask about a route"
+        placeholder="Ask about a sample route (e.g. Best way from NYC to Boston?)"
+        aria-label="Ask about a sample route"
       />
       <button type="submit" class="send-btn" disabled={loading || !input.trim()}>
-        Ask AI
+        {loading ? 'Loading sample…' : 'Show Sample Route'}
       </button>
     </form>
   </div>
@@ -288,6 +222,17 @@
   .subtitle {
     color: var(--text-muted);
     font-size: 0.95rem;
+  }
+
+  .sample-banner {
+    margin: 0;
+    padding: 0.65rem 0.9rem;
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-sm);
+    background-color: var(--warning-soft);
+    color: var(--warning);
+    font-size: 0.82rem;
+    line-height: 1.45;
   }
 
   .chips-row {
