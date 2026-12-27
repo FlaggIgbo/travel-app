@@ -77,6 +77,11 @@ Chosen Option: **Option C — Constraint-Based Trip Solver & Personal Travel OS*
   - Add `internal/llm/scenario_feasibility.go` (cross-timezone buffer checks + flight+lodging total cost).
   - Add `POST /api/llm/scenarios/refine` for zero-FlightClaw-call delta re-scoring against cached legs.
   - Promote the streaming scenario matrix and assumption chips to `src/routes/+page.svelte` with Playwright E2E coverage.
+  - Keep the existing bookable flight cards as the expandable detail view inside each scenario matrix cell (Save to Trip and FlightClaw checkout still start from a real offer; prices are never retold in LLM prose).
+  - Remove results-view controls that don't fit the solver:
+    - Delete filters with no data behind them: the amenities checkboxes (`Free Wi-Fi`, `Carry-on included`, `Free Cancellation`) and the `trackPricesEnabled` toggle.
+    - Remove the standalone sidebar filters (stops, max price, airline, departure window). Users state these in the prompt instead (e.g. "nonstop only, under $600, Delta"), which patches the `ScenarioTemplate` and triggers a cache-backed ambiguity re-score via `POST /api/llm/scenarios/refine`.
+    - Replace the single-list `best / price / duration` sort with scenario-level ranking by effective cost after loyalty and card perks (plus lodging), shown alongside feasibility.
 
 ### Milestone 2 — Save-to-Trip Handoff, High-Trust Ingestion & Policy-RAG Co-Pilot (Pivot 1 Second Half)
 - **PR 2.1** — `feat(trips): grounded LLM matrix trade-off narrator & one-click save winning scenario to Trip Timeline`
