@@ -414,6 +414,152 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await page.locator('.modal-card .close-btn').click();
   });
 
+  test('profile keeps saves in place, styles errors clearly, handles failed deletes, and retries failed loads', async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    // 1. Sign in as an isolated user so profile state starts empty
+    await page.goto('/');
+    await page.locator('header.top-nav .signin-btn', { hasText: 'Sign In' }).click();
+    await page.locator('.oauth-btn.oauth-github').click();
+    await page.waitForURL('**/api/auth/mock/github/authorize**');
+    await page.fill('#f-name', 'Profile Tester');
+    await page.fill('#f-email', `profile.${Date.now()}@example.com`);
+    await page.fill('#f-id', String(Math.floor(700000 + Math.random() * 200000)));
+    await page.check('#f-verified');
+    await page.locator('button.btn-approve').click();
+    await page.waitForURL('**/bookings');
+
+    // Count profile GET requests to prove saves update local state without reloading the page
+    let loyaltyGets = 0;
+    let cardGets = 0;
+    page.on('request', (request) => {
+      if (request.method() !== 'GET') return;
+      const { pathname } = new URL(request.url());
+      if (pathname === '/api/profile/loyalty') loyaltyGets += 1;
+      if (pathname === '/api/profile/cards') cardGets += 1;
+    });
+
+    // 2. Simulate load failures: error state with Retry instead of a misleading empty state
+    await page.route(/\/api\/profile\/(loyalty|cards)$/, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'simulated load failure' }),
+      });
+    });
+    await page.goto('/profile');
+    await expect(page.locator('.section-error')).toHaveCount(2);
+    await expect(page.locator('.section-error').first()).toContainText("Couldn't load your airline loyalty data");
+    await expect(page.locator('.section-error').nth(1)).toContainText("Couldn't load your travel credit cards");
+    await expect(page.locator('.empty-box')).toHaveCount(0);
+    await expect(page.locator('.profile-grid')).not.toContainText('No airline statuses saved yet');
+    await page.unroute(/\/api\/profile\/(loyalty|cards)$/);
+
+    await page.locator('.section-error .retry-btn').first().click();
+    await expect(page.locator('.loyalty-add-form')).toBeVisible();
+    await expect(page.locator('.section-error')).toHaveCount(1);
+    await page.locator('.section-error .retry-btn').click();
+    await expect(page.locator('.card-add-form')).toBeVisible();
+    await expect(page.locator('.section-error')).toHaveCount(0);
+    await expect(page.locator('.empty-box')).toHaveCount(2);
+
+    const loyaltyGetsAfterLoad = loyaltyGets;
+    const cardGetsAfterLoad = cardGets;
+    const loyaltyPanel = page.locator('.panel', { hasText: 'Airline Loyalty Programs' });
+    const cardPanel = page.locator('.panel', { hasText: 'Travel Credit Cards' });
+
+    // 3. Saving loyalty keeps both panels rendered, preserves scroll, and shows a fixed success toast
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('.loyalty-add-form select').first().selectOption('BA');
+    await page.locator('.loyalty-add-form select').nth(1).selectOption('Bronze');
+    await page.locator('.loyalty-add-form input[type="text"]').fill('12345678');
+    const loyaltySaveButton = page.locator('.loyalty-add-form button[type="submit"]');
+    await page.evaluate(() => {
+      document
+        .querySelector('.loyalty-add-form button[type="submit"]')
+        ?.scrollIntoView({ block: 'center' });
+    });
+    const scrollBeforeSave = await page.evaluate(() => window.scrollY);
+    expect(scrollBeforeSave).toBeGreaterThan(0);
+
+    await loyaltySaveButton.click();
+    await expect(loyaltyPanel.locator('.saved-item')).toContainText('British Airways · Bronze');
+    const successToast = page.locator('.toast-bar.toast-success');
+    await expect(successToast).toBeVisible();
+    await expect(successToast).toContainText('Saved BA Bronze to your profile.');
+    await expect(successToast).toHaveAttribute('role', 'status');
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeSave);
+    expect(loyaltyGets).toBe(loyaltyGetsAfterLoad);
+    const toastBox = await successToast.boundingBox();
+    expect(toastBox).toBeTruthy();
+    expect(toastBox!.y).toBeGreaterThan(0);
+    expect(toastBox!.y + toastBox!.height).toBeLessThan(844);
+    await page.locator('.toast-close').click();
+
+    // 4. Saving a credit card also updates in place without reloading
+    await page.locator('.card-add-form select').selectOption('chase_sapphire_reserve');
+    await page.locator('.card-add-form button[type="submit"]').click();
+    await expect(cardPanel.locator('.saved-item')).toContainText('Chase Sapphire Reserve');
+    await expect(page.locator('.toast-bar.toast-success')).toContainText('Saved travel credit card to your profile.');
+    expect(cardGets).toBe(cardGetsAfterLoad);
+    await page.locator('.toast-close').click();
+
+    // 5. Failed delete surfaces an error toast and keeps the saved item
+    await page.route('**/api/profile/loyalty/*', async (route) => {
+      if (route.request().method() === 'DELETE') {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'simulated delete failure' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.locator('.saved-item', { hasText: 'British Airways' }).locator('.btn-remove').click();
+    const deleteErrorToast = page.locator('.toast-bar.toast-error');
+    await expect(deleteErrorToast).toBeVisible();
+    await expect(deleteErrorToast).toHaveAttribute('role', 'alert');
+    await expect(deleteErrorToast).toContainText('Could not remove airline loyalty status.');
+    await expect(loyaltyPanel.locator('.saved-item')).toContainText('British Airways · Bronze');
+    await page.unroute('**/api/profile/loyalty/*');
+    await page.locator('.toast-close').click();
+
+    // 6. Failed card save uses danger styling/icon, not a green success checkmark
+    await page.route('**/api/profile/cards', async (route) => {
+      if (route.request().method() === 'POST') {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'simulated save failure' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.locator('.card-add-form select').selectOption('chase_sapphire_preferred');
+    await page.locator('.card-add-form button[type="submit"]').click();
+    const saveErrorToast = page.locator('.toast-bar.toast-error');
+    await expect(saveErrorToast).toBeVisible();
+    await expect(saveErrorToast).toContainText('Could not save credit card.');
+    await expect(saveErrorToast.locator('.toast-icon')).toHaveText('⚠');
+    await expect(saveErrorToast).toHaveAttribute('role', 'alert');
+    expect(cardGets).toBe(cardGetsAfterLoad);
+    await page.unroute('**/api/profile/cards');
+    await page.locator('.toast-close').click();
+
+    // 7. Successful delete removes the item and confirms
+    await page.locator('.saved-item', { hasText: 'Chase Sapphire Reserve' }).locator('.btn-remove').click();
+    await expect(cardPanel.locator('.saved-item')).toHaveCount(0);
+    await expect(cardPanel.locator('.empty-box')).toContainText('No travel credit cards saved yet');
+    await expect(page.locator('.toast-bar.toast-success')).toContainText('Removed credit card.');
+  });
+
   test('KAYAK-style airport typeahead groups metro airports (Mumbai BOM/NMI, NYC) and route directory links to KAYAK', async ({
     page,
     request,
