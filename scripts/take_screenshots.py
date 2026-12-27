@@ -690,53 +690,7 @@ def capture_suite(
     driver.find_element(By.CSS_SELECTOR, ".account-dropdown .dropdown-item.danger").click()
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".auth-gate-card")))
 
-    # 3. Route Finder page (initial)
-    driver.get(f"{BASE_URL}/route-finder")
-    wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".chat-card")))
-    time.sleep(0.4)
-    driver.save_screenshot(str(pages_dir / "03-route-finder.png"))
-
-    # 4. Route Finder page (after asking a sample question)
-    chat_input = driver.find_element(By.CSS_SELECTOR, ".chat-input")
-    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", chat_input)
-    chat_input.send_keys("Best way from NYC to Boston without flying?")
-    send_btn = driver.find_element(By.CSS_SELECTOR, ".send-btn")
-    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", send_btn)
-    send_btn.click()
-    wait.until(
-        lambda d: d.find_elements(By.CSS_SELECTOR, ".message-row.assistant .option-card")
-    )
-    time.sleep(0.2)
-    driver.execute_script(
-        "arguments[0].scrollIntoView({block: 'center'});",
-        driver.find_elements(By.CSS_SELECTOR, ".message-row.assistant")[-1],
-    )
-    driver.save_screenshot(str(pages_dir / "04-route-finder-chat.png"))
-    if components_dir is not None:
-        driver.find_element(By.CSS_SELECTOR, ".chat-card").screenshot(
-            str(components_dir / "component-route-chat-card.png")
-        )
-
-    # 4b. Route Finder rejects a single-city match and keeps latest reply in view
-    chat_input = driver.find_element(By.CSS_SELECTOR, ".chat-input")
-    chat_input.clear()
-    chat_input.send_keys("Tokyo to London?")
-    send_btn = driver.find_element(By.CSS_SELECTOR, ".send-btn")
-    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", send_btn)
-    send_btn.click()
-    wait.until(
-        lambda d: len(d.find_elements(By.CSS_SELECTOR, ".message-row.assistant")) >= 3
-        and "not an AI service"
-        in d.find_elements(By.CSS_SELECTOR, ".message-row.assistant")[-1].text
-    )
-    time.sleep(0.2)
-    driver.execute_script(
-        "arguments[0].scrollIntoView({block: 'center'});",
-        driver.find_elements(By.CSS_SELECTOR, ".message-row.assistant")[-1],
-    )
-    driver.save_screenshot(str(pages_dir / "04b-route-finder-unmatched-route.png"))
-
-    # 5. Unknown route (catch-all)
+    # 3. Unknown route (catch-all)
     driver.get(f"{BASE_URL}/this-page-does-not-exist")
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "main.page-content")))
     time.sleep(0.4)
