@@ -421,7 +421,7 @@
                       <button
                         type="button"
                         class="btn-remove"
-                        disabled={deletingLoyaltyId === st.id}
+                        disabled={deletingLoyaltyId !== null}
                         onclick={() => deleteLoyaltyStatus(st.id)}
                       >
                         {deletingLoyaltyId === st.id ? 'Removing…' : 'Remove'}
@@ -518,7 +518,7 @@
                       <button
                         type="button"
                         class="btn-remove"
-                        disabled={deletingCardId === card.id}
+                        disabled={deletingCardId !== null}
                         onclick={() => deletePaymentCard(card.id)}
                       >
                         {deletingCardId === card.id ? 'Removing…' : 'Remove'}
