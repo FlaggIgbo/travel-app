@@ -13,7 +13,7 @@
   let input = $state('');
   let loading = $state(false);
   let messagesListEl = $state<HTMLDivElement | null>(null);
-  let shouldStickToBottom = $state(false);
+  let hasSentMessage = $state(false);
   let messages = $state<ChatMessage[]>([
     {
       id: 'welcome',
@@ -65,7 +65,7 @@
   }
 
   $effect(() => {
-    if (!shouldStickToBottom) return;
+    if (!hasSentMessage) return;
     // Re-run whenever a message is appended or the pending reply indicator changes.
     messages.length;
     loading;
@@ -80,7 +80,7 @@
     const text = (promptOverride ?? input).trim();
     if (!text || loading) return;
 
-    shouldStickToBottom = true;
+    hasSentMessage = true;
     messages = [
       ...messages,
       {
