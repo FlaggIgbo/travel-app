@@ -30,6 +30,9 @@ jobs:
       - name: Typecheck Svelte frontend
         run: npm run check
 
+      - name: Run frontend unit tests
+        run: npm run test:frontend
+
       - name: Run Go unit tests
         run: go test -v ./...
 

@@ -15,6 +15,7 @@
     temporarilyUnavailableMessage
   } from '$lib/rateLimit';
   import { streamFlightSearch } from '$lib/flightSearchStream';
+  import { COMMON_COUNTRIES, OTHER_COUNTRIES } from '$lib/countries';
 
   // Types
   interface FlightLeg {
@@ -121,6 +122,7 @@
     bornOn: string;
     gender: 'm' | 'f';
     title: 'mr' | 'ms' | 'mrs' | 'miss' | 'dr';
+    nationality: string;
     email: string;
     phoneNumber: string;
   }
@@ -1034,6 +1036,7 @@
       bornOn: '',
       gender: 'm',
       title: 'mr',
+      nationality: '',
       email: idx === 0 ? defaultEmail : '',
       phoneNumber: ''
     }));
@@ -1083,6 +1086,7 @@
           bornOn: p.bornOn.trim(),
           gender: p.gender,
           title: p.title,
+          nationality: p.nationality.trim().toUpperCase(),
           email: p.email.trim(),
           phoneNumber: p.phoneNumber.trim()
         }));
@@ -2269,7 +2273,7 @@
             <h2 id="popular-deals-heading">Popular Route Deals</h2>
             <p class="deals-subtitle">Explore trending city pairs with live starting fares.</p>
           </div>
-          <a href="/route-finder" class="deals-explore-link">Ask AI Route Finder →</a>
+          <a href="/route-finder" class="deals-explore-link">Try Sample Route Finder →</a>
         </div>
 
         <div class="deals-grid">
@@ -2439,14 +2443,30 @@
                     </select>
                   </label>
                   <label class="fc-field">
+                    <span>Nationality</span>
+                    <select required bind:value={pax.nationality}>
+                      <option value="" disabled>Select country…</option>
+                      <optgroup label="Popular">
+                        {#each COMMON_COUNTRIES as c}
+                          <option value={c.code}>{c.name} ({c.code})</option>
+                        {/each}
+                      </optgroup>
+                      <optgroup label="All other countries">
+                        {#each OTHER_COUNTRIES as c}
+                          <option value={c.code}>{c.name} ({c.code})</option>
+                        {/each}
+                      </optgroup>
+                    </select>
+                  </label>
+                  <label class="fc-field">
                     <span>Phone (E.164)</span>
                     <input type="tel" required bind:value={pax.phoneNumber} placeholder="+15551234567" />
                   </label>
+                  <label class="fc-field">
+                    <span>Email</span>
+                    <input type="email" required bind:value={pax.email} placeholder="jack@example.com" />
+                  </label>
                 </div>
-                <label class="fc-field">
-                  <span>Email</span>
-                  <input type="email" required bind:value={pax.email} placeholder="jack@example.com" />
-                </label>
               </div>
             {/each}
           {/if}
@@ -4151,6 +4171,8 @@
 
   .fc-field input,
   .fc-field select {
+    width: 100%;
+    min-width: 0;
     padding: 0.48rem 0.6rem;
     border: 1px solid var(--border);
     border-radius: 8px;
@@ -4699,6 +4721,10 @@
     }
 
     .deals-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .fc-field-grid {
       grid-template-columns: 1fr;
     }
   }

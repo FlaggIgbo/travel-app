@@ -304,6 +304,7 @@ func TestCheckConnection(t *testing.T) {
 func TestCreateCheckout(t *testing.T) {
 	const baseURL = "https://mock.flightclaw.test"
 	var gotArgs map[string]any
+	var returnValidationError bool
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tok-checkout" {
@@ -331,6 +332,20 @@ func TestCreateCheckout(t *testing.T) {
 				t.Fatalf("expected create_checkout, got %v", req.Params["name"])
 			}
 			gotArgs, _ = req.Params["arguments"].(map[string]any)
+			if returnValidationError {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"isError": true,
+						"content": []map[string]any{{
+							"type": "text",
+							"text": "Fix these passenger details, then call create_checkout again: passengers[0].nationality is required for this airline: a 2-letter country code, e.g. GB",
+						}},
+					},
+				})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
@@ -354,6 +369,7 @@ func TestCreateCheckout(t *testing.T) {
 			BornOn:      "1990-01-01",
 			Gender:      "f",
 			Title:       "ms",
+			Nationality: "GB",
 			Email:       "ada@example.com",
 			PhoneNumber: "+15551234567",
 		}},
@@ -369,6 +385,35 @@ func TestCreateCheckout(t *testing.T) {
 	}
 	if gotArgs["offer_id"] != "off_999" {
 		t.Fatalf("expected offer_id off_999, got %v", gotArgs["offer_id"])
+	}
+	gotPax, ok := gotArgs["passengers"].([]any)
+	if !ok || len(gotPax) != 1 {
+		t.Fatalf("expected 1 passenger in args, got %#v", gotArgs["passengers"])
+	}
+	firstPax, ok := gotPax[0].(map[string]any)
+	if !ok || firstPax["nationality"] != "GB" {
+		t.Fatalf("expected passengers[0].nationality == GB, got %#v", gotPax[0])
+	}
+
+	// MCP isError response returns typed *ToolError.
+	returnValidationError = true
+	_, err = client.CreateCheckout(context.Background(), "tok-checkout", CheckoutParams{
+		OfferID: "off_999",
+		Passengers: []CheckoutPassenger{{
+			GivenName:   "Ada",
+			FamilyName:  "Lovelace",
+			BornOn:      "1990-01-01",
+			Email:       "ada@example.com",
+			PhoneNumber: "+15551234567",
+		}},
+	})
+	returnValidationError = false
+	var toolErr *ToolError
+	if !errors.As(err, &toolErr) || toolErr.Tool != "create_checkout" {
+		t.Fatalf("expected *ToolError for create_checkout, got %T: %v", err, err)
+	}
+	if !strings.Contains(toolErr.Message, "passengers[0].nationality is required") {
+		t.Fatalf("unexpected ToolError message: %q", toolErr.Message)
 	}
 
 	// Saved traveler names format also works.
