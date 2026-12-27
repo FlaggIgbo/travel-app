@@ -16,9 +16,11 @@
   /* Brand & High-Energy CTA Accents (Google Flights + KAYAK inspired) */
   --brand-primary: #2563EB;
   --brand-primary-hover: #1D4ED8;
+  --brand-primary-contrast: #FFFFFF;
   --brand-primary-soft: #EFF6FF;
   --brand-cta: #E04F00;
   --brand-cta-hover: #C2410C;
+  --brand-cta-contrast: #FFFFFF;
   --brand-cta-soft: #FFF7ED;
 
   /* Core Status Tokens */
@@ -71,9 +73,11 @@
     /* Brand & High-Energy CTA Accents */
     --brand-primary: #60A5FA;
     --brand-primary-hover: #93C5FD;
+    --brand-primary-contrast: #0F172A;
     --brand-primary-soft: rgba(96, 165, 250, 0.16);
     --brand-cta: #EA580C;
     --brand-cta-hover: #F97316;
+    --brand-cta-contrast: #0F172A;
     --brand-cta-soft: rgba(249, 115, 22, 0.16);
 
     /* Core Status Tokens */
