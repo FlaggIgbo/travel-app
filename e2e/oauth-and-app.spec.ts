@@ -318,6 +318,58 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(page.locator('.modal-form input[type="datetime-local"]').nth(1)).not.toHaveValue('');
   });
 
+  test('saves a non-elite General Member airline status without inventing elite benefits', async ({
+    page,
+  }) => {
+    await page.goto('/bookings');
+    await page.locator('.auth-gate-actions button', { hasText: 'Continue with Google' }).click();
+    await page.waitForURL('**/api/auth/mock/google/authorize**');
+    await page.locator('button.preset', { hasText: 'Alex Rivers (Seeded)' }).click();
+    await page.locator('button.btn-approve').click();
+    await page.waitForURL('**/bookings');
+    await expect(page.locator('header.bookings-header')).toBeVisible();
+
+    // Start from a clean profile so no elite status can influence the benefits below.
+    const statusesRes = await page.request.get('/api/profile/loyalty');
+    const { statuses } = (await statusesRes.json()) as { statuses?: { id: string }[] };
+    for (const status of statuses || []) {
+      await page.request.delete(`/api/profile/loyalty/${status.id}`);
+    }
+
+    // United's entry level ("General Member") is selectable, even though it is not an elite tier
+    await page.locator('header.bookings-header a', { hasText: 'Profile & Cards' }).click();
+    await page.waitForURL('**/profile');
+    const tierSelect = page.locator('.loyalty-add-form select').nth(1);
+    await page.locator('.loyalty-add-form select').first().selectOption('UA');
+    await expect(tierSelect.locator('option').first()).toHaveText('General Member (no elite status)');
+    await tierSelect.selectOption('General Member');
+    await page.locator('.loyalty-add-form input[type="text"]').fill('VE053053');
+    await page.locator('.loyalty-add-form button[type="submit"]').click();
+
+    const savedItem = page.locator('.saved-item', { hasText: 'United Airlines' });
+    await expect(savedItem).toContainText('United Airlines · General Member');
+    await expect(savedItem.locator('.item-meta')).toContainText('MileagePlus · no elite status · #VE053053');
+    await expect(savedItem.locator('.item-meta')).not.toContainText('Star Alliance');
+    await expect(page.locator('.toast-bar.toast-success')).toContainText(
+      'Saved UA General Member to your profile.'
+    );
+    await page.locator('.toast-close').click();
+
+    // A non-elite status must not be reported as a loyalty match / free bag
+    await page.locator('.profile-header a', { hasText: 'Back to Bookings' }).click();
+    await page.waitForURL('**/bookings');
+    await page.locator('header.bookings-header .action-btn-primary', { hasText: '+ Add Reservation' }).click();
+    await page.locator('.modal-form input[placeholder*="Delta"]').fill('United Airlines');
+    await page.locator('.modal-form input[placeholder*="DL-88912"]').fill('UA 512');
+    await page.locator('.modal-form input[placeholder*="Main Cabin"]').fill('L');
+
+    const benefitsBox = page.locator('.modal-form .benefits-box');
+    await expect(benefitsBox).toBeVisible();
+    await expect(benefitsBox.locator('.benefits-badge')).toContainText('Fare rules only');
+    await expect(benefitsBox.locator('.benefits-pills')).toContainText('No free checked bags');
+    await expect(benefitsBox.locator('.benefits-pills')).not.toContainText('free checked bag (');
+  });
+
   test('profile airline status (BA Bronze) auto-matches AA flight benefits via oneworld Ruby', async ({ page }) => {
     await page.goto('/bookings');
     await page.locator('.auth-gate-actions button', { hasText: 'Continue with Google' }).click();

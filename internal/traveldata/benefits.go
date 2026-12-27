@@ -7,6 +7,10 @@ import (
 	"travel-app/internal/db"
 )
 
+// GeneralMemberTier is the entry-level, non-elite status offered by every program.
+// It carries no alliance tier and therefore grants no elite benefits.
+const GeneralMemberTier = "General Member"
+
 // LoyaltyTierOption describes a tier within an airline's loyalty program.
 type LoyaltyTierOption struct {
 	Tier         string `json:"tier"`
@@ -197,8 +201,19 @@ var loyaltyPrograms = []LoyaltyProgram{
 func ListLoyaltyPrograms() []LoyaltyProgram {
 	out := make([]LoyaltyProgram, len(loyaltyPrograms))
 	copy(out, loyaltyPrograms)
+	// Every program also offers its non-elite entry level ("General Member"), which is
+	// not part of the elite tier data above but is selectable so members without status
+	// can still save their program + membership number.
+	for i := range out {
+		tiers := make([]LoyaltyTierOption, 0, len(out[i].Tiers)+1)
+		tiers = append(tiers, generalMemberOption)
+		out[i].Tiers = append(tiers, out[i].Tiers...)
+	}
 	return out
 }
+
+// generalMemberOption is the non-elite entry-level tier shared by every program.
+var generalMemberOption = LoyaltyTierOption{Tier: GeneralMemberTier, AllianceTier: "", Rank: 0}
 
 // NormalizeLoyaltyProgram resolves an airline code + tier into canonical program metadata.
 func NormalizeLoyaltyProgram(airlineCode, tier string) (LoyaltyProgram, LoyaltyTierOption, bool) {
@@ -207,6 +222,9 @@ func NormalizeLoyaltyProgram(airlineCode, tier string) (LoyaltyProgram, LoyaltyT
 	for _, prog := range loyaltyPrograms {
 		if prog.AirlineCode != code {
 			continue
+		}
+		if strings.EqualFold(GeneralMemberTier, wantTier) {
+			return prog, generalMemberOption, true
 		}
 		for _, t := range prog.Tiers {
 			if strings.EqualFold(t.Tier, wantTier) {
@@ -412,11 +430,14 @@ func ResolveFlightBenefits(carrier, vehicleNumber, cabinClass, bookingClass, loy
 			st := userStatuses[i]
 			score := -1
 			matchType := ""
-			if strings.EqualFold(st.AirlineCode, opCode) {
-				score = 100 + allianceTierRank(st.AllianceTier)
+			// A non-elite "General Member" status carries no alliance tier and earns no
+			// reciprocal perks, so it is not treated as a loyalty match.
+			rank := allianceTierRank(st.AllianceTier)
+			if rank > 0 && strings.EqualFold(st.AirlineCode, opCode) {
+				score = 100 + rank
 				matchType = "direct"
-			} else if opAlliance != "" && st.Alliance == opAlliance && st.AllianceTier != "" {
-				score = allianceTierRank(st.AllianceTier)
+			} else if rank > 0 && opAlliance != "" && st.Alliance == opAlliance {
+				score = rank
 				matchType = "alliance"
 			}
 			if score > bestScore {
