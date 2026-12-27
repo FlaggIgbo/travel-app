@@ -20,6 +20,7 @@ This directory documents the significant architectural and design decisions made
 | [0012](./0012-internal-llm-gateway.md) | 2026-12-25 | Internal LLM Gateway for Schema-Enforced, Retried, Metered Provider Calls | Accepted |
 | [0013](./0013-short-term-caches-and-search-budgets.md) | 2026-12-25 | Short-Term Valkey Caches and Per-Prompt FlightClaw Call Budgets | Accepted |
 | [0014](./0014-core-flight-search-v1-pipeline.md) | 2026-12-25 | Core Flight Search v1 Pipeline: Structured Parsing, Deterministic Validation & Ranking, and SSE Streaming | Proposed |
+| [0015](./0015-constraint-based-trip-solver-pivot.md) | 2026-12-27 | Pivot to Constraint-Based Trip Solver & Personal Travel OS: Unified Solve-to-Manage Architecture and Feature Sunset | Accepted |
 
 ## ADR Lifecycle
 
