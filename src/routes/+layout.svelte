@@ -140,17 +140,6 @@
             <span>Manage Bookings</span>
           </a>
           <a
-            href="/route-finder"
-            class="tab-link"
-            class:active={$page.url.pathname.startsWith('/route-finder')}
-          >
-            <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="10"/>
-              <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
-            </svg>
-            <span>Route Finder</span>
-          </a>
-          <a
             href="/profile"
             class="tab-link"
             class:active={$page.url.pathname.startsWith('/profile')}
@@ -224,13 +213,12 @@
   <footer class="app-footer">
     <div class="footer-container">
       <div class="footer-brand">
-        <p><strong>Travel App</strong> — Multi-modal travel management &amp; AI flight discovery.</p>
+        <p><strong>Travel App</strong> — Constraint-based trip solver &amp; personal travel OS.</p>
         <p class="copyright">© 2026 Travel App.</p>
       </div>
       <div class="footer-links">
-        <a href="/">Flight Finder</a>
-        <a href="/bookings">Bookings Hub</a>
-        <a href="/route-finder">Route Finder</a>
+        <a href="/">Trip Solver</a>
+        <a href="/bookings">Trips &amp; Bookings</a>
         <a href="/privacy">Privacy Policy</a>
         <a href="https://github.com/FlaggIgbo/travel-app" target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>
@@ -251,13 +239,6 @@
         <path d="M7 8h10M7 12h6M7 16h8"/>
       </svg>
       <span>Bookings</span>
-    </a>
-    <a href="/route-finder" class="bottom-tab" class:active={$page.url.pathname.startsWith('/route-finder')}>
-      <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="10"/>
-        <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
-      </svg>
-      <span>Routes</span>
     </a>
     <a href="/profile" class="bottom-tab" class:active={$page.url.pathname.startsWith('/profile')}>
       <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -776,7 +757,7 @@
       bottom: 0;
       z-index: 150;
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(3, 1fr);
       background-color: var(--surface);
       border-top: 1px solid var(--border);
       box-shadow: 0 -2px 10px rgba(15, 23, 42, 0.08);

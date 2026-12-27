@@ -206,7 +206,7 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     expect((await (await page.request.get('/api/auth/me')).json()).authenticated).toBe(false);
   });
 
-  test('Public Flight Search gate, KAYAK shortcut, auth modal, and Route Finder work without login', async ({
+  test('Public Flight Search gate, KAYAK shortcut, and auth modal work without login', async ({
     page,
   }) => {
     // Disconnected users clicking a popular deal populate the form and get the Connect CTA + KAYAK shortcut
@@ -238,40 +238,6 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
       'Sign in with Google or GitHub'
     );
     await page.locator('.auth-modal .auth-close').click();
-
-    // Route Finder is labeled as sample data, rejects wrong routes, and auto-scrolls replies into view
-    await page.goto('/route-finder');
-    await expect(page.locator('.chat-card')).toBeVisible();
-    await expect(page.locator('.sample-banner')).toContainText('not AI');
-    await expect(page.locator('.send-btn')).toContainText('Show Sample Route');
-    await page.locator('.chat-input').fill('Best way from NYC to Boston without flying?');
-    await page.locator('.send-btn').click();
-    await expect(page.locator('.message-row.user')).toContainText(
-      'Best way from NYC to Boston without flying?'
-    );
-    await expect(page.locator('.option-card', { hasText: 'Amtrak' }).first()).toBeVisible();
-
-    const optionCountBefore = await page.locator('.option-card').count();
-    await page.locator('.chat-input').fill('Tokyo to London?');
-    await page.locator('.send-btn').click();
-    await expect(page.locator('.message-row.user', { hasText: 'Tokyo to London?' })).toBeVisible();
-    const unmatchedReply = page.locator('.message-row.assistant').last();
-    await expect(unmatchedReply).toContainText('not an AI service');
-    await expect(unmatchedReply.locator('.option-card')).toHaveCount(0);
-    expect(await page.locator('.option-card').count()).toBe(optionCountBefore);
-
-    await page.locator('.chat-input').fill('LA to New York?');
-    await page.locator('.send-btn').click();
-    await expect(page.locator('.message-row.user', { hasText: 'LA to New York?' })).toBeVisible();
-    await expect(page.locator('.message-row.assistant').last()).toContainText('not an AI service');
-
-    await expect
-      .poll(() =>
-        page
-          .locator('.messages-list')
-          .evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)
-      )
-      .toBeLessThanOrEqual(2);
   });
 
   test('Flight autofill infers route/times from airline code and booking cards expand on click', async ({

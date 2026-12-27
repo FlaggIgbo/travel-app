@@ -1256,8 +1256,7 @@
         </div>
       {/if}
       <div class="auth-gate-links">
-        <a href="/">← Back to Flight Search</a>
-        <a href="/route-finder">Open Route Finder →</a>
+        <a href="/">← Back to Trip Solver</a>
       </div>
     </div>
   </div>
