@@ -36,6 +36,10 @@ type ScenarioSearchRequest struct {
 	MaxScenarios        int    `json:"maxScenarios,omitempty"`
 	ReturnCarrierPolicy string `json:"returnCarrierPolicy,omitempty"` // "" | "match_outbound" | "any"
 	ExpandOnly          bool   `json:"expandOnly,omitempty"`
+	// IncludeLegPlans turns addresses and named stays into concrete door-to-door legs
+	// (geocoded endpoints, ground transfers, lodging spans). It is opt-in because it
+	// may call external address/rate providers.
+	IncludeLegPlans bool `json:"includeLegPlans,omitempty"`
 }
 
 // ScenarioSearchResponse is the structured output of POST /api/llm/scenarios/search.
@@ -144,6 +148,16 @@ type ExpandedScenarioSet struct {
 	Scenarios        []ScenarioCandidate  `json:"scenarios"`
 	UniqueFlightLegs []FlightSearchIntent `json:"uniqueFlightLegs"`
 	Assumptions      []ScenarioAssumption `json:"assumptions"`
+	// LegPlanning reports the outcome of opt-in door-to-door leg planning.
+	LegPlanning *ScenarioLegPlanning `json:"legPlanning,omitempty"`
+}
+
+// ScenarioLegPlanning summarises door-to-door leg planning for the expanded set.
+type ScenarioLegPlanning struct {
+	Status  string   `json:"status"` // "ok" | "partial" | "skipped"
+	Planned int      `json:"planned"`
+	Failed  int      `json:"failed"`
+	Notes   []string `json:"notes,omitempty"`
 }
 
 // ResolvedScenarioHub describes a validated metro/airport group and its timezone.
@@ -167,6 +181,9 @@ type ScenarioCandidate struct {
 	ReturnWindow   string             `json:"returnWindow,omitempty"`
 	AnchorStartISO string             `json:"anchorStartIso,omitempty"`
 	AnchorEndISO   string             `json:"anchorEndIso,omitempty"`
+	// LegPlan is populated only when leg planning was requested; it holds the
+	// concrete door-to-door chain plus priced-or-unpriced lodging spans.
+	LegPlan *LegPlan `json:"legPlan,omitempty"`
 }
 
 // ScenarioAssumption documents an explicit assumption made during expansion.
@@ -321,7 +338,9 @@ Rules:
   4. "missing": when no travel dates are provided.
 - Anchor event: if a meeting/event window is mentioned, populate location, 24h startTimeLocal/endTimeLocal ("HH:MM"), and timezoneHint.
 - Carrier rules: capture outbound and return airline preferences separately. Set carrierMentioned=false on a leg if no airline was specified for that leg.
-- Ambiguities: list underspecified constraints (e.g. return airline unspecified when outbound has one, or unknown lodging type) with defaultAssumption.
+- Lodging is opt-in: set lodging.mentioned=true only when the user names a specific place to stay. Never invent a hotel, and never assume a nightly rate. When no stay is named, leave mentioned=false with empty nameOrAddress/kindHint — the solver then reports "no lodging cost assumed".
+- Places: copy addresses verbatim into place.query (street number, street, unit/floor). Put the city in cityHint rather than rewriting the street line. Do not try to turn an address into an airport code; deterministic geocoding resolves that.
+- Ambiguities: list underspecified constraints (e.g. return airline unspecified when outbound has one) with defaultAssumption. Do not add an ambiguity asking whether an address is a hotel: place type is resolved from map data, not from the traveler.
 
 Examples:
 User: "Compare trips from South Congress, Austin to Downtown Seattle staying at The Cedar. for i in [10, 11]: fly out Feb i-1 2027 night on Delta, workshop 9am-11am PST Feb i, return after"
@@ -519,10 +538,20 @@ func PrepareScenarioSearch(ctx context.Context, req ScenarioSearchRequest) (*Exp
 	loc, _ := userTimezoneFromContext(ctx)
 	refTime := nowFunc().In(loc)
 
-	return ExpandScenarioTemplate(tmpl, refTime, ScenarioExpandOptions{
+	expanded, err := ExpandScenarioTemplate(tmpl, refTime, ScenarioExpandOptions{
 		MaxScenarios:        req.MaxScenarios,
 		ReturnCarrierPolicy: req.ReturnCarrierPolicy,
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	if req.IncludeLegPlans {
+		if planner := defaultLegPlannerFactory(); planner != nil {
+			AttachScenarioLegPlans(ctx, expanded, planner)
+		}
+	}
+	return expanded, nil
 }
 
 // ExpandScenarioTemplate deterministically resolves locations, timezones, calendar dates,
@@ -1230,6 +1259,17 @@ func collectScenarioAssumptions(tmpl *ScenarioTemplate, extra []ScenarioAssumpti
 			seenField[a.Field] = true
 		}
 		out = append(out, a)
+	}
+
+	if !tmpl.Lodging.Mentioned && !seenField["lodging"] {
+		// Lodging is opt-in: we never invent a hotel, and never add a nightly rate the
+		// traveler did not ask for. This assumption is what the solver UI renders.
+		seenField["lodging"] = true
+		out = append(out, ScenarioAssumption{
+			Field:       "lodging",
+			Assumption:  "No lodging cost assumed: the request named no place to stay.",
+			Alternative: "Name a hotel or apartment to include nightly rates.",
+		})
 	}
 
 	if tmpl.Lodging.Mentioned && (tmpl.Lodging.KindHint == "" || tmpl.Lodging.KindHint == "unknown") && !seenField["lodging"] {

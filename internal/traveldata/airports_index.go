@@ -208,6 +208,28 @@ func globalResolveCity(cityOrCode string) (string, []Airport) {
 	return "", nil
 }
 
+// AllAirports returns every embedded airport record (with coordinates when known),
+// sorted by IATA code for deterministic iteration. Callers use this to rank airports
+// by proximity to a geocoded street address.
+func AllAirports() []Airport {
+	out := make([]Airport, 0, len(globalAirports))
+	for _, rec := range globalAirports {
+		out = append(out, recordToAirport(rec))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Code < out[j].Code })
+	return out
+}
+
+// AirportMetroCode returns the metro/city group code for an airport code, falling back
+// to the airport code itself when the airport has no multi-airport grouping.
+func AirportMetroCode(code string) string {
+	upper := strings.ToUpper(strings.TrimSpace(code))
+	if rec, ok := globalAirports[upper]; ok && rec.CityCode != "" {
+		return rec.CityCode
+	}
+	return upper
+}
+
 // SearchAirports performs fast in-memory prefix/substring search over all embedded commercial
 // airports and returns KAYAK-style grouped results (metro "All airports" + constituent airports).
 func SearchAirports(query string, limit int) []AirportSearchGroup {
