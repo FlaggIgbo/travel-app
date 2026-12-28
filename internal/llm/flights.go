@@ -153,7 +153,12 @@ type FlightSearchIntent struct {
 	FlexibleDates       bool     `json:"flexibleDates"`
 	DateMode            string   `json:"dateMode,omitempty"` // "exact", "flexible"
 	MissingFields       []string `json:"missingFields,omitempty"`
-	RawPrompt           string   `json:"rawPrompt"`
+	// RouteScope is "domestic", "international", or "unknown" once defaults are applied.
+	RouteScope string `json:"routeScope,omitempty"`
+	// DefaultedFields lists criteria the advisor assumed rather than received
+	// (for example "checkedBags" on an international search with no bag preference).
+	DefaultedFields []string `json:"defaultedFields,omitempty"`
+	RawPrompt       string   `json:"rawPrompt"`
 }
 
 // LLMSearchRequest is the input payload for an AI flight search.
@@ -170,8 +175,10 @@ type LLMSearchRequest struct {
 	MaxPrice      float64 `json:"maxPrice,omitempty"`
 	DirectOnly    bool    `json:"directOnly,omitempty"`
 	Passengers    int     `json:"passengers,omitempty"`
-	CarryOnBags   int     `json:"carryOnBags,omitempty"`
-	CheckedBags   int     `json:"checkedBags,omitempty"`
+	// CarryOnBags and CheckedBags are pointers so the API can distinguish an omitted
+	// field (nil: the advisor default applies) from an explicit 0 ("no bags").
+	CarryOnBags *int  `json:"carryOnBags,omitempty"`
+	CheckedBags *int  `json:"checkedBags,omitempty"`
 }
 
 // LLMSearchResponse contains structured results, LLM reasoning, and suggested follow-ups.
@@ -599,9 +606,13 @@ func PrepareFlightSearchIntent(ctx context.Context, req LLMSearchRequest) (*Flig
 			MaxPrice:      req.MaxPrice,
 			DirectOnly:    req.DirectOnly,
 			Passengers:    req.Passengers,
-			CarryOnBags:   req.CarryOnBags,
-			CheckedBags:   req.CheckedBags,
 			TripType:      "roundtrip",
+		}
+		if req.CarryOnBags != nil {
+			intent.CarryOnBags = *req.CarryOnBags
+		}
+		if req.CheckedBags != nil {
+			intent.CheckedBags = *req.CheckedBags
 		}
 		if strings.TrimSpace(req.ReturnDate) == "" {
 			intent.TripType = "oneway"
@@ -645,18 +656,19 @@ func PrepareFlightSearchIntent(ctx context.Context, req LLMSearchRequest) (*Flig
 	if req.Passengers > 0 {
 		intent.Passengers = req.Passengers
 	}
-	if req.CarryOnBags > 0 {
-		intent.CarryOnBags = req.CarryOnBags
-	}
-	if req.CheckedBags > 0 {
-		intent.CheckedBags = req.CheckedBags
-	}
 
 	loc, _ := userTimezoneFromContext(ctx)
 	refTime := nowFunc().In(loc)
 	if valErr := ValidateFlightSearchIntent(intent, refTime); valErr != nil {
 		return nil, valErr
 	}
+
+	// Apply traveler defaults (Economy; one carry-on plus no checked bag domestically,
+	// one carry-on plus one checked suitcase internationally) for anything the
+	// traveler did not state. Runs after validation so the route is resolved to
+	// canonical airport/metro codes and the domestic vs. international split is exact.
+	resolveTravelDefaults(intent, req)
+
 	return intent, nil
 }
 
