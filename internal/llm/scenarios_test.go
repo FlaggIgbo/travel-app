@@ -17,9 +17,9 @@ func TestPrepareScenarioSearch_BenchmarkPromptExpandsIntoFourTrips(t *testing.T)
 	t.Cleanup(func() { nowFunc = origNow })
 
 	benchmarkTemplateJSON := `{
-		"origin": {"query": "Hyde Park, Chicago", "cityHint": "Chicago", "metroHint": ""},
+		"origin": {"query": "Bronzeville, Chicago", "cityHint": "Chicago", "metroHint": ""},
 		"destination": {"query": "Midtown, New York", "cityHint": "New York", "metroHint": ""},
-		"lodging": {"mentioned": true, "nameOrAddress": "The Delmar Long Island City", "kindHint": "unknown"},
+		"lodging": {"mentioned": true, "nameOrAddress": "The Cedar Forest Hills", "kindHint": "unknown"},
 		"schedule": {
 			"mode": "anchor_loop",
 			"anchorYear": 2026,
@@ -72,7 +72,7 @@ func TestPrepareScenarioSearch_BenchmarkPromptExpandsIntoFourTrips(t *testing.T)
 	SetDefaultGateway(NewGateway(WithProviders(provider)))
 	t.Cleanup(func() { SetDefaultGateway(origGW) })
 
-	prompt := "Compare 4 trips from Hyde Park Chicago to Midtown NYC staying at The Delmar Long Island City. for i in [28, 29, 30, 31]: outbound Dec i-1 2026 late evening on American Airlines, meeting 3-5pm EST Dec i, return after."
+	prompt := "Compare 4 trips from Bronzeville Chicago to Midtown NYC staying at The Cedar Forest Hills. for i in [28, 29, 30, 31]: outbound Dec i-1 2026 late evening on American Airlines, meeting 3-5pm EST Dec i, return after."
 	expanded, err := PrepareScenarioSearch(context.Background(), ScenarioSearchRequest{
 		Prompt:   prompt,
 		Timezone: "America/Chicago",

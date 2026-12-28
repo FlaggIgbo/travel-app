@@ -799,7 +799,7 @@ func hubsCrossBorder(origin, dest ResolvedScenarioHub) bool {
 }
 
 // endpointNotes flags the case where a geocoded address does not actually belong to
-// the metro the request named — e.g. "S Ellis Ave, Chicago" resolving to a Chicago
+// the metro the request named — e.g. "233 S Wacker Dr, Chicago" resolving to a Chicago
 // suburb served by a different airport group.
 func endpointNotes(endpoint LegEndpoint, hub ResolvedScenarioHub, role string) []string {
 	if endpoint.Point == nil || !endpoint.Point.Valid() || len(hub.Airports) == 0 {

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,12 +121,19 @@ func (c *NominatimClient) Lookup(ctx context.Context, query string) (Place, erro
 		return p, nil
 	}
 	return c.flights.do(ctx, key, func(workCtx context.Context) (Place, error) {
-		results, err := c.search(workCtx, q, 5)
-		if err != nil {
-			return Place{}, err
+		var best Place
+		var found bool
+		for _, candidate := range fallbackGeocodeQueries(q) {
+			results, err := c.search(workCtx, candidate, 5)
+			if err != nil {
+				return Place{}, err
+			}
+			if p, ok := pickBestPlace(candidate, results); ok {
+				best, found = p, true
+				break
+			}
 		}
-		best, ok := pickBestPlace(q, results)
-		if !ok {
+		if !found {
 			return Place{}, fmt.Errorf("%w: %q", ErrNoMatch, q)
 		}
 		best.Query = q
@@ -309,8 +317,8 @@ func (r nominatimResult) toPlace() Place {
 
 // pickBestPlace chooses among Nominatim candidates. Street addresses win over
 // administrative boundaries, and a candidate whose house number matches the query
-// wins over generic neighborhood hits — "5137 S Ellis Ave" must not resolve to
-// "Ellis Avenue, Chicago" or to the city of Chicago.
+// wins over generic neighborhood hits — "233 S Wacker Dr" must not resolve to
+// "Wacker Drive, Chicago" or to the city of Chicago.
 func pickBestPlace(query string, results []Place) (Place, bool) {
 	if len(results) == 0 {
 		return Place{}, false
@@ -345,15 +353,97 @@ func pickBestPlace(query string, results []Place) (Place, bool) {
 	return best, found
 }
 
+var (
+	houseNumberPattern = regexp.MustCompile(`^[0-9]+(?:-[0-9]+)?$`)
+	unitSegmentPattern = regexp.MustCompile(`(?i)^(?:(?:apt|apartment|suite|ste|unit|floor|fl|room|rm|bldg|building)\b\.?\s*[\w-]*|(?:\d+(?:st|nd|rd|th)\s+(?:floor|fl)\b\.?)|#\s*[\w-]+)$`)
+)
+
 func leadingHouseNumber(query string) string {
 	fields := strings.Fields(strings.TrimSpace(query))
 	if len(fields) == 0 {
 		return ""
 	}
-	if _, err := strconv.Atoi(strings.Trim(fields[0], "#,")); err != nil {
+	token := strings.Trim(fields[0], "#,")
+	if !houseNumberPattern.MatchString(token) {
 		return ""
 	}
-	return strings.Trim(fields[0], "#,")
+	return token
+}
+
+// fallbackGeocodeQueries returns the verbatim query followed by progressively
+// cleaned fallbacks for common Nominatim miss patterns:
+//  1. Verbatim query (e.g. "350 5th Ave, 5th Floor, New York").
+//  2. Unit/floor/suite segments stripped (e.g. "350 5th Ave, New York").
+//  3. Leading property name stripped when followed by a street address
+//     (e.g. "The Cedar, 12-34 45th Ave, Forest Hills" -> "12-34 45th Ave, Forest Hills").
+func fallbackGeocodeQueries(raw string) []string {
+	q := strings.TrimSpace(raw)
+	if q == "" {
+		return nil
+	}
+	seen := map[string]bool{strings.ToLower(q): true}
+	out := []string{q}
+	add := func(cand string) {
+		c := strings.TrimSpace(cand)
+		if c == "" {
+			return
+		}
+		k := strings.ToLower(c)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, c)
+	}
+
+	strippedUnits := stripUnitSegments(q)
+	add(strippedUnits)
+
+	if streetOnly := stripLeadingPlaceName(strippedUnits); streetOnly != "" {
+		add(streetOnly)
+	}
+	if streetOnlyRaw := stripLeadingPlaceName(q); streetOnlyRaw != "" {
+		add(streetOnlyRaw)
+	}
+	return out
+}
+
+func stripUnitSegments(query string) string {
+	parts := strings.Split(query, ",")
+	if len(parts) <= 1 {
+		return query
+	}
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" || unitSegmentPattern.MatchString(trimmed) {
+			continue
+		}
+		kept = append(kept, trimmed)
+	}
+	return strings.Join(kept, ", ")
+}
+
+func stripLeadingPlaceName(query string) string {
+	parts := strings.Split(query, ",")
+	if len(parts) < 2 {
+		return ""
+	}
+	first := strings.TrimSpace(parts[0])
+	second := strings.TrimSpace(parts[1])
+	if leadingHouseNumber(first) != "" {
+		return ""
+	}
+	if leadingHouseNumber(second) == "" {
+		return ""
+	}
+	rest := make([]string, 0, len(parts)-1)
+	for _, part := range parts[1:] {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			rest = append(rest, trimmed)
+		}
+	}
+	return strings.Join(rest, ", ")
 }
 
 func firstNonEmpty(values ...string) string {

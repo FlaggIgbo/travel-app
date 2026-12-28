@@ -14,7 +14,7 @@ const ratesFixture = `{
   "result": [
     {
       "hotel_key": "g187421-d12345",
-      "hotel_name": "The Delmar Long Island City",
+      "hotel_name": "The Cedar Forest Hills",
       "rates": [
         {"provider": "Booking.com", "rate": 189.0, "currency": "USD"},
         {"provider": "Expedia", "rate": 205.0, "currency": "USD"},
@@ -27,8 +27,8 @@ const ratesFixture = `{
 const searchFixture = `{
   "result": {
     "hotels": [
-      {"hotel_key": "wrong-miami", "hotel_name": "Delmar Hotel Miami Beach", "city": "Miami Beach"},
-      {"hotel_key": "g187421-d12345", "hotel_name": "The Delmar Long Island City", "city": "Long Island City"}
+      {"hotel_key": "wrong-miami", "hotel_name": "Cedar Hotel Miami Beach", "city": "Miami Beach"},
+      {"hotel_key": "g187421-d12345", "hotel_name": "The Cedar Forest Hills", "city": "Forest Hills"}
     ]
   }
 }`
@@ -76,7 +76,7 @@ func TestRate_PricesNightlyMedianFromSearchResolvedHotel(t *testing.T) {
 	client := newTestClient(server)
 
 	quote := client.Rate(context.Background(), RateRequest{
-		HotelName: "The Delmar, 41-21 28th St, Long Island City",
+		HotelName: "The Cedar, 12-34 45th Ave, Forest Hills",
 		CheckIn:   "2026-12-27",
 		CheckOut:  "2026-12-29",
 		Adults:    1,
@@ -99,7 +99,7 @@ func TestRate_PricesNightlyMedianFromSearchResolvedHotel(t *testing.T) {
 		t.Fatalf("expected 3 observations, got %d", quote.ObservationCount)
 	}
 	if got := *server.lastKey; got != "g187421-d12345" {
-		t.Fatalf("expected the resolved Long Island City hotel key, got %q", got)
+		t.Fatalf("expected the resolved Forest Hills hotel key, got %q", got)
 	}
 	if atomic.LoadInt32(server.searchHits) != 1 {
 		t.Fatalf("expected one search call, got %d", *server.searchHits)
@@ -111,7 +111,7 @@ func TestRate_DoesNotInventAPriceWhenProviderIsUnavailable(t *testing.T) {
 	client := newTestClient(server)
 
 	quote := client.Rate(context.Background(), RateRequest{
-		HotelName: "The Delmar Long Island City",
+		HotelName: "The Cedar Forest Hills",
 		CheckIn:   "2026-12-27",
 		CheckOut:  "2026-12-28",
 	})
@@ -152,7 +152,7 @@ func TestRate_MissingDatesIsUnpriced(t *testing.T) {
 	server := newFixtureServer(t, ratesFixture, searchFixture)
 	client := newTestClient(server)
 
-	quote := client.Rate(context.Background(), RateRequest{HotelName: "The Delmar"})
+	quote := client.Rate(context.Background(), RateRequest{HotelName: "The Cedar"})
 	if quote.PricingStatus != PricingUnpriced || quote.UnpricedReason != "missing_stay_dates" {
 		t.Fatalf("expected missing_stay_dates, got %q/%q", quote.PricingStatus, quote.UnpricedReason)
 	}
@@ -247,7 +247,7 @@ func TestRate_RejectsZeroOverlapHotelMatch(t *testing.T) {
 	client := newTestClient(server)
 
 	quote := client.Rate(context.Background(), RateRequest{
-		HotelName: "The Delmar Long Island City",
+		HotelName: "The Cedar Forest Hills",
 		CheckIn:   "2026-12-27",
 		CheckOut:  "2026-12-28",
 	})
@@ -270,8 +270,8 @@ func TestRate_CachesHotelKeyAcrossDateRanges(t *testing.T) {
 	}
 	for _, d := range dates {
 		q := client.Rate(context.Background(), RateRequest{
-			HotelName: "The Delmar Long Island City",
-			CityHint:  "Long Island City",
+			HotelName: "The Cedar Forest Hills",
+			CityHint:  "Forest Hills",
 			CheckIn:   d[0],
 			CheckOut:  d[1],
 		})
@@ -329,8 +329,27 @@ func TestProviderFromEnv_CanBeDisabled(t *testing.T) {
 }
 
 func TestStayLinks(t *testing.T) {
-	links := stayLinks("The Delmar Long Island City")
+	links := stayLinks("The Cedar Forest Hills")
 	if len(links) != 1 || !strings.Contains(links[0].URL, "google.com/travel/hotels") {
 		t.Fatalf("unexpected stay links: %+v", links)
+	}
+}
+
+func TestExtractPropertySearchQuery(t *testing.T) {
+	name, city := extractPropertySearchQuery("The Cedar, 12-34 45th Ave, Forest Hills", "")
+	if name != "The Cedar" || city != "Forest Hills" {
+		t.Fatalf("got (%q, %q), want (%q, %q)", name, city, "The Cedar", "Forest Hills")
+	}
+
+	// Explicit cityHint is preserved.
+	name2, city2 := extractPropertySearchQuery("The Cedar, 12-34 45th Ave, Forest Hills", "Queens")
+	if name2 != "The Cedar" || city2 != "Queens" {
+		t.Fatalf("got (%q, %q), want (%q, %q)", name2, city2, "The Cedar", "Queens")
+	}
+
+	// Plain hotel name without street address stays unchanged.
+	name3, city3 := extractPropertySearchQuery("The Cedar Forest Hills", "New York")
+	if name3 != "The Cedar Forest Hills" || city3 != "New York" {
+		t.Fatalf("got (%q, %q)", name3, city3)
 	}
 }
