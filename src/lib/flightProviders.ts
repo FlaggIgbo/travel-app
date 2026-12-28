@@ -123,3 +123,115 @@ export function requestFlightClawPlannerAuth(options: FlightClawPlannerAuthOptio
     options.connect(nextPath);
   }
 }
+
+/** sessionStorage key for a search attempt parked across the FlightClaw OAuth round trip. */
+export const PENDING_FLIGHTCLAW_SEARCH_KEY = 'flightclaw:pending-search';
+
+/**
+ * The FlightClaw token itself only lives 5 minutes (see flightClawTokenTTL), so a
+ * stashed search older than this can no longer be replayed successfully.
+ */
+export const PENDING_FLIGHTCLAW_SEARCH_MAX_AGE_MS = 10 * 60 * 1000;
+
+export interface PendingFlightClawSearch {
+  prompt: string;
+  cabinClass?: string;
+  passengers?: number;
+  bags?: 'carryon' | '1checked' | '2checked';
+  reason?: FlightClawAuthReason;
+  createdAt: number;
+}
+
+/** Minimal Storage shape so callers (and tests) can inject a fake. */
+export interface FlightClawSearchStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+function resolveFlightClawSearchStorage(
+  storage?: FlightClawSearchStorage | null
+): FlightClawSearchStorage | null {
+  if (storage) return storage;
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage : null;
+  } catch {
+    // Safari private mode and cookie-blocking configs can throw on access.
+    return null;
+  }
+}
+
+/**
+ * Remembers the search the traveler was trying to run so it can be replayed
+ * automatically once the FlightClaw OAuth round trip lands back on the planner.
+ *
+ * Only the prompt and the filter state are stored: the prompt is far too long to
+ * round-trip through the `next` query param (and would leak into history,
+ * Referer, and access logs). Returns false when there is nothing worth resuming
+ * or storage is unavailable.
+ */
+export function savePendingFlightClawSearch(
+  pending: Omit<PendingFlightClawSearch, 'createdAt'>,
+  storage?: FlightClawSearchStorage | null,
+  now: number = Date.now()
+): boolean {
+  const store = resolveFlightClawSearchStorage(storage);
+  const prompt = (pending.prompt ?? '').trim();
+  if (!store || !prompt) return false;
+
+  try {
+    store.setItem(
+      PENDING_FLIGHTCLAW_SEARCH_KEY,
+      JSON.stringify({ ...pending, prompt, createdAt: now })
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reads and clears the pending search. Always clears (single use) even when the
+ * entry is stale or corrupt, so a bad stash can never fire a search twice.
+ */
+export function takePendingFlightClawSearch(
+  storage?: FlightClawSearchStorage | null,
+  now: number = Date.now(),
+  maxAgeMs: number = PENDING_FLIGHTCLAW_SEARCH_MAX_AGE_MS
+): PendingFlightClawSearch | null {
+  const store = resolveFlightClawSearchStorage(storage);
+  if (!store) return null;
+
+  let raw: string | null = null;
+  try {
+    raw = store.getItem(PENDING_FLIGHTCLAW_SEARCH_KEY);
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+
+  try {
+    store.removeItem(PENDING_FLIGHTCLAW_SEARCH_KEY);
+  } catch {
+    /* ignore: the entry is unusable either way */
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as Partial<PendingFlightClawSearch>;
+    if (!parsed || typeof parsed.prompt !== 'string' || !parsed.prompt.trim()) return null;
+    if (typeof parsed.createdAt !== 'number' || now - parsed.createdAt > maxAgeMs) return null;
+    return { ...parsed, prompt: parsed.prompt.trim() } as PendingFlightClawSearch;
+  } catch {
+    return null;
+  }
+}
+
+/** Drops any stashed search, e.g. after a cancelled or failed OAuth connection. */
+export function clearPendingFlightClawSearch(storage?: FlightClawSearchStorage | null): void {
+  const store = resolveFlightClawSearchStorage(storage);
+  try {
+    store?.removeItem(PENDING_FLIGHTCLAW_SEARCH_KEY);
+  } catch {
+    /* ignore */
+  }
+}

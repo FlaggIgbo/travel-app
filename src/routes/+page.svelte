@@ -18,6 +18,9 @@
   import {
     buildKayakSearchURL,
     requestFlightClawPlannerAuth,
+    savePendingFlightClawSearch,
+    takePendingFlightClawSearch,
+    clearPendingFlightClawSearch,
     type FlightClawAuthReason
   } from '$lib/flightProviders';
   import { COMMON_COUNTRIES, OTHER_COUNTRIES } from '$lib/countries';
@@ -143,15 +146,66 @@
     authState.flightclawStatus === 'expired' ? 'Reconnect FlightClaw' : 'Connect FlightClaw'
   );
 
+  // Any typed query means connecting should be followed by the search the traveler wanted.
+  const hasPendingQuery = $derived(naturalLanguagePrompt.trim().length > 0);
+
   // TODO(milestone-1): Route AI Trip Planner OAuth prompts (including PR 1.2-1.3
   // /api/llm/scenarios/search fan-out fare pulls) through this adapter so expired
   // or missing FlightClaw sessions can reconnect cleanly before falling back.
-  function handlePlannerFlightClawOAuth(reason: FlightClawAuthReason = 'live_fares') {
+  function currentPathWithSearch(): string {
+    if (typeof window === 'undefined') return '/';
+    return `${window.location.pathname}${window.location.search}`;
+  }
+
+  /**
+   * Sends the traveler through FlightClaw OAuth 2.1, optionally parking the search
+   * they were about to run so it can be replayed the moment they come back —
+   * no second "Plan Trip" click required.
+   */
+  function handlePlannerFlightClawOAuth(
+    reason: FlightClawAuthReason = 'live_fares',
+    options: { resumeSearch?: boolean } = {}
+  ) {
+    // Capture the attempt before leaving the page: the component remounts after the
+    // OAuth round trip, so both the prompt and the filter state must be stashed.
+    if (options.resumeSearch) {
+      savePendingFlightClawSearch({
+        prompt: naturalLanguagePrompt,
+        cabinClass,
+        passengers,
+        bags,
+        reason
+      });
+    }
     requestFlightClawPlannerAuth({
-      nextPath: '/',
+      nextPath: currentPathWithSearch(),
       reason,
       connect: connectFlightClaw
     });
+  }
+
+  /**
+   * Replays the search parked by handlePlannerFlightClawOAuth. Only called after
+   * /api/auth/flightclaw/status confirms a connected session, because the OAuth
+   * callback redirects us home even when the token write failed.
+   */
+  async function resumePendingFlightClawSearch(): Promise<boolean> {
+    const pending = takePendingFlightClawSearch();
+    if (!pending) return false;
+    // Never stomp a search the traveler already started by other means.
+    if (loading || searchAbortController) return false;
+
+    cabinClass = pending.cabinClass ?? cabinClass;
+    passengers = pending.passengers ?? passengers;
+    bags = pending.bags ?? bags;
+    naturalLanguagePrompt = pending.prompt;
+
+    flightclawNotice = {
+      kind: 'success',
+      text: 'FlightClaw connected — running your search…'
+    };
+    await handleLLMFlightSearch(pending.prompt, { resume: true });
+    return true;
   }
 
   // TODO(milestone-1): Resolve a KAYAK fallback URL when FlightClaw is down,
@@ -189,19 +243,26 @@
       url.searchParams.delete('flightclaw');
       window.history.replaceState({}, '', url.pathname + (url.searchParams.toString() ? `?${url.searchParams.toString()}` : '') + url.hash);
       void checkFlightClawStatus().then((status) => {
-        if (status === 'connected') {
-          flightclawNotice = {
-            kind: 'success',
-            text: 'FlightClaw connected — searches now query live fares across 300+ airlines.'
-          };
-        } else {
+        if (status !== 'connected') {
+          clearPendingFlightClawSearch();
           flightclawNotice = {
             kind: 'error',
             text: authState.flightclawReason || 'FlightClaw session could not be loaded. Please reconnect.'
           };
+          return;
         }
+        void resumePendingFlightClawSearch().then((resumed) => {
+          if (!resumed) {
+            flightclawNotice = {
+              kind: 'success',
+              text: 'FlightClaw connected — searches now query live fares across 300+ airlines.'
+            };
+          }
+        });
       });
     } else if (fcErr) {
+      // A cancelled or failed connection must not fire a search later on.
+      clearPendingFlightClawSearch();
       setFlightClawStatus('disconnected');
       flightclawNotice = {
         kind: 'error',
@@ -484,18 +545,30 @@
     searchAbortController?.abort();
   }
 
-  async function handleLLMFlightSearch(promptOverride?: string) {
+  async function handleLLMFlightSearch(
+    promptOverride?: string,
+    options: { resume?: boolean; fromChip?: boolean } = {}
+  ) {
     if (promptOverride !== undefined) {
       naturalLanguagePrompt = promptOverride;
-    }
-
-    if (!isFlightClawConnected) {
-      return;
     }
 
     const queryPrompt = (promptOverride !== undefined ? promptOverride : naturalLanguagePrompt).trim();
     if (!queryPrompt) {
       error = 'Describe your trip (origin, destination, dates, and any constraints) to start searching.';
+      return;
+    }
+
+    // `resume` is set only by the post-OAuth replay. It must never redirect again,
+    // otherwise a failed connection ping-pongs the traveler through OAuth forever.
+    if (!isFlightClawConnected && !options.resume) {
+      if (options.fromChip) {
+        // A prompt chip is a suggestion, not a committed search: prefill it and let
+        // the CTA stay in charge of sending the traveler through OAuth.
+        return;
+      }
+      // Connecting is the first half of this search, not an alternative to it.
+      handlePlannerFlightClawOAuth('live_fares', { resumeSearch: true });
       return;
     }
 
@@ -917,7 +990,7 @@
               <button
                 type="button"
                 class="fc-connect-btn expired"
-                onclick={() => handlePlannerFlightClawOAuth('session_expired')}
+                onclick={() => handlePlannerFlightClawOAuth('session_expired', { resumeSearch: hasPendingQuery })}
                 title={authState.flightclawReason || 'Your FlightClaw session expired — reconnect to resume live fares'}
               >
                 Reconnect FlightClaw
@@ -926,7 +999,7 @@
               <button
                 type="button"
                 class="fc-connect-btn"
-                onclick={() => handlePlannerFlightClawOAuth('live_fares')}
+                onclick={() => handlePlannerFlightClawOAuth('live_fares', { resumeSearch: hasPendingQuery })}
                 title="Connect your FlightClaw account via OAuth 2.1 for live airline fares"
               >
                 Connect FlightClaw
@@ -949,7 +1022,7 @@
               bind:value={naturalLanguagePrompt}
               placeholder="e.g. Compare Feb 10 vs 11 to Seattle for a 9am–11am PST workshop, fly out the night before on Delta"
               class="ai-input"
-              onkeydown={(e) => { if (e.key === 'Enter' && isFlightClawConnected) handleLLMFlightSearch(); }}
+              onkeydown={(e) => { if (e.key === 'Enter') handleLLMFlightSearch(); }}
             />
             {#if isFlightClawConnected}
               <button
@@ -964,9 +1037,20 @@
               <button
                 type="button"
                 class="search-submit-btn ai-mode-submit connect-cta"
-                onclick={() => handlePlannerFlightClawOAuth(authState.flightclawStatus === 'expired' ? 'session_expired' : 'live_fares')}
+                onclick={() =>
+                  handlePlannerFlightClawOAuth(
+                    authState.flightclawStatus === 'expired' ? 'session_expired' : 'live_fares',
+                    { resumeSearch: hasPendingQuery }
+                  )}
+                title={hasPendingQuery
+                  ? 'Connect FlightClaw and run this search automatically'
+                  : 'Connect your FlightClaw account via OAuth 2.1 for live airline fares'}
               >
-                {flightClawCtaLabel}
+                {hasPendingQuery
+                  ? authState.flightclawStatus === 'expired'
+                    ? 'Reconnect & Search'
+                    : 'Connect & Search'
+                  : flightClawCtaLabel}
               </button>
             {/if}
           </div>
@@ -978,7 +1062,7 @@
               <button
                 type="button"
                 class="prompt-chip"
-                onclick={() => handleLLMFlightSearch(chip)}
+                onclick={() => handleLLMFlightSearch(chip, { fromChip: true })}
               >
                 {chip}
               </button>
@@ -1153,7 +1237,7 @@
                 {@const fallbackKayakUrl = resolveKayakFallbackUrl(searchResponse)}
                 <div class="source-note-actions">
                   {#if !authState.flightclawConnected}
-                    <button type="button" class="fc-connect-btn" onclick={() => handlePlannerFlightClawOAuth('route_lookup')}>
+                    <button type="button" class="fc-connect-btn" onclick={() => handlePlannerFlightClawOAuth('route_lookup', { resumeSearch: hasPendingQuery })}>
                       Connect FlightClaw
                     </button>
                   {/if}
@@ -1211,7 +1295,7 @@
                 <button
                   type="button"
                   class="reset-cta-btn"
-                  onclick={() => handlePlannerFlightClawOAuth('live_fares')}
+                  onclick={() => handlePlannerFlightClawOAuth('live_fares', { resumeSearch: hasPendingQuery })}
                 >
                   Connect FlightClaw
                 </button>
@@ -1688,6 +1772,7 @@
           <div class="fc-checkout-error" role="alert">
             <span>{checkoutError}</span>
             {#if checkoutExpired}
+              <!-- Checkout reconnection resumes checkout, not the AI planner search. -->
               <button type="button" class="fc-connect-btn expired" onclick={() => handlePlannerFlightClawOAuth('session_expired')}>
                 Reconnect FlightClaw
               </button>
