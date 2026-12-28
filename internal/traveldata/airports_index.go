@@ -46,8 +46,9 @@ var (
 	globalAirports    map[string]embeddedAirportRecord
 	globalCityGroups  map[string][]embeddedAirportRecord
 	globalCityByName  map[string]string // lowercase city/alias -> CityCode
-	globalSearchList  []embeddedAirportRecord
-	globalDatasetMeta struct {
+	globalSearchList        []embeddedAirportRecord
+	globalAllAirportsSorted []Airport
+	globalDatasetMeta       struct {
 		GeneratedAt string
 		Count       int
 	}
@@ -134,6 +135,13 @@ func loadEmbeddedAirports() {
 		})
 		globalCityGroups[cc] = list
 	}
+
+	sorted := make([]Airport, 0, len(globalAirports))
+	for _, rec := range globalAirports {
+		sorted = append(sorted, recordToAirport(rec))
+	}
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Code < sorted[j].Code })
+	globalAllAirportsSorted = sorted
 }
 
 func recordToAirport(r embeddedAirportRecord) Airport {
@@ -209,15 +217,10 @@ func globalResolveCity(cityOrCode string) (string, []Airport) {
 }
 
 // AllAirports returns every embedded airport record (with coordinates when known),
-// sorted by IATA code for deterministic iteration. Callers use this to rank airports
-// by proximity to a geocoded street address.
+// sorted by IATA code for deterministic iteration. Callers must treat the returned
+// slice as read-only.
 func AllAirports() []Airport {
-	out := make([]Airport, 0, len(globalAirports))
-	for _, rec := range globalAirports {
-		out = append(out, recordToAirport(rec))
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Code < out[j].Code })
-	return out
+	return globalAllAirportsSorted
 }
 
 // AirportMetroCode returns the metro/city group code for an airport code, falling back

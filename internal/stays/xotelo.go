@@ -13,6 +13,7 @@ package stays
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,10 +41,11 @@ const (
 )
 
 // RateRequest describes the stay to price. HotelKey is optional: when absent the
-// provider resolves it from HotelName.
+// provider resolves it from HotelName (optionally disambiguated by CityHint).
 type RateRequest struct {
 	HotelName string `json:"hotelName,omitempty"`
 	HotelKey  string `json:"hotelKey,omitempty"`
+	CityHint  string `json:"cityHint,omitempty"`
 	CheckIn   string `json:"checkIn"`  // YYYY-MM-DD
 	CheckOut  string `json:"checkOut"` // YYYY-MM-DD
 	Adults    int    `json:"adults,omitempty"`
@@ -88,9 +90,9 @@ type XoteloOptions struct {
 
 // XoteloClient quotes hotel rates through xotelo's public hotel-price data API.
 //
-// The response shape is treated as untrusted: rates are collected by walking the JSON
-// for money-shaped values and taking the median, so a schema tweak degrades to
-// "unpriced" and to a booking link rather than to a wrong number.
+// Responses are decoded against explicit rate fields and reduced with a median so
+// unexpected schema changes fail closed to "unpriced" + a booking link rather than
+// turning metadata fields into fabricated prices.
 type XoteloClient struct {
 	baseURL   string
 	userAgent string
@@ -98,14 +100,77 @@ type XoteloClient struct {
 	client    *http.Client
 	now       func() time.Time
 
-	cacheMu  sync.Mutex
-	cache    map[string]cachedQuote
-	cacheTTL time.Duration
+	cacheMu    sync.Mutex
+	cache      map[string]cachedQuote
+	keyCache   map[string]cachedHotelKey
+	cacheTTL   time.Duration
+	keyFlights *stringFlightGroup
 }
 
 type cachedQuote struct {
 	quote Quote
 	at    time.Time
+}
+
+type cachedHotelKey struct {
+	key string
+	at  time.Time
+}
+
+type stringFlightGroup struct {
+	mu    sync.Mutex
+	calls map[string]*stringFlightCall
+}
+
+type stringFlightCall struct {
+	done chan struct{}
+	val  string
+	err  error
+}
+
+func newStringFlightGroup() *stringFlightGroup {
+	return &stringFlightGroup{calls: make(map[string]*stringFlightCall)}
+}
+
+func (g *stringFlightGroup) do(ctx context.Context, key string, fn func(context.Context) (string, error)) (string, error) {
+	if g == nil {
+		return fn(ctx)
+	}
+	g.mu.Lock()
+	if call, ok := g.calls[key]; ok {
+		g.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.val, call.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	call := &stringFlightCall{done: make(chan struct{})}
+	g.calls[key] = call
+	g.mu.Unlock()
+
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				call.err = fmt.Errorf("stays: panic during lookup: %v", r)
+			}
+			close(call.done)
+			g.mu.Lock()
+			delete(g.calls, key)
+			g.mu.Unlock()
+		}()
+		workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		call.val, call.err = fn(workCtx)
+	}()
+
+	select {
+	case <-call.done:
+		return call.val, call.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 // NewXoteloClient builds a client with defaults applied.
@@ -135,13 +200,15 @@ func NewXoteloClient(opts XoteloOptions) *XoteloClient {
 		key = strings.TrimSpace(os.Getenv("XOTELO_API_KEY"))
 	}
 	return &XoteloClient{
-		baseURL:   base,
-		userAgent: agent,
-		apiKey:    key,
-		client:    client,
-		now:       now,
-		cache:     make(map[string]cachedQuote),
-		cacheTTL:  ttl,
+		baseURL:    base,
+		userAgent:  agent,
+		apiKey:     key,
+		client:     client,
+		now:        now,
+		cache:      make(map[string]cachedQuote),
+		keyCache:   make(map[string]cachedHotelKey),
+		cacheTTL:   ttl,
+		keyFlights: newStringFlightGroup(),
 	}
 }
 
@@ -179,6 +246,11 @@ func (c *XoteloClient) Rate(ctx context.Context, req RateRequest) Quote {
 		quote.UnpricedReason = "no_stay_named"
 		return quote
 	}
+	if quote.Currency != "USD" {
+		quote.PricingStatus = PricingUnpriced
+		quote.UnpricedReason = "unsupported_currency"
+		return quote
+	}
 
 	cacheKey := strings.Join([]string{
 		strings.ToLower(quote.HotelKey), strings.ToLower(quote.HotelName),
@@ -191,7 +263,7 @@ func (c *XoteloClient) Rate(ctx context.Context, req RateRequest) Quote {
 	}
 
 	if quote.HotelKey == "" {
-		key, err := c.resolveHotelKey(ctx, quote.HotelName)
+		key, err := c.resolveHotelKeyCached(ctx, quote.HotelName, strings.TrimSpace(req.CityHint))
 		if err != nil || key == "" {
 			quote.PricingStatus = PricingUnpriced
 			quote.UnpricedReason = "hotel_not_found"
@@ -229,7 +301,22 @@ func (c *XoteloClient) Rate(ctx context.Context, req RateRequest) Quote {
 	return quote
 }
 
-func (c *XoteloClient) resolveHotelKey(ctx context.Context, name string) (string, error) {
+func (c *XoteloClient) resolveHotelKeyCached(ctx context.Context, name, cityHint string) (string, error) {
+	k := strings.ToLower(strings.TrimSpace(name)) + "|" + strings.ToLower(strings.TrimSpace(cityHint))
+	if key, ok := c.cachedKey(k); ok {
+		return key, nil
+	}
+	return c.keyFlights.do(ctx, k, func(workCtx context.Context) (string, error) {
+		key, err := c.resolveHotelKey(workCtx, name, cityHint)
+		if err != nil {
+			return "", err
+		}
+		c.storeKey(k, key)
+		return key, nil
+	})
+}
+
+func (c *XoteloClient) resolveHotelKey(ctx context.Context, name, cityHint string) (string, error) {
 	params := url.Values{"query": {name}}
 	body, err := c.get(ctx, "/api/search", params)
 	if err != nil {
@@ -262,20 +349,47 @@ func (c *XoteloClient) resolveHotelKey(ctx context.Context, name string) (string
 		return "", fmt.Errorf("stays: no hotel matches for %q", name)
 	}
 
-	want := tokenize(name)
-	bestScore := -1
+	want := meaningfulTokens(name)
+	if len(want) == 0 {
+		want = tokenize(name)
+	}
+	cityTokens := tokenize(cityHint)
+
+	bestScore := 0 // strictly > 0 token overlap required; never pick an unrelated hotel
 	bestKey := ""
 	for _, hit := range hits {
-		score := tokenOverlap(want, tokenize(hit.name))
+		nameOverlap := tokenOverlap(want, tokenize(hit.name))
+		if nameOverlap == 0 {
+			continue
+		}
+		score := nameOverlap * 10
+		if len(cityTokens) > 0 && tokenOverlap(cityTokens, tokenize(hit.addr)) > 0 {
+			score += 5
+		}
 		if score > bestScore {
 			bestScore, bestKey = score, hit.key
 		}
 	}
+	if bestKey == "" {
+		return "", fmt.Errorf("stays: no confident hotel match for %q", name)
+	}
 	return bestKey, nil
 }
 
-// fetchRates returns nightly-shaped amounts and stay totals separately so a mixed
-// response cannot skew the nightly median.
+type xoteloRateItem struct {
+	Rate      any `json:"rate"`
+	Price     any `json:"price"`
+	Total     any `json:"total"`
+	StayTotal any `json:"stay_total"`
+}
+
+type xoteloRateBucket struct {
+	Rates []xoteloRateItem `json:"rates"`
+}
+
+// fetchRates decodes xotelo's rate items explicitly (supporting both object and
+// array `result` shapes) so non-rate metadata fields such as tax_amount,
+// exchange_rate, or total_reviews can never be mistaken for nightly prices.
 func (c *XoteloClient) fetchRates(ctx context.Context, hotelKey string, req RateRequest) ([]float64, []float64, error) {
 	params := url.Values{
 		"hotel_key": {hotelKey},
@@ -289,32 +403,60 @@ func (c *XoteloClient) fetchRates(ctx context.Context, hotelKey string, req Rate
 	if err != nil {
 		return nil, nil, err
 	}
-	var payload any
-	if err := json.Unmarshal(body, &payload); err != nil {
+	var envelope struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, nil, fmt.Errorf("stays: decode rates: %w", err)
+	}
+	trimmed := strings.TrimSpace(string(envelope.Result))
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil, nil
+	}
+
+	var buckets []xoteloRateBucket
+	switch trimmed[0] {
+	case '[':
+		if err := json.Unmarshal(envelope.Result, &buckets); err != nil {
+			return nil, nil, fmt.Errorf("stays: decode rate list: %w", err)
+		}
+	case '{':
+		var single xoteloRateBucket
+		if err := json.Unmarshal(envelope.Result, &single); err != nil {
+			return nil, nil, fmt.Errorf("stays: decode rate object: %w", err)
+		}
+		buckets = []xoteloRateBucket{single}
+	default:
+		return nil, nil, nil
 	}
 
 	var rates, totals []float64
-	walkJSON(payload, 0, func(m map[string]any) {
-		for k, v := range m {
-			key := strings.ToLower(k)
-			if !looksLikeMoneyKey(key) {
+	for _, bucket := range buckets {
+		for _, item := range bucket.Rates {
+			if v, ok := firstPositiveFloat(item.Rate, item.Price); ok {
+				rates = append(rates, v)
 				continue
 			}
-			amount, ok := toFloat(v)
-			if !ok || amount <= 0 {
-				continue
+			if v, ok := firstPositiveFloat(item.Total, item.StayTotal); ok {
+				totals = append(totals, v)
 			}
-			if strings.Contains(key, "total") || strings.Contains(key, "stay") {
-				totals = append(totals, amount)
-				continue
-			}
-			rates = append(rates, amount)
 		}
-	})
+	}
 	sort.Float64s(rates)
 	sort.Float64s(totals)
 	return rates, totals, nil
+}
+
+func firstPositiveFloat(values ...any) (float64, bool) {
+	for _, v := range values {
+		if v == nil {
+			continue
+		}
+		if f, ok := toFloat(v); ok && f > 0 {
+			return f, true
+		}
+	}
+	return 0, false
 }
 
 func (c *XoteloClient) get(ctx context.Context, path string, params url.Values) ([]byte, error) {
@@ -331,7 +473,12 @@ func (c *XoteloClient) get(ctx context.Context, path string, params url.Values) 
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("stays: request failed: %w", err)
+		// Unwrap *url.Error so query parameters (including api_key) are never leaked.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			return nil, fmt.Errorf("stays: request to %s failed: %w", path, urlErr.Err)
+		}
+		return nil, fmt.Errorf("stays: request to %s failed: %w", path, err)
 	}
 	defer resp.Body.Close()
 
@@ -363,12 +510,48 @@ func (c *XoteloClient) store(key string, quote Quote) {
 	c.cacheMu.Lock()
 	defer c.cacheMu.Unlock()
 	if len(c.cache) >= defaultQuoteCacheMax {
-		for k := range c.cache {
-			delete(c.cache, k)
-			break
+		now := c.now()
+		dropped := false
+		for k, v := range c.cache {
+			if now.Sub(v.at) > c.cacheTTL {
+				delete(c.cache, k)
+				dropped = true
+			}
+		}
+		if !dropped {
+			for k := range c.cache {
+				delete(c.cache, k)
+				break
+			}
 		}
 	}
 	c.cache[key] = cachedQuote{quote: quote, at: c.now()}
+}
+
+func (c *XoteloClient) cachedKey(k string) (string, bool) {
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	entry, ok := c.keyCache[k]
+	if !ok {
+		return "", false
+	}
+	if c.now().Sub(entry.at) > c.cacheTTL {
+		delete(c.keyCache, k)
+		return "", false
+	}
+	return entry.key, true
+}
+
+func (c *XoteloClient) storeKey(k, hotelKey string) {
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	if len(c.keyCache) >= defaultQuoteCacheMax {
+		for existing := range c.keyCache {
+			delete(c.keyCache, existing)
+			break
+		}
+	}
+	c.keyCache[k] = cachedHotelKey{key: hotelKey, at: c.now()}
 }
 
 // walkJSON calls fn for every JSON object in the payload, depth-first.
@@ -387,21 +570,6 @@ func walkJSON(v any, depth int, fn func(map[string]any)) {
 			walkJSON(child, depth+1, fn)
 		}
 	}
-}
-
-func looksLikeMoneyKey(key string) bool {
-	for _, needle := range []string{"rate", "price", "amount", "cost", "total", "average", "avg"} {
-		if strings.Contains(key, needle) {
-			// Exclude identifiers and metadata that share these substrings.
-			if strings.Contains(key, "key") || strings.Contains(key, "id") ||
-				strings.Contains(key, "count") || strings.Contains(key, "rating") ||
-				strings.Contains(key, "rank") || strings.Contains(key, "code") {
-				return false
-			}
-			return true
-		}
-	}
-	return false
 }
 
 func toFloat(v any) (float64, bool) {
@@ -473,7 +641,28 @@ func median(values []float64) float64 {
 }
 
 func tokenize(s string) []string {
-	return strings.Fields(strings.ToLower(strings.TrimSpace(s)))
+	cleaned := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return ' '
+	}, s)
+	return strings.Fields(strings.ToLower(cleaned))
+}
+
+func meaningfulTokens(s string) []string {
+	stop := map[string]bool{
+		"the": true, "a": true, "an": true, "at": true, "in": true, "of": true,
+		"hotel": true, "inn": true, "suites": true, "resort": true, "lodge": true,
+	}
+	var out []string
+	for _, tok := range tokenize(s) {
+		if len(tok) <= 1 || stop[tok] {
+			continue
+		}
+		out = append(out, tok)
+	}
+	return out
 }
 
 func tokenOverlap(want, have []string) int {

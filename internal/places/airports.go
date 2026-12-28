@@ -73,18 +73,28 @@ func NearestAirports(p Point, opts NearestOptions) []AirportChoice {
 		maxKm = defaultMaxAirportKm
 	}
 
-	restricted := make(map[string]bool, len(opts.RestrictTo))
-	for _, code := range opts.RestrictTo {
-		restricted[strings.ToUpper(strings.TrimSpace(code))] = true
+	var source []traveldata.Airport
+	if len(opts.RestrictTo) > 0 {
+		seen := make(map[string]bool, len(opts.RestrictTo))
+		source = make([]traveldata.Airport, 0, len(opts.RestrictTo))
+		for _, raw := range opts.RestrictTo {
+			code := strings.ToUpper(strings.TrimSpace(raw))
+			if code == "" || seen[code] {
+				continue
+			}
+			seen[code] = true
+			if ap, ok := traveldata.LookupAirportRecord(code); ok {
+				source = append(source, ap)
+			}
+		}
+	} else {
+		source = traveldata.AllAirports()
 	}
 
 	var within []AirportChoice
 	var outside []AirportChoice
-	for _, ap := range traveldata.AllAirports() {
+	for _, ap := range source {
 		if ap.Code == "" {
-			continue
-		}
-		if len(restricted) > 0 && !restricted[strings.ToUpper(ap.Code)] {
 			continue
 		}
 		point := Point{Lat: ap.Lat, Lon: ap.Lon}

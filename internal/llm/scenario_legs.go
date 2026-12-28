@@ -183,7 +183,7 @@ func (p *LegPlanner) Plan(ctx context.Context, tmpl ScenarioTemplate, cand Scena
 	if lodgingRequired {
 		lodgingEP = p.resolvePlace(ctx, ScenarioPlaceSpec{
 			Query:     tmpl.Lodging.NameOrAddress,
-			CityHint:  firstNonEmptySpec(tmpl.Destination.CityHint, dest.City),
+			CityHint:  firstNonEmptyString(tmpl.Destination.CityHint, dest.City),
 			MetroHint: dest.Code,
 		}, "lodging", dest)
 	}
@@ -214,7 +214,12 @@ func (p *LegPlanner) Plan(ctx context.Context, tmpl ScenarioTemplate, cand Scena
 	if _, ok := endpointPoint(destArrivalAnchor); !ok {
 		destArrivalAnchor = destEP
 	}
-	destChoices := p.airportChoices(destArrivalAnchor.Point, dest)
+	destArrivalChoices := p.airportChoices(destArrivalAnchor.Point, dest)
+
+	destReturnChoices := destArrivalChoices
+	if anchorPt, ok := endpointPoint(anchorEP); ok {
+		destReturnChoices = p.airportChoices(&anchorPt, dest)
+	}
 
 	seq := 0
 	addLeg := func(leg ConcreteLeg) {
@@ -225,7 +230,7 @@ func (p *LegPlanner) Plan(ctx context.Context, tmpl ScenarioTemplate, cand Scena
 	}
 
 	// 1. Home → departure airport (ground).
-	if leg, ok := p.groundToAirports("home → airport", homeEP, originChoices, originLoc, LegTimeWindow{
+	if leg, ok := p.groundToAirports("home → airport", homeEP, originChoices, LegTimeWindow{
 		Anchor:        "flight_departure",
 		BufferMinutes: checkIn,
 		Timezone:      origin.IANATimezone,
@@ -235,7 +240,7 @@ func (p *LegPlanner) Plan(ctx context.Context, tmpl ScenarioTemplate, cand Scena
 	}
 
 	// 2. Outbound flight (airport group → destination airport group).
-	addLeg(flightLeg("outbound flight", cand.OutboundIntent, originEndpoint(origin), destGroupEndpoint(dest), tmpl.Outbound, cand.OutboundIntent.DepartureDate, originLoc))
+	addLeg(flightLeg("outbound flight", cand.OutboundIntent, metroGroupEndpoint(origin), metroGroupEndpoint(dest), tmpl.Outbound, cand.OutboundIntent.DepartureDate, originLoc, destLoc))
 
 	// 3. Arrival airport → lodging (or straight to the anchor place).
 	afterFlight := LegTimeWindow{
@@ -248,25 +253,25 @@ func (p *LegPlanner) Plan(ctx context.Context, tmpl ScenarioTemplate, cand Scena
 	if !lodgingRequired {
 		groundTarget = anchorEP
 	}
-	if leg, ok := p.groundFromAirports("airport → destination", groundTarget, destChoices, destLoc, afterFlight); ok {
+	if leg, ok := p.groundFromAirports("airport → destination", groundTarget, destArrivalChoices, afterFlight); ok {
 		addLeg(leg)
 	}
 
-	// 4. Lodging → anchor place (or airport-group → anchor place, already covered).
-	if _, lodgingOK := endpointPoint(lodgingEP); lodgingRequired && lodgingOK {
-		if _, anchorOK := endpointPoint(anchorEP); anchorOK {
-			anchorStartISO := cand.AnchorStartISO
-			window := LegTimeWindow{
-				Anchor:    "anchor_start",
-				LatestISO: anchorStartISO,
-				Timezone:  dest.IANATimezone,
-				Notes:     []string{"Must arrive at the door before the anchor event starts."},
-			}
-			if leg, ok := p.groundFixed("lodging → anchor", lodgingEP, anchorEP, destLoc, window); ok {
+	// 4. Lodging → anchor place (always emitted when lodging is named; unresolved if geocoding failed).
+	if lodgingRequired {
+		anchorStartISO := cand.AnchorStartISO
+		window := LegTimeWindow{
+			Anchor:    "anchor_start",
+			LatestISO: anchorStartISO,
+			Timezone:  dest.IANATimezone,
+			Notes:     []string{"Must arrive at the door before the anchor event starts."},
+		}
+		if leg, ok := p.groundFixed("lodging → anchor", lodgingEP, anchorEP, window); ok {
+			if leg.DurationMinutes > 0 {
 				window.RecommendedStartISO = subtractMinutes(anchorStartISO, leg.DurationMinutes)
 				leg.Window = window
-				addLeg(leg)
 			}
+			addLeg(leg)
 		}
 	}
 
@@ -290,7 +295,7 @@ func (p *LegPlanner) Plan(ctx context.Context, tmpl ScenarioTemplate, cand Scena
 	}
 
 	// 6. Anchor → best viable return airport (ground), leaving after the event.
-	if leg, ok := p.groundToAirports("anchor → airport", anchorEP, destChoices, destLoc, LegTimeWindow{
+	if leg, ok := p.groundToAirports("anchor → airport", anchorEP, destReturnChoices, LegTimeWindow{
 		Anchor:        "anchor_end",
 		EarliestISO:   cand.AnchorEndISO,
 		BufferMinutes: checkIn,
@@ -301,8 +306,8 @@ func (p *LegPlanner) Plan(ctx context.Context, tmpl ScenarioTemplate, cand Scena
 	}
 
 	// 7. Return flight, then airport → home.
-	addLeg(flightLeg("return flight", cand.ReturnIntent, destGroupEndpoint(dest), originEndpoint(origin), tmpl.Return, cand.ReturnIntent.DepartureDate, destLoc))
-	if leg, ok := p.groundFromAirports("airport → home", homeEP, originChoices, originLoc, LegTimeWindow{
+	addLeg(flightLeg("return flight", cand.ReturnIntent, metroGroupEndpoint(dest), metroGroupEndpoint(origin), tmpl.Return, cand.ReturnIntent.DepartureDate, destLoc, originLoc))
+	if leg, ok := p.groundFromAirports("airport → home", homeEP, originChoices, LegTimeWindow{
 		Anchor:        "flight_arrival",
 		BufferMinutes: deplaning,
 		Timezone:      origin.IANATimezone,
@@ -312,7 +317,7 @@ func (p *LegPlanner) Plan(ctx context.Context, tmpl ScenarioTemplate, cand Scena
 
 	// Lodging spans.
 	if lodgingRequired {
-		plan.Stays = append(plan.Stays, p.stayLeg(tmpl, cand, lodgingEP, destLoc, deplaning))
+		plan.Stays = append(plan.Stays, p.stayLeg(ctx, tmpl, cand, lodgingEP, dest, destLoc))
 	} else {
 		plan.Assumptions = append(plan.Assumptions, ScenarioAssumption{
 			Field:       "lodging",
@@ -327,8 +332,10 @@ func (p *LegPlanner) Plan(ctx context.Context, tmpl ScenarioTemplate, cand Scena
 }
 
 // stayLeg turns a named place to stay into a priced-or-unpriced lodging span.
-func (p *LegPlanner) stayLeg(tmpl ScenarioTemplate, cand ScenarioCandidate, lodgingEP LegEndpoint, loc *time.Location, deplaning int) ConcreteLeg {
+func (p *LegPlanner) stayLeg(ctx context.Context, tmpl ScenarioTemplate, cand ScenarioCandidate, lodgingEP LegEndpoint, dest ResolvedScenarioHub, loc *time.Location) ConcreteLeg {
 	stay := ConcreteLeg{
+		ID:             "stay-1",
+		Sequence:       1,
 		Kind:           LegKindStay,
 		Mode:           "stay",
 		Title:          "Stay at " + firstNonEmptyString(lodgingEP.Label, tmpl.Lodging.NameOrAddress),
@@ -345,12 +352,18 @@ func (p *LegPlanner) stayLeg(tmpl ScenarioTemplate, cand ScenarioCandidate, lodg
 	if kind := lodgingEP.LodgingKind; kind != "" && kind != "unknown" {
 		stay.Notes = append(stay.Notes, fmt.Sprintf("Place resolves as %s.", kind))
 	}
+	if lodgingEP.LodgingKind == "home" || lodgingEP.LodgingKind == "apartment" {
+		stay.UnpricedReason = "non_hotel_lodging"
+		stay.Notes = append(stay.Notes, fmt.Sprintf("Place resolves as %s; hotel nightly rates were not queried.", lodgingEP.LodgingKind))
+		return stay
+	}
 
 	if p.rates == nil {
 		return stay
 	}
-	quote := p.rates.Rate(context.Background(), stays.RateRequest{
+	quote := p.rates.Rate(ctx, stays.RateRequest{
 		HotelName: firstNonEmptyString(stayNameFromSpec(tmpl.Lodging), lodgingEP.Label),
+		CityHint:  firstNonEmptyString(tmpl.Destination.CityHint, dest.City),
 		CheckIn:   cand.OutboundIntent.DepartureDate,
 		CheckOut:  cand.ReturnIntent.DepartureDate,
 		Adults:    maxIntValue(tmpl.Traveler.Passengers, 1),
@@ -373,7 +386,7 @@ func (p *LegPlanner) stayLeg(tmpl ScenarioTemplate, cand ScenarioCandidate, lodg
 }
 
 // groundFixed estimates a ground hop between two known points with a fixed mode set.
-func (p *LegPlanner) groundFixed(id string, from, to LegEndpoint, loc *time.Location, window LegTimeWindow) (ConcreteLeg, bool) {
+func (p *LegPlanner) groundFixed(id string, from, to LegEndpoint, window LegTimeWindow) (ConcreteLeg, bool) {
 	fromPoint, fromOK := endpointPoint(from)
 	toPoint, toOK := endpointPoint(to)
 	if !fromOK || !toOK {
@@ -425,16 +438,16 @@ func (p *LegPlanner) groundFixed(id string, from, to LegEndpoint, loc *time.Loca
 }
 
 // groundToAirports estimates a hop from a fixed origin to the best airport option.
-func (p *LegPlanner) groundToAirports(id string, from LegEndpoint, choices []places.AirportChoice, loc *time.Location, window LegTimeWindow) (ConcreteLeg, bool) {
-	return p.groundWithAirports(id, from, choices, loc, window, false)
+func (p *LegPlanner) groundToAirports(id string, from LegEndpoint, choices []places.AirportChoice, window LegTimeWindow) (ConcreteLeg, bool) {
+	return p.groundWithAirports(id, from, choices, window, false)
 }
 
 // groundFromAirports estimates a hop from the best airport option to a fixed target.
-func (p *LegPlanner) groundFromAirports(id string, to LegEndpoint, choices []places.AirportChoice, loc *time.Location, window LegTimeWindow) (ConcreteLeg, bool) {
-	return p.groundWithAirports(id, to, choices, loc, window, true)
+func (p *LegPlanner) groundFromAirports(id string, to LegEndpoint, choices []places.AirportChoice, window LegTimeWindow) (ConcreteLeg, bool) {
+	return p.groundWithAirports(id, to, choices, window, true)
 }
 
-func (p *LegPlanner) groundWithAirports(id string, fixed LegEndpoint, choices []places.AirportChoice, loc *time.Location, window LegTimeWindow, reverse bool) (ConcreteLeg, bool) {
+func (p *LegPlanner) groundWithAirports(id string, fixed LegEndpoint, choices []places.AirportChoice, window LegTimeWindow, reverse bool) (ConcreteLeg, bool) {
 	if len(choices) == 0 {
 		return ConcreteLeg{}, false
 	}
@@ -630,14 +643,14 @@ func (p *LegPlanner) resolvePlace(ctx context.Context, spec ScenarioPlaceSpec, k
 	return endpoint
 }
 
-func flightLeg(title string, intent FlightSearchIntent, from, to LegEndpoint, rule ScenarioLegRule, date string, loc *time.Location) ConcreteLeg {
+func flightLeg(title string, intent FlightSearchIntent, from, to LegEndpoint, rule ScenarioLegRule, date string, depLoc, arrLoc *time.Location) ConcreteLeg {
 	leg := ConcreteLeg{
 		Kind:           LegKindFlight,
 		Mode:           "flight",
 		Title:          title,
 		From:           from,
 		To:             to,
-		Window:         flightWindow(rule, date, loc),
+		Window:         flightWindow(rule, date, depLoc, arrLoc),
 		PricingStatus:  LegPricingUnpriced,
 		UnpricedReason: legUnpricedFlightsNotSearched,
 		FlightIntent:   &intent,
@@ -648,10 +661,17 @@ func flightLeg(title string, intent FlightSearchIntent, from, to LegEndpoint, ru
 	return leg
 }
 
-// flightWindow converts a leg rule into a concrete local-time window. Arrival
-// constraints are kept separate because they are expressed in the destination zone.
-func flightWindow(rule ScenarioLegRule, date string, loc *time.Location) LegTimeWindow {
-	window := LegTimeWindow{Anchor: "flight_departure", Timezone: loc.String()}
+// flightWindow converts a leg rule into a concrete local-time window. Departure
+// bounds use depLoc and arrival bounds use arrLoc so cross-timezone constraints
+// stay accurate.
+func flightWindow(rule ScenarioLegRule, date string, depLoc, arrLoc *time.Location) LegTimeWindow {
+	if depLoc == nil {
+		depLoc = time.UTC
+	}
+	if arrLoc == nil {
+		arrLoc = depLoc
+	}
+	window := LegTimeWindow{Anchor: "flight_departure", Timezone: depLoc.String()}
 	if date == "" {
 		return window
 	}
@@ -659,7 +679,7 @@ func flightWindow(rule ScenarioLegRule, date string, loc *time.Location) LegTime
 	if err != nil {
 		return window
 	}
-	local := func(hhmm string) string {
+	localIn := func(hhmm string, loc *time.Location) string {
 		parts := strings.Split(strings.TrimSpace(hhmm), ":")
 		if len(parts) != 2 {
 			return ""
@@ -673,16 +693,16 @@ func flightWindow(rule ScenarioLegRule, date string, loc *time.Location) LegTime
 	}
 
 	if earliest, latest, ok := legWindowHours(rule.TimeWindow); ok {
-		window.EarliestISO = local(earliest)
-		window.LatestISO = local(latest)
+		window.EarliestISO = localIn(earliest, depLoc)
+		window.LatestISO = localIn(latest, depLoc)
 	}
 	if v := strings.TrimSpace(rule.EarliestDepLocal); v != "" {
-		if iso := local(v); iso != "" {
+		if iso := localIn(v, depLoc); iso != "" {
 			window.EarliestISO = iso
 		}
 	}
 	if v := strings.TrimSpace(rule.LatestArrLocal); v != "" {
-		if iso := local(v); iso != "" {
+		if iso := localIn(v, arrLoc); iso != "" {
 			window.LatestArrivalISO = iso
 		}
 	}
@@ -733,17 +753,7 @@ func summarisePlanCost(plan LegPlan) (*float64, int) {
 	return &rounded, unpriced
 }
 
-func originEndpoint(hub ResolvedScenarioHub) LegEndpoint {
-	return LegEndpoint{
-		Kind:             "airport",
-		Label:            firstNonEmptyString(hub.City, hub.Code) + " airports",
-		MetroCode:        hub.Code,
-		Airports:         append([]string(nil), hub.Airports...),
-		ResolutionStatus: "city_level",
-	}
-}
-
-func destGroupEndpoint(hub ResolvedScenarioHub) LegEndpoint {
+func metroGroupEndpoint(hub ResolvedScenarioHub) LegEndpoint {
 	return LegEndpoint{
 		Kind:             "airport",
 		Label:            firstNonEmptyString(hub.City, hub.Code) + " airports",
@@ -855,10 +865,6 @@ func firstNonEmptyString(values ...string) string {
 	return ""
 }
 
-func firstNonEmptySpec(values ...string) string {
-	return firstNonEmptyString(values...)
-}
-
 func maxIntValue(a, b int) int {
 	if a > b {
 		return a
@@ -870,40 +876,105 @@ func stayNameFromSpec(spec ScenarioLodgingSpec) string {
 	return strings.TrimSpace(spec.NameOrAddress)
 }
 
-// ScenarioLegPlanner produces a door-to-door leg plan for one candidate scenario.
+	// ScenarioLegPlanner produces a door-to-door leg plan for one candidate scenario.
 // It is an interface so the solver is testable without a network.
 type ScenarioLegPlanner interface {
 	Plan(ctx context.Context, tmpl ScenarioTemplate, cand ScenarioCandidate, origin, dest ResolvedScenarioHub) (LegPlan, error)
 }
 
-// defaultLegPlannerFactory builds the production planner from the environment.
-// Tests override this to inject fixtures.
-var defaultLegPlannerFactory = func() ScenarioLegPlanner {
-	geocoder, _ := places.GeocoderFromEnv()
+// LegPlannerDeps holds process-scoped, concurrency-safe providers shared across
+// requests so caches, singleflight coalescing, and Nominatim's 1 req/s limiter
+// operate process-wide rather than per HTTP request.
+type LegPlannerDeps struct {
+	Geocoder             places.Geocoder
+	Rates                stays.Provider
+	HeuristicGroundCosts bool
+}
+
+type legPlannerDepsKey struct{}
+
+// WithLegPlannerDeps attaches explicit leg-planner dependencies to ctx.
+func WithLegPlannerDeps(ctx context.Context, deps LegPlannerDeps) context.Context {
+	return context.WithValue(ctx, legPlannerDepsKey{}, deps)
+}
+
+var (
+	defaultLegDepsOnce sync.Once
+	defaultLegDepsVal  LegPlannerDeps
+)
+
+// DefaultLegPlannerDeps returns process-wide providers initialised once from env.
+func DefaultLegPlannerDeps() LegPlannerDeps {
+	defaultLegDepsOnce.Do(func() {
+		geocoder, _ := places.GeocoderFromEnv()
+		defaultLegDepsVal = LegPlannerDeps{
+			Geocoder:             geocoder,
+			Rates:                stays.ProviderFromEnv(),
+			HeuristicGroundCosts: strings.EqualFold(strings.TrimSpace(os.Getenv("LEG_HEURISTIC_GROUND_COSTS")), "true"),
+		}
+	})
+	return defaultLegDepsVal
+}
+
+// defaultLegPlannerFactory builds a per-request LegPlanner backed by process-wide
+// providers. Tests override this to inject fixtures.
+var defaultLegPlannerFactory = func(ctx context.Context) ScenarioLegPlanner {
+	deps, ok := ctx.Value(legPlannerDepsKey{}).(LegPlannerDeps)
+	if !ok {
+		deps = DefaultLegPlannerDeps()
+	}
 	return NewLegPlanner(LegPlannerOptions{
-		Geocoder:             geocoder,
-		Rates:                stays.ProviderFromEnv(),
-		HeuristicGroundCosts: strings.EqualFold(strings.TrimSpace(os.Getenv("LEG_HEURISTIC_GROUND_COSTS")), "true"),
+		Geocoder:             deps.Geocoder,
+		Rates:                deps.Rates,
+		HeuristicGroundCosts: deps.HeuristicGroundCosts,
 	})
 }
 
-// AttachScenarioLegPlans fills each candidate's LegPlan. Leg planning is enrichment:
-// one candidate failing must not fail the whole solve, so failures are counted and
-// reported on the set instead of aborting.
+const (
+	legPlanningTimeout        = 8 * time.Second
+	legPlanningMaxConcurrency = 4
+)
+
+// AttachScenarioLegPlans fills each candidate's LegPlan with bounded concurrency
+// and a dedicated enrichment timeout. Leg planning is enrichment: one candidate
+// failing must not fail the whole solve, so failures are counted and reported on
+// the set instead of aborting.
 func AttachScenarioLegPlans(ctx context.Context, set *ExpandedScenarioSet, planner ScenarioLegPlanner) {
 	if set == nil || planner == nil {
 		return
 	}
-	planning := &ScenarioLegPlanning{Status: "ok"}
+	planCtx, cancel := context.WithTimeout(ctx, legPlanningTimeout)
+	defer cancel()
+
+	type planResult struct {
+		plan LegPlan
+		err  error
+	}
+	results := make([]planResult, len(set.Scenarios))
+	sem := make(chan struct{}, legPlanningMaxConcurrency)
+
+	var wg sync.WaitGroup
 	for i := range set.Scenarios {
-		plan, err := planner.Plan(ctx, set.Template, set.Scenarios[i], set.Origin, set.Destination)
-		if err != nil {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			plan, err := planner.Plan(planCtx, set.Template, set.Scenarios[idx], set.Origin, set.Destination)
+			results[idx] = planResult{plan: plan, err: err}
+		}(i)
+	}
+	wg.Wait()
+
+	planning := &ScenarioLegPlanning{Status: "ok"}
+	for i, res := range results {
+		if res.err != nil {
 			planning.Failed++
-			planning.Notes = append(planning.Notes, fmt.Sprintf("Scenario %s: leg planning failed: %v", set.Scenarios[i].ID, err))
+			planning.Notes = append(planning.Notes, fmt.Sprintf("Scenario %s: leg planning failed: %v", set.Scenarios[i].ID, res.err))
 			continue
 		}
 		planning.Planned++
-		planCopy := plan
+		planCopy := res.plan
 		set.Scenarios[i].LegPlan = &planCopy
 	}
 	if planning.Failed > 0 && planning.Planned > 0 {

@@ -481,7 +481,7 @@ func benchmarkLegTemplateJSON(t *testing.T, lodging bool) string {
 func TestPrepareScenarioSearch_IncludeLegPlansUsesDefaultPlanner(t *testing.T) {
 	origFactory := defaultLegPlannerFactory
 	t.Cleanup(func() { defaultLegPlannerFactory = origFactory })
-	defaultLegPlannerFactory = func() ScenarioLegPlanner {
+	defaultLegPlannerFactory = func(context.Context) ScenarioLegPlanner {
 		return NewLegPlanner(LegPlannerOptions{
 			Geocoder: &stubGeocoder{},
 			Now:      time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC),
@@ -586,5 +586,111 @@ func TestLegPlan_FlagsAddressThatGeocodesOutsideTheNamedMetro(t *testing.T) {
 	}
 	if !flagged {
 		t.Fatalf("expected a mismatch note for an out-of-metro address, got %+v", plan.Notes)
+	}
+}
+
+func TestLegPlan_PreservesLodgingToAnchorLegWhenUnresolved(t *testing.T) {
+	set := expandLegScenario(t, true)
+	plan := planScenario(t, set, LegPlannerOptions{Geocoder: &stubGeocoder{fail: true}})
+
+	if got := len(plan.Legs); got != 8 {
+		t.Fatalf("expected all 8 legs preserved even when geocoding fails, got %d: %v", got, legKinds(plan))
+	}
+	leg4 := plan.Legs[3]
+	if leg4.Title != "lodging → anchor" {
+		t.Fatalf("expected leg 4 to be lodging → anchor, got %q", leg4.Title)
+	}
+	if leg4.PricingStatus != LegPricingUnpriced || leg4.UnpricedReason != legUnpricedAddressNotResolved {
+		t.Fatalf("expected unresolved unpriced leg 4, got %q/%q", leg4.PricingStatus, leg4.UnpricedReason)
+	}
+}
+
+func TestLegPlan_ReturnLegUsesAnchorAirportChoices(t *testing.T) {
+	geo := mapGeocoder{
+		"home":    {DisplayName: "5137 S Ellis Ave, Chicago", Point: places.Point{Lat: 41.7912, Lon: -87.6010}, Class: "building", Type: "house"},
+		"lodging": {DisplayName: "JFK Hotel", Point: places.Point{Lat: 40.6450, Lon: -73.7800}, Class: "tourism", Type: "hotel"},
+		"anchor":  {DisplayName: "Newark Office", Point: places.Point{Lat: 40.6920, Lon: -74.1700}, Class: "office", Type: "company"},
+	}
+	set := expandLegScenario(t, true)
+	plan := planScenario(t, set, LegPlannerOptions{Geocoder: geo})
+
+	arrivalGround := plan.Legs[2]
+	if arrivalGround.From.AirportCode != "JFK" {
+		t.Fatalf("expected arrival ground from JFK, got %q", arrivalGround.From.AirportCode)
+	}
+	returnGround := plan.Legs[5]
+	if returnGround.To.AirportCode != "EWR" {
+		t.Fatalf("expected return ground to EWR (anchored at meeting), got %q", returnGround.To.AirportCode)
+	}
+}
+
+type mapGeocoder map[string]places.Place
+
+func (m mapGeocoder) Lookup(_ context.Context, query string) (places.Place, error) {
+	q := strings.ToLower(query)
+	switch {
+	case strings.Contains(q, "ellis"):
+		p := m["home"]
+		p.Query = query
+		return p, nil
+	case strings.Contains(q, "delmar"):
+		p := m["lodging"]
+		p.Query = query
+		return p, nil
+	default:
+		p := m["anchor"]
+		p.Query = query
+		return p, nil
+	}
+}
+
+func TestFlightWindow_LatestArrivalUsesDestinationTimezone(t *testing.T) {
+	chiLoc := loadLocationOrUTC("America/Chicago")
+	nycLoc := loadLocationOrUTC("America/New_York")
+
+	w := flightWindow(ScenarioLegRule{
+		TimeWindow:     "morning",
+		LatestArrLocal: "15:00",
+	}, "2026-12-10", chiLoc, nycLoc)
+
+	if !strings.HasSuffix(w.EarliestISO, "-06:00") {
+		t.Fatalf("expected departure EarliestISO in Chicago (-06:00), got %q", w.EarliestISO)
+	}
+	if !strings.HasSuffix(w.LatestArrivalISO, "T15:00:00-05:00") {
+		t.Fatalf("expected LatestArrivalISO in New York (-05:00), got %q", w.LatestArrivalISO)
+	}
+}
+
+type countingRates struct {
+	calls int
+}
+
+func (c *countingRates) Rate(_ context.Context, _ stays.RateRequest) stays.Quote {
+	c.calls++
+	v := 250.0
+	return stays.Quote{PricingStatus: stays.PricingPriced, NightlyUSD: &v, TotalUSD: &v}
+}
+
+func TestLegPlan_SkipsHotelRatesForResidentialLodging(t *testing.T) {
+	geo := mapGeocoder{
+		"home":    {DisplayName: "5137 S Ellis Ave, Chicago", Point: places.Point{Lat: 41.7912, Lon: -87.6010}, Class: "building", Type: "house"},
+		"lodging": {DisplayName: "The Delmar Apartments", Point: places.Point{Lat: 40.7447, Lon: -73.9485}, Class: "building", Type: "apartments"},
+		"anchor":  {DisplayName: "53 W 21st St, New York", Point: places.Point{Lat: 40.7411, Lon: -73.9927}, Class: "building", Type: "office"},
+	}
+	rates := &countingRates{}
+	set := expandLegScenario(t, true)
+	plan := planScenario(t, set, LegPlannerOptions{Geocoder: geo, Rates: rates})
+
+	if rates.calls != 0 {
+		t.Fatalf("expected 0 hotel rate calls for apartment lodging, got %d", rates.calls)
+	}
+	if len(plan.Stays) != 1 {
+		t.Fatalf("expected 1 stay span, got %d", len(plan.Stays))
+	}
+	if plan.Stays[0].ID != "stay-1" {
+		t.Fatalf("expected stay ID stay-1, got %q", plan.Stays[0].ID)
+	}
+	if plan.Stays[0].PricingStatus != LegPricingUnpriced || plan.Stays[0].UnpricedReason != "non_hotel_lodging" {
+		t.Fatalf("expected non_hotel_lodging, got %q/%q", plan.Stays[0].PricingStatus, plan.Stays[0].UnpricedReason)
 	}
 }

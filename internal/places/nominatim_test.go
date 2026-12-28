@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -150,6 +151,7 @@ func TestPlaceLodgingKind(t *testing.T) {
 		{"apartments", Place{Class: "building", Type: "apartments"}, "apartment"},
 		{"house", Place{Class: "building", Type: "house"}, "home"},
 		{"untagged building", Place{Class: "building", Type: "yes"}, "apartment"},
+		{"tourism museum", Place{Class: "tourism", Type: "museum"}, "unknown"},
 		{"bare address", Place{Class: "place", Type: "neighbourhood"}, "unknown"},
 	}
 	for _, tc := range cases {
@@ -181,5 +183,110 @@ func TestPlaceJSONRoundTripKeepsPoint(t *testing.T) {
 	}
 	if back.Point != place.Point {
 		t.Fatalf("point round trip lost data: %+v", back.Point)
+	}
+}
+
+func TestNominatimLookup_CoalescesConcurrentRequests(t *testing.T) {
+	var hits int32
+	gate := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		<-gate
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(nominatimSearchFixture))
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewNominatimClient(NominatimOptions{
+		BaseURL:     server.URL,
+		UserAgent:   "travel-app-test/1.0",
+		MinInterval: time.Millisecond,
+	})
+
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p, err := client.Lookup(context.Background(), "5137 S Ellis Ave, Chicago")
+			if err != nil {
+				errs <- err
+				return
+			}
+			if p.HouseNumber != "5137" {
+				errs <- context.DeadlineExceeded
+			}
+		}()
+	}
+
+	// Give workers time to pile onto the in-flight call, then release it.
+	time.Sleep(30 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Fatalf("concurrent Lookup failed: %v", err)
+	}
+	if got := atomic.LoadInt32(&hits); got != 1 {
+		t.Fatalf("expected 1 coalesced upstream hit across %d workers, got %d", workers, got)
+	}
+}
+
+func TestNominatimLookup_LeaderCancellationDoesNotPoisonWaiter(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(nominatimSearchFixture))
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewNominatimClient(NominatimOptions{
+		BaseURL:     server.URL,
+		UserAgent:   "travel-app-test/1.0",
+		MinInterval: time.Millisecond,
+	})
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := client.Lookup(leaderCtx, "5137 S Ellis Ave, Chicago")
+		leaderDone <- err
+	}()
+
+	select {
+	case <-started:
+	case err := <-leaderDone:
+		t.Fatalf("leader returned before reaching server: %v", err)
+	}
+
+	waiterDone := make(chan error, 1)
+	go func() {
+		p, err := client.Lookup(context.Background(), "5137 S Ellis Ave, Chicago")
+		if err != nil {
+			waiterDone <- err
+			return
+		}
+		if p.HouseNumber != "5137" {
+			waiterDone <- context.DeadlineExceeded
+			return
+		}
+		waiterDone <- nil
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	cancelLeader()
+	if err := <-leaderDone; err == nil {
+		t.Fatal("expected canceled leader to return an error")
+	}
+
+	close(release)
+	if err := <-waiterDone; err != nil {
+		t.Fatalf("waiter should succeed even after leader canceled, got: %v", err)
 	}
 }

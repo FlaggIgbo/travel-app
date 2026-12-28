@@ -119,8 +119,8 @@ func (c *NominatimClient) Lookup(ctx context.Context, query string) (Place, erro
 	if p, ok := c.cache.get(key); ok {
 		return p, nil
 	}
-	return c.flights.do(ctx, key, func() (Place, error) {
-		results, err := c.search(ctx, q, 5)
+	return c.flights.do(ctx, key, func(workCtx context.Context) (Place, error) {
+		results, err := c.search(workCtx, q, 5)
 		if err != nil {
 			return Place{}, err
 		}

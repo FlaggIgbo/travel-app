@@ -154,7 +154,7 @@ type ExpandedScenarioSet struct {
 
 // ScenarioLegPlanning summarises door-to-door leg planning for the expanded set.
 type ScenarioLegPlanning struct {
-	Status  string   `json:"status"` // "ok" | "partial" | "skipped"
+	Status  string   `json:"status"` // "ok" | "partial" | "failed"
 	Planned int      `json:"planned"`
 	Failed  int      `json:"failed"`
 	Notes   []string `json:"notes,omitempty"`
@@ -547,7 +547,7 @@ func PrepareScenarioSearch(ctx context.Context, req ScenarioSearchRequest) (*Exp
 	}
 
 	if req.IncludeLegPlans {
-		if planner := defaultLegPlannerFactory(); planner != nil {
+		if planner := defaultLegPlannerFactory(ctx); planner != nil {
 			AttachScenarioLegPlans(ctx, expanded, planner)
 		}
 	}

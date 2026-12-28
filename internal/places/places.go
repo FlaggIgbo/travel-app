@@ -115,7 +115,9 @@ func (p Place) LodgingKind() string {
 	if kind := pick(typ, addr); kind != "" {
 		return kind
 	}
-	if class == "tourism" || class == "accommodation" {
+	// Only "accommodation" is unambiguously lodging; "tourism" also covers
+	// museums, attractions, artworks, and viewpoints.
+	if class == "accommodation" {
 		return "hotel"
 	}
 	if class == "building" {
@@ -226,9 +228,11 @@ func newPlaceFlightGroup() *placeFlightGroup {
 	return &placeFlightGroup{calls: make(map[string]*placeFlightCall)}
 }
 
-func (g *placeFlightGroup) do(ctx context.Context, key string, fn func() (Place, error)) (Place, error) {
+const placeFlightTimeout = 15 * time.Second
+
+func (g *placeFlightGroup) do(ctx context.Context, key string, fn func(context.Context) (Place, error)) (Place, error) {
 	if g == nil {
-		return fn()
+		return fn(ctx)
 	}
 	g.mu.Lock()
 	if call, ok := g.calls[key]; ok {
@@ -244,14 +248,29 @@ func (g *placeFlightGroup) do(ctx context.Context, key string, fn func() (Place,
 	g.calls[key] = call
 	g.mu.Unlock()
 
-	call.place, call.err = fn()
-	close(call.done)
+	// Run on a detached context with a hard ceiling so one canceled caller
+	// cannot poison other coalesced waiters, and always unblock waiters on panic.
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				call.err = fmt.Errorf("places: panic during lookup: %v", r)
+			}
+			close(call.done)
+			g.mu.Lock()
+			delete(g.calls, key)
+			g.mu.Unlock()
+		}()
+		workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), placeFlightTimeout)
+		defer cancel()
+		call.place, call.err = fn(workCtx)
+	}()
 
-	g.mu.Lock()
-	delete(g.calls, key)
-	g.mu.Unlock()
-
-	return call.place, call.err
+	select {
+	case <-call.done:
+		return call.place, call.err
+	case <-ctx.Done():
+		return Place{}, ctx.Err()
+	}
 }
 
 // formatCoord renders a coordinate pair for deep links.
