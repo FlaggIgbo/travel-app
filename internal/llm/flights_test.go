@@ -31,8 +31,8 @@ func TestExecuteLLMFlightSearchWithSearcher_PropagatesBagsToKayakURL(t *testing.
 		Origin:        "LGA",
 		Destination:   "MDW",
 		DepartureDate: depDate,
-		CarryOnBags:   1,
-		CheckedBags:   2,
+		CarryOnBags:   intPtr(1),
+		CheckedBags:   intPtr(2),
 	}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

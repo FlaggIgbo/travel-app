@@ -76,6 +76,10 @@
     cabinClass: string;
     tripType: string;
     directOnly: boolean;
+    // routeScope and defaultedFields let the UI label assumed criteria as assumptions
+    // rather than presenting them as stated preferences.
+    routeScope?: 'domestic' | 'international' | 'unknown' | '';
+    defaultedFields?: string[];
     rawPrompt?: string;
   }
 
@@ -93,7 +97,9 @@
   // Search form state (AI Trip Planner only; backend swaps from /flights/search to /scenarios/search in PR 1.2-1.3)
   let cabinClass = $state('Economy');
   let passengers = $state(1);
-  let bags = $state<'carryon' | '1checked' | '2checked'>('carryon');
+  // Bag preference: 'auto' sends no bag fields at all, letting the advisor apply its
+  // defaults (one carry-on; plus one checked suitcase on international routes).
+  let bags = $state<'auto' | 'carryon' | '1checked' | '2checked'>('auto');
   let naturalLanguagePrompt = $state('');
 
   // UI state
@@ -167,7 +173,7 @@
       tripType: intent?.tripType,
       cabinClass: intent?.cabinClass ?? cabinClass,
       passengers,
-      bags
+      bags: bags === 'auto' ? undefined : bags
     });
   }
 
@@ -529,8 +535,15 @@
           timezone: userTz,
           cabinClass,
           passengers,
-          carryOnBags: 1,
-          checkedBags: bags === '2checked' ? 2 : bags === '1checked' ? 1 : 0
+          // 'auto' omits bag fields so the server applies its defaults: one carry-on
+          // plus no checked bag domestically, one suitcase internationally.
+          ...(bags === 'carryon'
+            ? { carryOnBags: 1, checkedBags: 0 }
+            : bags === '1checked'
+              ? { carryOnBags: 1, checkedBags: 1 }
+              : bags === '2checked'
+                ? { carryOnBags: 1, checkedBags: 2 }
+                : {})
         },
         {
           onIntent: (intent) => {
@@ -893,6 +906,7 @@
             </select>
 
             <select bind:value={bags} class="select-pill" aria-label="Baggage">
+              <option value="auto">Automatic (1 carry-on, +1 suitcase international)</option>
               <option value="carryon">Carry-on only</option>
               <option value="1checked">1 checked bag</option>
               <option value="2checked">2 checked bags</option>
@@ -1145,6 +1159,16 @@
               {searchResponse.queryIntent.destination}{#if (searchResponse.queryIntent.destinationAirports?.length ?? 0) > 1}{' '}({searchResponse.queryIntent.destinationAirports?.join(', ')}){/if}
               ({searchResponse.queryIntent.cabinClass}{#if searchResponse.queryIntent.returnDate}{' · '}Round-trip{/if})
             </span>
+            {#if searchResponse.queryIntent.defaultedFields?.includes('checkedBags')}
+              <span
+                class="badge-source demo"
+                title="Assumed from your route. Pick a baggage option to override it."
+              >
+                {searchResponse.queryIntent.routeScope === 'international'
+                  ? '1 suitcase assumed'
+                  : 'Carry-on only assumed'}
+              </span>
+            {/if}
           </div>
           {#if searchResponse.sourceNote}
             <div class="source-note-row">
