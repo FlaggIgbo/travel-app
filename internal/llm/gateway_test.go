@@ -603,10 +603,265 @@ func TestGatewayProviders_ForwardMaxTokens(t *testing.T) {
 	if _, err := ol.Execute(context.Background(), GatewayRequest{Prompt: "hi"}); err != nil {
 		t.Fatalf("Ollama default Execute failed: %v", err)
 	}
-	if _, err := ol.Execute(context.Background(), GatewayRequest{Prompt: "hi", MaxTokens: 1536}); err != nil {
+	if _, err := ol.Execute(context.Background(), GatewayRequest{Prompt: "hi", MaxTokens: 2048}); err != nil {
 		t.Fatalf("Ollama custom Execute failed: %v", err)
 	}
-	if len(seenOllamaNumPredict) != 2 || seenOllamaNumPredict[0] != 512 || seenOllamaNumPredict[1] != 1536 {
-		t.Fatalf("expected Ollama num_predict [512 1536], got %v", seenOllamaNumPredict)
+	if len(seenOllamaNumPredict) != 2 || seenOllamaNumPredict[0] != 1536 || seenOllamaNumPredict[1] != 2048 {
+		t.Fatalf("expected Ollama num_predict [1536 2048], got %v", seenOllamaNumPredict)
+	}
+}
+
+func TestGeminiProvider_HeaderAuthNoKeyLeakAndSystemInstruction(t *testing.T) {
+	fakeKey := "AIzaSySecretKeyThatMustNeverLeakInURLsOrLogs"
+	var receivedURL string
+	var receivedKeyHeader string
+	var receivedBody struct {
+		Contents []struct {
+			Role  string `json:"role"`
+			Parts []struct {
+				Text string `json:"text"`
+			} `json:"parts"`
+		} `json:"contents"`
+		SystemInstruction struct {
+			Parts []struct {
+				Text string `json:"text"`
+			} `json:"parts"`
+		} `json:"systemInstruction"`
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedURL = r.URL.String()
+		receivedKeyHeader = r.Header.Get("x-goog-api-key")
+		_ = json.NewDecoder(r.Body).Decode(&receivedBody)
+
+		// Abruptly close connection to trigger transport-level network error
+		hj, ok := w.(http.Hijacker)
+		if ok {
+			conn, _, _ := hj.Hijack()
+			_ = conn.Close()
+			return
+		}
+		http.Error(w, "closed", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	origGem := geminiAPIBaseURL
+	geminiAPIBaseURL = srv.URL
+	t.Cleanup(func() { geminiAPIBaseURL = origGem })
+
+	gem := NewGeminiProvider(fakeKey, srv.Client())
+	_, err := gem.Execute(context.Background(), GatewayRequest{
+		SystemPrompt: "You are a test assistant.",
+		Prompt:       "Where is ORD?",
+	})
+	if err == nil {
+		t.Fatal("expected transport error from closed connection, got nil")
+	}
+
+	// 1. Secret key must NOT be in the request URL or query params
+	if strings.Contains(receivedURL, "key=") || strings.Contains(receivedURL, fakeKey) {
+		t.Errorf("URL contained secret key: %s", receivedURL)
+	}
+
+	// 2. Secret key must be sent in x-goog-api-key header
+	if receivedKeyHeader != fakeKey {
+		t.Errorf("expected x-goog-api-key header %q, got %q", fakeKey, receivedKeyHeader)
+	}
+
+	// 3. Transport error string must not leak the secret key
+	if strings.Contains(err.Error(), fakeKey) {
+		t.Errorf("error string leaked secret key: %v", err)
+	}
+
+	// 4. System prompt must be placed in systemInstruction, not inside contents
+	if len(receivedBody.SystemInstruction.Parts) == 0 || receivedBody.SystemInstruction.Parts[0].Text != "You are a test assistant." {
+		t.Errorf("expected SystemInstruction to contain system prompt, got: %+v", receivedBody.SystemInstruction)
+	}
+	if len(receivedBody.Contents) > 0 && len(receivedBody.Contents[0].Parts) > 0 {
+		if receivedBody.Contents[0].Parts[0].Text != "Where is ORD?" {
+			t.Errorf("expected user contents to only contain user prompt, got: %+v", receivedBody.Contents[0].Parts)
+		}
+	}
+}
+
+type hangingProvider struct {
+	calls int
+}
+
+func (h *hangingProvider) Name() string       { return "hanging-gemini" }
+func (h *hangingProvider) Model() string      { return "gemini-flash" }
+func (h *hangingProvider) EngineName() string { return "gemini-flash" }
+func (h *hangingProvider) Execute(ctx context.Context, req GatewayRequest) (*ProviderResult, error) {
+	h.calls++
+	return nil, context.DeadlineExceeded
+}
+
+func TestGateway_TimeoutFallsBackImmediatelyWithoutRetrying(t *testing.T) {
+	hanging := &hangingProvider{}
+	fallback := &staticMockProvider{
+		name:  "ollama",
+		model: "gemma4",
+		handler: func(attempt int) (*ProviderResult, error) {
+			return &ProviderResult{
+				Content:      `{"status":"ok"}`,
+				PromptTokens: 10,
+				OutputTokens: 10,
+				TotalTokens:  20,
+			}, nil
+		},
+	}
+
+	gw := NewGateway(
+		WithProviders(hanging, fallback),
+		WithRetryBackoff(10*time.Millisecond),
+	)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	resp, err := gw.Execute(ctx, GatewayRequest{
+		Prompt:  "test",
+		Timeout: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("expected fallback to succeed, got error: %v", err)
+	}
+	if resp.Provider != "ollama" {
+		t.Errorf("expected response from fallback provider 'ollama', got: %s", resp.Provider)
+	}
+	// Hanging provider must only be called once: no retry on timeout!
+	if hanging.calls != 1 {
+		t.Errorf("expected hanging provider to be called exactly 1 time, got %d", hanging.calls)
+	}
+}
+
+func TestGateway_RecordsUsageEvenWhenSchemaValidationFails(t *testing.T) {
+	recorder := &mockUsageRecorder{}
+	invalidSchemaProvider := &staticMockProvider{
+		name:  "gemini",
+		model: "gemini-3.5-flash-lite",
+		handler: func(attempt int) (*ProviderResult, error) {
+			return &ProviderResult{
+				Content:      `{"wrong_field": "val"}`, // Missing required "target"
+				PromptTokens: 100,
+				OutputTokens: 50,
+				TotalTokens:  150,
+			}, nil
+		},
+	}
+	fallbackProvider := &staticMockProvider{
+		name:  "ollama",
+		model: "gemma4",
+		handler: func(attempt int) (*ProviderResult, error) {
+			return &ProviderResult{
+				Content:      `{"target": "valid"}`,
+				PromptTokens: 100,
+				OutputTokens: 30,
+				TotalTokens:  130,
+			}, nil
+		},
+	}
+
+	schema := &JSONSchema{
+		Type:       "object",
+		Properties: map[string]Property{"target": {Type: "string"}},
+		Required:   []string{"target"},
+	}
+
+	gw := NewGateway(
+		WithProviders(invalidSchemaProvider, fallbackProvider),
+		WithUsageRecorder(recorder),
+		WithRetryBackoff(5*time.Millisecond),
+	)
+
+	resp, err := gw.Execute(context.Background(), GatewayRequest{
+		ChatSessionID: "sess-usage-test",
+		Prompt:        "test prompt",
+		Schema:        schema,
+	})
+	if err != nil {
+		t.Fatalf("expected fallback to succeed, got %v", err)
+	}
+	if resp.Provider != "ollama" {
+		t.Fatalf("expected ollama provider, got %s", resp.Provider)
+	}
+
+	// Usage must be recorded for BOTH the failed Gemini attempt and the successful Ollama attempt
+	if len(recorder.records) < 2 {
+		t.Fatalf("expected at least 2 usage records (one per completed LLM reply), got %d: %+v", len(recorder.records), recorder.records)
+	}
+	if recorder.records[0].SessionID != "sess-usage-test" {
+		t.Errorf("expected session sess-usage-test, got %s", recorder.records[0].SessionID)
+	}
+}
+
+func TestJSONSchema_EnforcesEnumAndPrimitiveTypes(t *testing.T) {
+	schema := &JSONSchema{
+		Type: "object",
+		Properties: map[string]Property{
+			"cabin": {Type: "string", Enum: []string{"Economy", "Business"}},
+			"price": {Type: "number"},
+			"stops": {Type: "integer"},
+			"valid": {Type: "boolean"},
+			"tags":  {Type: "array", Items: &Property{Type: "string"}},
+		},
+		Required: []string{"cabin", "price"},
+	}
+
+	// Valid payload
+	validJSON := []byte(`{"cabin":"Economy","price":250.5,"stops":1,"valid":true,"tags":["cheap"]}`)
+	if err := schema.Validate(validJSON); err != nil {
+		t.Fatalf("expected valid payload to pass, got: %v", err)
+	}
+
+	// Invalid Enum
+	invalidEnumJSON := []byte(`{"cabin":"First","price":250.5}`)
+	if err := schema.Validate(invalidEnumJSON); err == nil || !strings.Contains(err.Error(), "not in enum") {
+		t.Errorf("expected enum validation error, got: %v", err)
+	}
+
+	// Invalid number (passed string)
+	invalidNumberJSON := []byte(`{"cabin":"Economy","price":"250.5"}`)
+	if err := schema.Validate(invalidNumberJSON); err == nil || !strings.Contains(err.Error(), "must be a number") {
+		t.Errorf("expected number validation error, got: %v", err)
+	}
+
+	// Invalid integer (passed float)
+	invalidIntegerJSON := []byte(`{"cabin":"Economy","price":250.5,"stops":1.5}`)
+	if err := schema.Validate(invalidIntegerJSON); err == nil || !strings.Contains(err.Error(), "must be an integer") {
+		t.Errorf("expected integer validation error, got: %v", err)
+	}
+
+	// Invalid array element
+	invalidArrayJSON := []byte(`{"cabin":"Economy","price":250.5,"tags":[123]}`)
+	if err := schema.Validate(invalidArrayJSON); err == nil || !strings.Contains(err.Error(), "must be a string") {
+		t.Errorf("expected array element type error, got: %v", err)
+	}
+}
+
+func TestGateway_ContextInjectionOverridesDefault(t *testing.T) {
+	customProvider := &staticMockProvider{
+		name:  "custom-injected",
+		model: "mock",
+		handler: func(attempt int) (*ProviderResult, error) {
+			return &ProviderResult{
+				Content:      `{"result": true}`,
+				PromptTokens: 5,
+				OutputTokens: 5,
+				TotalTokens:  10,
+			}, nil
+		},
+	}
+	customGW := NewGateway(WithProviders(customProvider))
+
+	ctx := WithGateway(context.Background(), customGW)
+	extracted := GatewayFromContext(ctx)
+	if extracted != customGW {
+		t.Fatalf("expected GatewayFromContext to return custom injected gateway")
+	}
+
+	// Default fallback when context has none
+	if GatewayFromContext(context.Background()) == nil {
+		t.Fatalf("expected default gateway when none in context")
 	}
 }

@@ -47,8 +47,8 @@ var confirmationSchema = &JSONSchema{
 	Type:        "object",
 	Description: "Extracted travel reservation details from confirmation documents",
 	Properties: map[string]Property{
-		"type":             {Type: "string", Description: "flight|train|bus|hotel|airbnb|homestay"},
-		"tripType":         {Type: "string", Description: "oneway|roundtrip|multicity"},
+		"type":             {Type: "string", Description: "flight|train|bus|hotel|airbnb|homestay", Enum: []string{"flight", "train", "bus", "hotel", "airbnb", "homestay"}},
+		"tripType":         {Type: "string", Description: "oneway|roundtrip|multicity", Enum: []string{"", "oneway", "roundtrip", "multicity"}},
 		"confirmationCode": {Type: "string", Description: "Confirmation code or record locator"},
 		"carrier":          {Type: "string", Description: "Carrier or airline name"},
 		"vehicleNumber":    {Type: "string", Description: "Flight number, train number, or vehicle number"},
@@ -59,12 +59,12 @@ var confirmationSchema = &JSONSchema{
 		"departureTime":    {Type: "string", Description: "YYYY-MM-DD HH:MM (24-hour local time)"},
 		"arrivalTime":      {Type: "string", Description: "YYYY-MM-DD HH:MM (24-hour local time)"},
 		"seat":             {Type: "string", Description: "Seat assignment"},
-		"cabinClass":       {Type: "string", Description: "Economy|Premium Economy|Business|First"},
+		"cabinClass":       {Type: "string", Description: "Economy|Premium Economy|Business|First", Enum: []string{"", "Economy", "Premium Economy", "Business", "First"}},
 		"bookingClass":     {Type: "string", Description: "1-letter fare code like Q, Y, J"},
 		"passengerName":    {Type: "string", Description: "Passenger full name"},
 		"price":            {Type: "number", Description: "Total reservation price"},
 		"currency":         {Type: "string", Description: "Currency code e.g. USD"},
-		"status":           {Type: "string", Description: "confirmed|cancelled|pending"},
+		"status":           {Type: "string", Description: "confirmed|cancelled|pending", Enum: []string{"", "confirmed", "cancelled", "pending"}},
 		"notes":            {Type: "string", Description: "Ticket number or notes"},
 	},
 	Required: []string{
@@ -76,6 +76,11 @@ var confirmationSchema = &JSONSchema{
 	},
 }
 
+const (
+	confirmationPDFParseBudget    = 45 * time.Second
+	confirmationPDFAttemptTimeout = 20 * time.Second
+)
+
 // ParseConfirmationPDF extracts travel booking details from a PDF confirmation using the LLM gateway.
 // Fallback order:
 //   - Production: Gemini multimodal (PDF bytes) -> Ollama Cloud (PDF text) -> Pure-Go deterministic parser
@@ -85,14 +90,21 @@ func ParseConfirmationPDF(ctx context.Context, pdfBytes []byte, filename string)
 		return nil, errors.New("empty PDF payload")
 	}
 
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, confirmationPDFParseBudget)
+		defer cancel()
+	}
+
 	extractedText := ExtractPDFText(pdfBytes)
 
-	gw := DefaultGateway()
+	gw := GatewayFromContext(ctx)
 	req := GatewayRequest{
 		SystemPrompt: confirmationSystemPrompt,
 		Prompt:       extractedText,
 		PDFData:      pdfBytes,
 		Schema:       confirmationSchema,
+		Timeout:      confirmationPDFAttemptTimeout,
 	}
 
 	resp, err := gw.Execute(ctx, req)
@@ -160,24 +172,6 @@ func resolveGeminiModel() string {
 
 var geminiAPIBaseURL = "https://generativelanguage.googleapis.com/v1beta/models"
 
-func parseWithGeminiPDF(ctx context.Context, apiKey string, pdfBytes []byte) (*ParsedConfirmation, string, error) {
-	p := NewGeminiProvider(apiKey, nil)
-	res, err := p.Execute(ctx, GatewayRequest{
-		SystemPrompt: confirmationSystemPrompt,
-		PDFData:      pdfBytes,
-		Schema:       confirmationSchema,
-	})
-	if err != nil {
-		return nil, p.Model(), err
-	}
-	var out ParsedConfirmation
-	cleaned := []byte(stripJSONFences(res.Content))
-	if err := json.Unmarshal(cleaned, &out); err != nil {
-		return nil, p.Model(), err
-	}
-	return &out, p.Model(), nil
-}
-
 type ollamaConfig struct {
 	baseURL string
 	apiKey  string
@@ -210,24 +204,6 @@ func resolveOllamaConfig() ollamaConfig {
 		apiKey:  apiKey,
 		model:   model,
 	}
-}
-
-func parseWithOllamaText(ctx context.Context, text string) (*ParsedConfirmation, string, error) {
-	p := NewOllamaProvider(nil)
-	res, err := p.Execute(ctx, GatewayRequest{
-		SystemPrompt: confirmationSystemPrompt,
-		Prompt:       text,
-		Schema:       confirmationSchema,
-	})
-	if err != nil {
-		return nil, p.Model(), err
-	}
-	var out ParsedConfirmation
-	cleaned := []byte(stripJSONFences(res.Content))
-	if err := json.Unmarshal(cleaned, &out); err != nil {
-		return nil, p.Model(), err
-	}
-	return &out, p.Model(), nil
 }
 
 func stripJSONFences(s string) string {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -71,6 +72,26 @@ func SetDefaultGateway(gw Gateway) {
 	defaultGatewayMu.Lock()
 	globalDefaultGateway = gw
 	defaultGatewayMu.Unlock()
+}
+
+type gatewayContextKey struct{}
+
+// WithGateway attaches a Gateway to ctx.
+func WithGateway(ctx context.Context, gw Gateway) context.Context {
+	if gw == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, gatewayContextKey{}, gw)
+}
+
+// GatewayFromContext returns the Gateway attached to ctx, or DefaultGateway() if none.
+func GatewayFromContext(ctx context.Context) Gateway {
+	if ctx != nil {
+		if gw, ok := ctx.Value(gatewayContextKey{}).(Gateway); ok && gw != nil {
+			return gw
+		}
+	}
+	return DefaultGateway()
 }
 
 // DefaultGateway returns the shared Gateway instance.
@@ -241,34 +262,85 @@ func validateObjectFields(prefix string, obj map[string]any, props map[string]Pr
 			fieldPath = prefix + "." + field
 		}
 		switch strings.ToLower(prop.Type) {
-		case "object":
-			if len(prop.Properties) > 0 || len(prop.Required) > 0 {
-				child, ok := val.(map[string]any)
-				if !ok {
-					return fmt.Errorf("%w: field %s must be an object", ErrSchemaValidation, fieldPath)
+		case "string":
+			s, ok := val.(string)
+			if !ok {
+				return fmt.Errorf("%w: field %s must be a string", ErrSchemaValidation, fieldPath)
+			}
+			if len(prop.Enum) > 0 {
+				matched := false
+				for _, allowed := range prop.Enum {
+					if s == allowed {
+						matched = true
+						break
+					}
 				}
+				if !matched {
+					return fmt.Errorf("%w: field %s value %q not in enum %v", ErrSchemaValidation, fieldPath, s, prop.Enum)
+				}
+			}
+		case "number":
+			if _, ok := val.(float64); !ok {
+				return fmt.Errorf("%w: field %s must be a number", ErrSchemaValidation, fieldPath)
+			}
+		case "integer":
+			f, ok := val.(float64)
+			if !ok || f != math.Trunc(f) {
+				return fmt.Errorf("%w: field %s must be an integer", ErrSchemaValidation, fieldPath)
+			}
+		case "boolean":
+			if _, ok := val.(bool); !ok {
+				return fmt.Errorf("%w: field %s must be a boolean", ErrSchemaValidation, fieldPath)
+			}
+		case "object":
+			child, ok := val.(map[string]any)
+			if !ok {
+				return fmt.Errorf("%w: field %s must be an object", ErrSchemaValidation, fieldPath)
+			}
+			if len(prop.Properties) > 0 || len(prop.Required) > 0 {
 				if err := validateObjectFields(fieldPath, child, prop.Properties, prop.Required); err != nil {
 					return err
 				}
 			}
 		case "array":
-			if prop.Items != nil && strings.EqualFold(prop.Items.Type, "object") &&
-				(len(prop.Items.Properties) > 0 || len(prop.Items.Required) > 0) {
-				arr, ok := val.([]any)
-				if !ok {
-					return fmt.Errorf("%w: field %s must be an array", ErrSchemaValidation, fieldPath)
-				}
+			arr, ok := val.([]any)
+			if !ok {
+				return fmt.Errorf("%w: field %s must be an array", ErrSchemaValidation, fieldPath)
+			}
+			if prop.Items != nil {
 				for idx, elem := range arr {
 					if elem == nil {
 						continue
 					}
-					child, ok := elem.(map[string]any)
-					if !ok {
-						return fmt.Errorf("%w: field %s[%d] must be an object", ErrSchemaValidation, fieldPath, idx)
-					}
 					itemPath := fmt.Sprintf("%s[%d]", fieldPath, idx)
-					if err := validateObjectFields(itemPath, child, prop.Items.Properties, prop.Items.Required); err != nil {
-						return err
+					switch strings.ToLower(prop.Items.Type) {
+					case "string":
+						if _, ok := elem.(string); !ok {
+							return fmt.Errorf("%w: field %s must be a string", ErrSchemaValidation, itemPath)
+						}
+					case "number":
+						if _, ok := elem.(float64); !ok {
+							return fmt.Errorf("%w: field %s must be a number", ErrSchemaValidation, itemPath)
+						}
+					case "integer":
+						f, ok := elem.(float64)
+						if !ok || f != math.Trunc(f) {
+							return fmt.Errorf("%w: field %s must be an integer", ErrSchemaValidation, itemPath)
+						}
+					case "boolean":
+						if _, ok := elem.(bool); !ok {
+							return fmt.Errorf("%w: field %s must be a boolean", ErrSchemaValidation, itemPath)
+						}
+					case "object":
+						child, ok := elem.(map[string]any)
+						if !ok {
+							return fmt.Errorf("%w: field %s must be an object", ErrSchemaValidation, itemPath)
+						}
+						if len(prop.Items.Properties) > 0 || len(prop.Items.Required) > 0 {
+							if err := validateObjectFields(itemPath, child, prop.Items.Properties, prop.Items.Required); err != nil {
+								return err
+							}
+						}
 					}
 				}
 			}
@@ -333,9 +405,28 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, strings.TrimSpace(e.Body))
 }
 
-// isTemporaryError reports whether an error is transient and should be retried.
-func isTemporaryError(err error) bool {
+// isTimeoutError reports whether an error was caused by a deadline or timeout.
+// Timeouts must not be retried on the same provider so alternate providers can use
+// the remaining overall budget.
+func isTimeoutError(err error) bool {
 	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "timeout") || strings.Contains(msg, "deadline exceeded")
+}
+
+// isTemporaryError reports whether an error is transient and should be retried.
+// Timeouts are excluded from retryable errors so fallbacks can execute before budget expires.
+func isTemporaryError(err error) bool {
+	if err == nil || isTimeoutError(err) {
 		return false
 	}
 	var httpErr *HTTPError
@@ -352,7 +443,7 @@ func isTemporaryError(err error) bool {
 		}
 	}
 	var netErr net.Error
-	if errors.As(err, &netErr) && (netErr.Timeout() || netErr.Temporary()) {
+	if errors.As(err, &netErr) && netErr.Temporary() {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
@@ -360,8 +451,6 @@ func isTemporaryError(err error) bool {
 		strings.Contains(msg, "503") ||
 		strings.Contains(msg, "429") ||
 		strings.Contains(msg, "502") ||
-		strings.Contains(msg, "504") ||
-		strings.Contains(msg, "timeout") ||
 		strings.Contains(msg, "connection reset") ||
 		strings.Contains(msg, "connection refused") ||
 		strings.Contains(msg, "eof") {
@@ -450,6 +539,40 @@ func (g *gatewayImpl) resolveProviders(req GatewayRequest) []Provider {
 	return providers
 }
 
+func (g *gatewayImpl) recordAttemptUsage(ctx context.Context, sessionID string, p Provider, prompt string, res *ProviderResult) (tokensUsed, promptTokens, outputTokens int, cost float64) {
+	if res == nil {
+		return 0, 0, 0, 0
+	}
+	tokensUsed = res.TotalTokens
+	promptTokens = res.PromptTokens
+	outputTokens = res.OutputTokens
+	if tokensUsed <= 0 {
+		if promptTokens > 0 || outputTokens > 0 {
+			tokensUsed = promptTokens + outputTokens
+		} else {
+			promptTokens = len(prompt) / 4
+			outputTokens = len(res.Content) / 4
+			tokensUsed = promptTokens + outputTokens
+		}
+	}
+
+	cost = calculateEstimatedCost(p.Name(), p.Model(), promptTokens, outputTokens)
+
+	recorder := g.usageRecorder
+	if recorder == nil {
+		recorder = getUsageRecorder()
+	}
+	if recorder != nil {
+		if recErr := recorder.RecordLLMUsage(ctx, sessionID, tokensUsed, cost); recErr != nil {
+			telemetry.Log("warn", "gateway.usage_record_failed", map[string]any{
+				"error":           recErr.Error(),
+				"chat_session_id": sessionID,
+			})
+		}
+	}
+	return tokensUsed, promptTokens, outputTokens, cost
+}
+
 // Execute handles schema enforcement, timeouts, retries, fallbacks, Axiom logging, and token recording.
 func (g *gatewayImpl) Execute(ctx context.Context, req GatewayRequest) (*GatewayResponse, error) {
 	startTime := time.Now()
@@ -475,83 +598,58 @@ func (g *gatewayImpl) Execute(ctx context.Context, req GatewayRequest) (*Gateway
 	var lastErr error
 	for i, provider := range providers {
 		res, retries, err := g.executeProviderWithRetry(ctx, provider, req)
-		if err == nil && res != nil {
-			cleanedJSON := []byte(stripJSONFences(res.Content))
+		if res != nil {
+			// Record every billed attempt that generated tokens/output, even if schema validation
+			// subsequently fails and triggers a fallback.
+			tokensUsed, promptTokens, outputTokens, cost := g.recordAttemptUsage(ctx, chatSessionID, provider, req.Prompt, res)
 
-			// Schema enforcement check
-			if req.Schema != nil {
-				if valErr := req.Schema.Validate(cleanedJSON); valErr != nil {
-					lastErr = fmt.Errorf("provider %s failed schema validation: %w", provider.Name(), valErr)
-					telemetry.Log("error", "gateway.schema_error", map[string]any{
-						"provider":        provider.Name(),
-						"model":           provider.Model(),
-						"error":           valErr.Error(),
-						"chat_session_id": chatSessionID,
-					})
-					continue // Fall back to next provider
+			if err == nil {
+				cleanedJSON := []byte(stripJSONFences(res.Content))
+
+				// Schema enforcement check
+				if req.Schema != nil {
+					if valErr := req.Schema.Validate(cleanedJSON); valErr != nil {
+						lastErr = fmt.Errorf("provider %s failed schema validation: %w", provider.Name(), valErr)
+						telemetry.Log("error", "gateway.schema_error", map[string]any{
+							"provider":        provider.Name(),
+							"model":           provider.Model(),
+							"error":           valErr.Error(),
+							"chat_session_id": chatSessionID,
+						})
+						continue // Fall back to next provider
+					}
 				}
-			}
 
-			// Token tracking
-			tokensUsed := res.TotalTokens
-			promptTokens := res.PromptTokens
-			outputTokens := res.OutputTokens
-			if tokensUsed <= 0 {
-				if promptTokens > 0 || outputTokens > 0 {
-					tokensUsed = promptTokens + outputTokens
-				} else {
-					promptTokens = len(req.Prompt) / 4
-					outputTokens = len(res.Content) / 4
-					tokensUsed = promptTokens + outputTokens
+				duration := time.Since(startTime)
+				resp := &GatewayResponse{
+					RawJSON:       cleanedJSON,
+					Provider:      provider.Name(),
+					Model:         provider.Model(),
+					Engine:        provider.EngineName(),
+					TokensUsed:    tokensUsed,
+					PromptTokens:  promptTokens,
+					OutputTokens:  outputTokens,
+					EstimatedCost: cost,
+					Duration:      duration,
+					Retries:       retries,
 				}
+
+				// Log to Axiom
+				telemetry.Log("info", "gateway.request", map[string]any{
+					"provider":        resp.Provider,
+					"model":           resp.Model,
+					"parser_engine":   resp.Engine,
+					"tokens_used":     resp.TokensUsed,
+					"prompt_tokens":   resp.PromptTokens,
+					"output_tokens":   resp.OutputTokens,
+					"estimated_cost":  resp.EstimatedCost,
+					"duration_ms":     duration.Milliseconds(),
+					"retries":         resp.Retries,
+					"chat_session_id": chatSessionID,
+				})
+
+				return resp, nil
 			}
-
-			// Cost estimation
-			cost := calculateEstimatedCost(provider.Name(), provider.Model(), promptTokens, outputTokens)
-			duration := time.Since(startTime)
-
-			resp := &GatewayResponse{
-				RawJSON:       cleanedJSON,
-				Provider:      provider.Name(),
-				Model:         provider.Model(),
-				Engine:        provider.EngineName(),
-				TokensUsed:    tokensUsed,
-				PromptTokens:  promptTokens,
-				OutputTokens:  outputTokens,
-				EstimatedCost: cost,
-				Duration:      duration,
-				Retries:       retries,
-			}
-
-			// Log to Axiom
-			telemetry.Log("info", "gateway.request", map[string]any{
-				"provider":        resp.Provider,
-				"model":           resp.Model,
-				"parser_engine":   resp.Engine,
-				"tokens_used":     resp.TokensUsed,
-				"prompt_tokens":   resp.PromptTokens,
-				"output_tokens":   resp.OutputTokens,
-				"estimated_cost":  resp.EstimatedCost,
-				"duration_ms":     duration.Milliseconds(),
-				"retries":         resp.Retries,
-				"chat_session_id": chatSessionID,
-			})
-
-			// Record to Turso / SQLite table
-			recorder := g.usageRecorder
-			if recorder == nil {
-				recorder = getUsageRecorder()
-			}
-			if recorder != nil {
-				if recErr := recorder.RecordLLMUsage(ctx, chatSessionID, tokensUsed, cost); recErr != nil {
-					telemetry.Log("warn", "gateway.usage_record_failed", map[string]any{
-						"error":           recErr.Error(),
-						"chat_session_id": chatSessionID,
-					})
-				}
-			}
-
-			return resp, nil
 		}
 
 		if err == nil {
@@ -610,6 +708,13 @@ func (g *gatewayImpl) executeProviderWithRetry(ctx context.Context, p Provider, 
 		}
 
 		lastErr = err
+
+		// Timeouts must not be retried on the same provider; fail fast so remaining
+		// deadline budget can be used by fallback providers.
+		if isTimeoutError(err) {
+			return nil, retries, err
+		}
+
 		if !isTemporaryError(err) {
 			// Permanent client/auth error: do not retry
 			return nil, retries, err
@@ -678,23 +783,20 @@ func (p *GeminiProvider) EngineName() string {
 
 func (p *GeminiProvider) Execute(ctx context.Context, req GatewayRequest) (*ProviderResult, error) {
 	model := p.Model()
-	endpoint := fmt.Sprintf("%s/%s:generateContent?key=%s", strings.TrimRight(geminiAPIBaseURL, "/"), model, p.apiKey)
+	endpoint := fmt.Sprintf("%s/%s:generateContent", strings.TrimRight(geminiAPIBaseURL, "/"), model)
 
-	var parts []map[string]any
-	if req.SystemPrompt != "" {
-		parts = append(parts, map[string]any{"text": req.SystemPrompt})
-	}
+	var userParts []map[string]any
 	if len(req.PDFData) > 0 {
 		// Multimodal path: Gemini reads the raw PDF, so the extracted text would only
 		// duplicate tokens. Only send the prompt text when there is no PDF payload.
-		parts = append(parts, map[string]any{
+		userParts = append(userParts, map[string]any{
 			"inlineData": map[string]string{
 				"mimeType": "application/pdf",
 				"data":     base64.StdEncoding.EncodeToString(req.PDFData),
 			},
 		})
 	} else if req.Prompt != "" {
-		parts = append(parts, map[string]any{"text": req.Prompt})
+		userParts = append(userParts, map[string]any{"text": req.Prompt})
 	}
 
 	generationConfig := map[string]any{
@@ -712,10 +814,20 @@ func (p *GeminiProvider) Execute(ctx context.Context, req GatewayRequest) (*Prov
 		"contents": []map[string]any{
 			{
 				"role":  "user",
-				"parts": parts,
+				"parts": userParts,
 			},
 		},
 		"generationConfig": generationConfig,
+	}
+
+	// Instructions are isolated in systemInstruction rather than sharing the user role,
+	// reducing prompt injection surface from untrusted PDF and user prompts.
+	if req.SystemPrompt != "" {
+		reqBody["systemInstruction"] = map[string]any{
+			"parts": []map[string]any{
+				{"text": req.SystemPrompt},
+			},
+		}
 	}
 
 	raw, err := json.Marshal(reqBody)
@@ -735,6 +847,9 @@ func (p *GeminiProvider) Execute(ctx context.Context, req GatewayRequest) (*Prov
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	if p.apiKey != "" {
+		httpReq.Header.Set("x-goog-api-key", p.apiKey)
+	}
 
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
@@ -811,8 +926,14 @@ func (p *OllamaProvider) Execute(ctx context.Context, req GatewayRequest) (*Prov
 	if text == "" && len(req.PDFData) > 0 {
 		text = ExtractPDFText(req.PDFData)
 	}
-	if len(text) > 8000 {
-		text = text[:8000]
+	const maxOllamaInputChars = 24000
+	if len(text) > maxOllamaInputChars {
+		telemetry.Log("warn", "gateway.ollama.input_truncated", map[string]any{
+			"original_chars":  len(text),
+			"truncated_to":    maxOllamaInputChars,
+			"chat_session_id": req.ChatSessionID,
+		})
+		text = text[:maxOllamaInputChars]
 	}
 
 	var messages []map[string]string
@@ -834,7 +955,7 @@ func (p *OllamaProvider) Execute(ctx context.Context, req GatewayRequest) (*Prov
 
 	numPredict := req.MaxTokens
 	if numPredict <= 0 {
-		numPredict = 512
+		numPredict = 1536
 	}
 
 	reqBody := map[string]any{

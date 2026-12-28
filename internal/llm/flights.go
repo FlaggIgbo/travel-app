@@ -362,7 +362,7 @@ func ParseNaturalLanguagePrompt(ctx context.Context, prompt string) (*FlightSear
 // provider cannot be reached, or ErrLLMInvalidOutput when the output cannot be decoded.
 func parsePromptWithGateway(ctx context.Context, prompt string, refTime time.Time, tzName string) (*FlightSearchIntent, error) {
 	sessionID := chatSessionIDFromContext(ctx)
-	gw := DefaultGateway()
+	gw := GatewayFromContext(ctx)
 
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc

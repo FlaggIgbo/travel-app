@@ -75,6 +75,10 @@ func Run() {
 	router := gin.Default()
 	router.Use(axiomClient.GinMiddleware())
 
+	// Build LLM gateway once at startup and inject into API struct
+	llmGateway := llm.NewGateway(llm.WithUsageRecorder(database))
+	llm.SetDefaultGateway(llmGateway)
+
 	// Setup API endpoints
 	fcClient := flightclaw.NewClient(os.Getenv("FLIGHTCLAW_MCP_URL"), nil)
 	objectStore := storage.NewClient(storage.ConfigFromEnv("."))
@@ -86,6 +90,7 @@ func Run() {
 		OAuth:      oauthConfig,
 		FlightClaw: fcClient,
 		Storage:    objectStore,
+		Gateway:    llmGateway,
 	}
 
 	// Public endpoints (Flight Search, Travel Data Lookup & OAuth Auth)
