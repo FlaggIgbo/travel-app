@@ -25,6 +25,16 @@ func (a *API) LLMScenarioSearch(c *gin.Context) {
 	}
 
 	ctx := llm.WithKVStore(c.Request.Context(), a.kvStore())
+	if a.Geocoder != nil || a.Stays != nil {
+		defaults := llm.DefaultLegPlannerDeps()
+		if a.Geocoder != nil {
+			defaults.Geocoder = a.Geocoder
+		}
+		if a.Stays != nil {
+			defaults.Rates = a.Stays
+		}
+		ctx = llm.WithLegPlannerDeps(ctx, defaults)
+	}
 	if user, ok := currentUser(c); ok && user != nil && user.ID != "" {
 		ctx = llm.WithChatSessionID(ctx, "scenario-search:"+user.ID)
 	}

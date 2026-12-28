@@ -14,7 +14,9 @@ import (
 	"travel-app/internal/db"
 	"travel-app/internal/flightclaw"
 	"travel-app/internal/llm"
+	"travel-app/internal/places"
 	"travel-app/internal/session"
+	"travel-app/internal/stays"
 	"travel-app/internal/storage"
 	"travel-app/internal/traveldata"
 )
@@ -282,6 +284,8 @@ type API struct {
 	OAuth      *OAuthConfig
 	FlightClaw *flightclaw.Client
 	Storage    storage.Store
+	Geocoder   places.Geocoder
+	Stays      stays.Provider
 }
 
 // Healthz handles GET /healthz as a dependency-free liveness check.
