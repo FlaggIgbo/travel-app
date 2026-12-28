@@ -302,18 +302,57 @@ func (c *XoteloClient) Rate(ctx context.Context, req RateRequest) Quote {
 }
 
 func (c *XoteloClient) resolveHotelKeyCached(ctx context.Context, name, cityHint string) (string, error) {
-	k := strings.ToLower(strings.TrimSpace(name)) + "|" + strings.ToLower(strings.TrimSpace(cityHint))
+	searchName, derivedCity := extractPropertySearchQuery(name, cityHint)
+	k := strings.ToLower(strings.TrimSpace(searchName)) + "|" + strings.ToLower(strings.TrimSpace(derivedCity))
 	if key, ok := c.cachedKey(k); ok {
 		return key, nil
 	}
 	return c.keyFlights.do(ctx, k, func(workCtx context.Context) (string, error) {
-		key, err := c.resolveHotelKey(workCtx, name, cityHint)
+		key, err := c.resolveHotelKey(workCtx, searchName, derivedCity)
 		if err != nil {
 			return "", err
 		}
 		c.storeKey(k, key)
 		return key, nil
 	})
+}
+
+// extractPropertySearchQuery splits combined "Property Name, Street Address, City"
+// strings (e.g. "The Cedar, 12-34 45th Ave, Forest Hills") into the property
+// name for hotel search ("The Cedar") and a fallback city hint ("Forest Hills").
+func extractPropertySearchQuery(rawName, cityHint string) (string, string) {
+	trimmed := strings.TrimSpace(rawName)
+	city := strings.TrimSpace(cityHint)
+	parts := strings.Split(trimmed, ",")
+	if len(parts) < 2 {
+		return trimmed, city
+	}
+	first := strings.TrimSpace(parts[0])
+	second := strings.TrimSpace(parts[1])
+	if first == "" || startsWithHouseNumber(first) || !startsWithHouseNumber(second) {
+		return trimmed, city
+	}
+	if city == "" && len(parts) >= 3 {
+		city = strings.TrimSpace(parts[len(parts)-1])
+	}
+	return first, city
+}
+
+func startsWithHouseNumber(s string) bool {
+	fields := strings.Fields(strings.TrimSpace(s))
+	if len(fields) == 0 {
+		return false
+	}
+	tok := strings.Trim(fields[0], "#,")
+	if tok == "" {
+		return false
+	}
+	for _, r := range tok {
+		if (r < '0' || r > '9') && r != '-' {
+			return false
+		}
+	}
+	return tok[0] >= '0' && tok[0] <= '9'
 }
 
 func (c *XoteloClient) resolveHotelKey(ctx context.Context, name, cityHint string) (string, error) {

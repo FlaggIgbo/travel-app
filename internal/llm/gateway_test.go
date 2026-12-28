@@ -545,10 +545,10 @@ func TestJSONSchema_NestedObjectAndArrayValidationAndConversion(t *testing.T) {
 	if err := nestedSchema.Validate([]byte(`{"origin":{"cityHint":"Chicago"}}`)); !errors.Is(err, ErrSchemaValidation) {
 		t.Fatalf("expected missing nested required field error, got: %v", err)
 	}
-	if err := nestedSchema.Validate([]byte(`{"origin":{"query":"Hyde Park"},"pairs":[{"outboundDate":""},{"other":"missing"}]}`)); !errors.Is(err, ErrSchemaValidation) {
+	if err := nestedSchema.Validate([]byte(`{"origin":{"query":"Bronzeville"},"pairs":[{"outboundDate":""},{"other":"missing"}]}`)); !errors.Is(err, ErrSchemaValidation) {
 		t.Fatalf("expected missing array item required field error, got: %v", err)
 	}
-	if err := nestedSchema.Validate([]byte(`{"origin":{"query":"Hyde Park"},"pairs":[{"outboundDate":"2026-12-27"}]}`)); err != nil {
+	if err := nestedSchema.Validate([]byte(`{"origin":{"query":"Bronzeville"},"pairs":[{"outboundDate":"2026-12-27"}]}`)); err != nil {
 		t.Fatalf("expected valid nested payload to pass, got: %v", err)
 	}
 }

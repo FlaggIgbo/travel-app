@@ -25,28 +25,28 @@ func (g *stubGeocoder) Lookup(_ context.Context, query string) (places.Place, er
 	}
 	lower := strings.ToLower(query)
 	switch {
-	case strings.Contains(lower, "ellis"):
+	case strings.Contains(lower, "wacker"):
 		return places.Place{
-			Query: query, DisplayName: "5137 South Ellis Avenue, Chicago, Illinois",
-			Point: places.Point{Lat: 41.7912, Lon: -87.6010},
+			Query: query, DisplayName: "233 South Wacker Drive, Chicago, Illinois",
+			Point: places.Point{Lat: 41.8789, Lon: -87.6359},
 			Class: "building", Type: "house", Addresstype: "house",
-			HouseNumber: "5137", Road: "South Ellis Avenue", City: "Chicago",
+			HouseNumber: "233", Road: "South Wacker Drive", City: "Chicago",
 			Country: "United States", Source: "nominatim",
 		}, nil
-	case strings.Contains(lower, "delmar"):
+	case strings.Contains(lower, "cedar"):
 		return places.Place{
-			Query: query, DisplayName: "The Delmar, 41-21 28th Street, Long Island City",
+			Query: query, DisplayName: "The Cedar, 12-34 45th Avenue, Forest Hills",
 			Point: places.Point{Lat: 40.7447, Lon: -73.9485},
 			Class: "tourism", Type: "hotel", Addresstype: "hotel",
-			HouseNumber: "41-21", Road: "28th Street", City: "Long Island City",
+			HouseNumber: "12-34", Road: "45th Avenue", City: "Forest Hills",
 			Country: "United States", Source: "nominatim",
 		}, nil
-	case strings.Contains(lower, "21st"):
+	case strings.Contains(lower, "5th ave"):
 		return places.Place{
-			Query: query, DisplayName: "53 West 21st Street, New York",
-			Point: places.Point{Lat: 40.7411, Lon: -73.9933},
+			Query: query, DisplayName: "350 5th Avenue, New York",
+			Point: places.Point{Lat: 40.7484, Lon: -73.9857},
 			Class: "building", Type: "office", Addresstype: "building",
-			HouseNumber: "53", Road: "West 21st Street", City: "New York",
+			HouseNumber: "350", Road: "5th Avenue", City: "New York",
 			Country: "United States", Source: "nominatim",
 		}, nil
 	}
@@ -74,8 +74,8 @@ const legScenarioAnchorISO = "2026-12-28T15:00:00-05:00"
 
 func benchmarkLegTemplate(lodging bool) ScenarioTemplate {
 	tmpl := ScenarioTemplate{
-		Origin:      ScenarioPlaceSpec{Query: "5137 S Ellis Ave", CityHint: "Chicago"},
-		Destination: ScenarioPlaceSpec{Query: "Long Island City", CityHint: "New York", MetroHint: "NYC"},
+		Origin:      ScenarioPlaceSpec{Query: "233 S Wacker Dr", CityHint: "Chicago"},
+		Destination: ScenarioPlaceSpec{Query: "Forest Hills", CityHint: "New York", MetroHint: "NYC"},
 		Schedule: ScenarioDateSpec{
 			Mode:              "anchor_loop",
 			AnchorYear:        2026,
@@ -86,7 +86,7 @@ func benchmarkLegTemplate(lodging bool) ScenarioTemplate {
 		},
 		AnchorEvent: &AnchorEventSpec{
 			Title:          "meeting",
-			Location:       ScenarioPlaceSpec{Query: "53 W 21st St, 5th Floor", CityHint: "New York", MetroHint: "NYC"},
+			Location:       ScenarioPlaceSpec{Query: "350 5th Ave, 5th Floor", CityHint: "New York", MetroHint: "NYC"},
 			StartTimeLocal: "15:00",
 			EndTimeLocal:   "17:00",
 			TimezoneHint:   "EST",
@@ -107,7 +107,7 @@ func benchmarkLegTemplate(lodging bool) ScenarioTemplate {
 	if lodging {
 		tmpl.Lodging = ScenarioLodgingSpec{
 			Mentioned:     true,
-			NameOrAddress: "The Delmar, 41-21 28th St",
+			NameOrAddress: "The Cedar, 12-34 45th Ave",
 			KindHint:      "unknown",
 		}
 	}
@@ -185,7 +185,7 @@ func TestLegPlan_AddressesBecomeConcreteDoorToDoorChain(t *testing.T) {
 	if home.ResolutionStatus != "verified" || home.Point == nil {
 		t.Fatalf("expected a verified home endpoint, got %+v", home)
 	}
-	if home.DisplayAddress == "" || !strings.Contains(home.DisplayAddress, "Ellis") {
+	if home.DisplayAddress == "" || !strings.Contains(home.DisplayAddress, "Wacker") {
 		t.Fatalf("expected a resolved street address, got %q", home.DisplayAddress)
 	}
 	if home.ResolvedType != "house" {
@@ -437,13 +437,13 @@ func benchmarkLegTemplateJSON(t *testing.T, lodging bool) string {
 	if lodging {
 		lodgingJSON = map[string]any{
 			"mentioned":     true,
-			"nameOrAddress": "The Delmar, 41-21 28th St",
+			"nameOrAddress": "The Cedar, 12-34 45th Ave",
 			"kindHint":      "unknown",
 		}
 	}
 	payload := map[string]any{
-		"origin":      map[string]any{"query": "5137 S Ellis Ave", "cityHint": "Chicago", "metroHint": ""},
-		"destination": map[string]any{"query": "Long Island City", "cityHint": "New York", "metroHint": "NYC"},
+		"origin":      map[string]any{"query": "233 S Wacker Dr", "cityHint": "Chicago", "metroHint": ""},
+		"destination": map[string]any{"query": "Forest Hills", "cityHint": "New York", "metroHint": "NYC"},
 		"lodging":     lodgingJSON,
 		"schedule": map[string]any{
 			"mode": "anchor_loop", "anchorYear": 2026, "anchorMonth": 12,
@@ -452,7 +452,7 @@ func benchmarkLegTemplateJSON(t *testing.T, lodging bool) string {
 		},
 		"anchorEvent": map[string]any{
 			"title":          "meeting",
-			"location":       map[string]any{"query": "53 W 21st St, 5th Floor", "cityHint": "New York", "metroHint": "NYC"},
+			"location":       map[string]any{"query": "350 5th Ave, 5th Floor", "cityHint": "New York", "metroHint": "NYC"},
 			"startTimeLocal": "15:00",
 			"endTimeLocal":   "17:00",
 			"timezoneHint":   "EST",
@@ -607,7 +607,7 @@ func TestLegPlan_PreservesLodgingToAnchorLegWhenUnresolved(t *testing.T) {
 
 func TestLegPlan_ReturnLegUsesAnchorAirportChoices(t *testing.T) {
 	geo := mapGeocoder{
-		"home":    {DisplayName: "5137 S Ellis Ave, Chicago", Point: places.Point{Lat: 41.7912, Lon: -87.6010}, Class: "building", Type: "house"},
+		"home":    {DisplayName: "233 S Wacker Dr, Chicago", Point: places.Point{Lat: 41.8789, Lon: -87.6359}, Class: "building", Type: "house"},
 		"lodging": {DisplayName: "JFK Hotel", Point: places.Point{Lat: 40.6450, Lon: -73.7800}, Class: "tourism", Type: "hotel"},
 		"anchor":  {DisplayName: "Newark Office", Point: places.Point{Lat: 40.6920, Lon: -74.1700}, Class: "office", Type: "company"},
 	}
@@ -629,11 +629,11 @@ type mapGeocoder map[string]places.Place
 func (m mapGeocoder) Lookup(_ context.Context, query string) (places.Place, error) {
 	q := strings.ToLower(query)
 	switch {
-	case strings.Contains(q, "ellis"):
+	case strings.Contains(q, "wacker"):
 		p := m["home"]
 		p.Query = query
 		return p, nil
-	case strings.Contains(q, "delmar"):
+	case strings.Contains(q, "cedar"):
 		p := m["lodging"]
 		p.Query = query
 		return p, nil
@@ -673,9 +673,9 @@ func (c *countingRates) Rate(_ context.Context, _ stays.RateRequest) stays.Quote
 
 func TestLegPlan_SkipsHotelRatesForResidentialLodging(t *testing.T) {
 	geo := mapGeocoder{
-		"home":    {DisplayName: "5137 S Ellis Ave, Chicago", Point: places.Point{Lat: 41.7912, Lon: -87.6010}, Class: "building", Type: "house"},
-		"lodging": {DisplayName: "The Delmar Apartments", Point: places.Point{Lat: 40.7447, Lon: -73.9485}, Class: "building", Type: "apartments"},
-		"anchor":  {DisplayName: "53 W 21st St, New York", Point: places.Point{Lat: 40.7411, Lon: -73.9927}, Class: "building", Type: "office"},
+		"home":    {DisplayName: "233 S Wacker Dr, Chicago", Point: places.Point{Lat: 41.8789, Lon: -87.6359}, Class: "building", Type: "house"},
+		"lodging": {DisplayName: "The Cedar Apartments", Point: places.Point{Lat: 40.7447, Lon: -73.9485}, Class: "building", Type: "apartments"},
+		"anchor":  {DisplayName: "350 5th Ave, New York", Point: places.Point{Lat: 40.7484, Lon: -73.9857}, Class: "building", Type: "office"},
 	}
 	rates := &countingRates{}
 	set := expandLegScenario(t, true)
@@ -692,5 +692,22 @@ func TestLegPlan_SkipsHotelRatesForResidentialLodging(t *testing.T) {
 	}
 	if plan.Stays[0].PricingStatus != LegPricingUnpriced || plan.Stays[0].UnpricedReason != "non_hotel_lodging" {
 		t.Fatalf("expected non_hotel_lodging, got %q/%q", plan.Stays[0].PricingStatus, plan.Stays[0].UnpricedReason)
+	}
+}
+
+func TestExpandScenarioTemplate_ClearsOriginCopiedIntoLodging(t *testing.T) {
+	tmpl := benchmarkLegTemplate(false)
+	// Simulate a small local model mistakenly copying the home address into lodging.
+	tmpl.Lodging = ScenarioLodgingSpec{
+		Mentioned:     true,
+		NameOrAddress: tmpl.Origin.Query,
+		KindHint:      "unknown",
+	}
+	set, err := ExpandScenarioTemplate(&tmpl, time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), ScenarioExpandOptions{})
+	if err != nil {
+		t.Fatalf("ExpandScenarioTemplate failed: %v", err)
+	}
+	if set.Template.Lodging.Mentioned || set.Template.Lodging.NameOrAddress != "" {
+		t.Fatalf("expected origin-copied lodging to be cleared, got %+v", set.Template.Lodging)
 	}
 }

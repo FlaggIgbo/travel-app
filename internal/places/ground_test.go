@@ -6,14 +6,14 @@ import (
 )
 
 var (
-	licDelmar  = Waypoint{Label: "The Delmar, LIC", Point: Point{Lat: 40.7447, Lon: -73.9485}}
-	midtownNYC = Waypoint{Label: "53 W 21st St, 5th Floor", Point: Point{Lat: 40.7411, Lon: -73.9933}}
+	forestHillsCedar  = Waypoint{Label: "The Cedar, Forest Hills", Point: Point{Lat: 40.7447, Lon: -73.9485}}
+	midtownNYC = Waypoint{Label: "350 5th Ave, 5th Floor", Point: Point{Lat: 40.7484, Lon: -73.9857}}
 	jfkAirport = Waypoint{Label: "JFK", Point: Point{Lat: 40.6413, Lon: -73.7781}}
 )
 
 func TestEstimateGroundTransfers_IsDeterministicAndUnpricedByDefault(t *testing.T) {
-	first := EstimateGroundTransfers(jfkAirport, licDelmar, GroundOptions{})
-	second := EstimateGroundTransfers(jfkAirport, licDelmar, GroundOptions{})
+	first := EstimateGroundTransfers(jfkAirport, forestHillsCedar, GroundOptions{})
+	second := EstimateGroundTransfers(jfkAirport, forestHillsCedar, GroundOptions{})
 	if len(first) != len(second) || len(first) == 0 {
 		t.Fatalf("expected stable, non-empty results, got %d and %d", len(first), len(second))
 	}
@@ -80,7 +80,7 @@ func TestEstimateGroundTransfers_OrdersByDuration(t *testing.T) {
 }
 
 func TestEstimateGroundTransfers_ProvidesDirectionsLink(t *testing.T) {
-	transfers := EstimateGroundTransfers(jfkAirport, licDelmar, GroundOptions{Modes: []GroundMode{ModeTransit}})
+	transfers := EstimateGroundTransfers(jfkAirport, forestHillsCedar, GroundOptions{Modes: []GroundMode{ModeTransit}})
 	if len(transfers) != 1 {
 		t.Fatalf("expected one transit transfer, got %d", len(transfers))
 	}
@@ -98,7 +98,7 @@ func TestEstimateGroundTransfers_ProvidesDirectionsLink(t *testing.T) {
 }
 
 func TestEstimateGroundTransfers_RejectsInvalidPoints(t *testing.T) {
-	if got := EstimateGroundTransfers(Waypoint{}, licDelmar, GroundOptions{}); got != nil {
+	if got := EstimateGroundTransfers(Waypoint{}, forestHillsCedar, GroundOptions{}); got != nil {
 		t.Fatalf("expected nil for an invalid origin, got %+v", got)
 	}
 }

@@ -565,6 +565,13 @@ func ExpandScenarioTemplate(tmpl *ScenarioTemplate, refTime time.Time, opts Scen
 		}
 	}
 
+	// Guard against small-model hallucinations that copy the traveler's home/origin
+	// address into lodging when no stay was actually named.
+	if tmpl.Lodging.Mentioned && strings.TrimSpace(tmpl.Origin.Query) != "" &&
+		strings.EqualFold(strings.TrimSpace(tmpl.Lodging.NameOrAddress), strings.TrimSpace(tmpl.Origin.Query)) {
+		tmpl.Lodging = ScenarioLodgingSpec{}
+	}
+
 	maxScenarios := normalizeMaxScenarios(opts.MaxScenarios)
 	returnPolicy := strings.ToLower(strings.TrimSpace(opts.ReturnCarrierPolicy))
 	if returnPolicy != "" && returnPolicy != "match_outbound" && returnPolicy != "any" {
@@ -791,7 +798,7 @@ func buildPlaceLookupCandidates(place ScenarioPlaceSpec) []string {
 	add(place.Query)
 
 	// Walk comma-separated segments right-to-left (skipping 2-letter state/country tokens
-	// unless nothing else matches) so "Hyde Park, Chicago, IL" finds "Chicago".
+	// unless nothing else matches) so "Bronzeville, Chicago, IL" finds "Chicago".
 	if strings.Contains(place.Query, ",") {
 		parts := strings.Split(place.Query, ",")
 		for i := len(parts) - 1; i >= 0; i-- {

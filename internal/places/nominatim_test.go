@@ -25,20 +25,20 @@ const nominatimSearchFixture = `[
   },
   {
     "place_id": 1002,
-    "lat": "41.7912",
-    "lon": "-87.6010",
+    "lat": "41.8789",
+    "lon": "-87.6359",
     "class": "building",
     "type": "house",
     "addresstype": "house",
-    "display_name": "5137, South Ellis Avenue, Canaryville, Chicago, Cook County, Illinois, 60609, United States",
+    "display_name": "233, South Wacker Drive, Loop, Chicago, Cook County, Illinois, 60606, United States",
     "importance": 0.42,
     "address": {
-      "house_number": "5137",
-      "road": "South Ellis Avenue",
-      "suburb": "Canaryville",
+      "house_number": "233",
+      "road": "South Wacker Drive",
+      "suburb": "Loop",
       "city": "Chicago",
       "state": "Illinois",
-      "postcode": "60609",
+      "postcode": "60606",
       "country": "United States",
       "country_code": "us"
     }
@@ -69,20 +69,20 @@ func TestNominatimLookup_PrefersStreetAddressOverCityBoundary(t *testing.T) {
 	var hits int32
 	client := newTestNominatim(t, nominatimSearchFixture, &hits)
 
-	place, err := client.Lookup(context.Background(), "5137 S Ellis Ave, Chicago")
+	place, err := client.Lookup(context.Background(), "233 S Wacker Dr, Chicago")
 	if err != nil {
 		t.Fatalf("Lookup returned error: %v", err)
 	}
-	if place.HouseNumber != "5137" {
-		t.Fatalf("expected house number 5137, got %q (display %q)", place.HouseNumber, place.DisplayName)
+	if place.HouseNumber != "233" {
+		t.Fatalf("expected house number 233, got %q (display %q)", place.HouseNumber, place.DisplayName)
 	}
-	if place.Road != "South Ellis Avenue" {
-		t.Fatalf("expected South Ellis Avenue, got %q", place.Road)
+	if place.Road != "South Wacker Drive" {
+		t.Fatalf("expected South Wacker Drive, got %q", place.Road)
 	}
 	if place.City != "Chicago" {
 		t.Fatalf("expected Chicago, got %q", place.City)
 	}
-	if got, want := place.AddrLine(), "5137 South Ellis Avenue, Chicago"; got != want {
+	if got, want := place.AddrLine(), "233 South Wacker Drive, Chicago"; got != want {
 		t.Fatalf("AddrLine = %q, want %q", got, want)
 	}
 	if place.Source != "nominatim" {
@@ -98,7 +98,7 @@ func TestNominatimLookup_CachesRepeatedQueries(t *testing.T) {
 	client := newTestNominatim(t, nominatimSearchFixture, &hits)
 
 	for i := 0; i < 3; i++ {
-		if _, err := client.Lookup(context.Background(), "5137 S Ellis Ave, Chicago"); err != nil {
+		if _, err := client.Lookup(context.Background(), "233 S Wacker Dr, Chicago"); err != nil {
 			t.Fatalf("Lookup %d failed: %v", i, err)
 		}
 	}
@@ -123,8 +123,8 @@ func TestNominatimReverse_DecodesAddress(t *testing.T) {
     "class": "tourism",
     "type": "hotel",
     "addresstype": "hotel",
-    "display_name": "The Delmar, 41-21 28th Street, Long Island City, Queens, New York, 11101, United States",
-    "address": {"house_number": "41-21", "road": "28th Street", "city": "Long Island City", "country": "United States", "country_code": "us"}
+    "display_name": "The Cedar, 12-34 45th Avenue, Forest Hills, Queens, New York, 11101, United States",
+    "address": {"house_number": "12-34", "road": "45th Avenue", "city": "Forest Hills", "country": "United States", "country_code": "us"}
   }`
 	client := newTestNominatim(t, reverseFixture, nil)
 
@@ -135,7 +135,7 @@ func TestNominatimReverse_DecodesAddress(t *testing.T) {
 	if place.LodgingKind() != "hotel" {
 		t.Fatalf("expected hotel classification, got %q", place.LodgingKind())
 	}
-	if place.AddrLine() != "41-21 28th Street, Long Island City" {
+	if place.AddrLine() != "12-34 45th Avenue, Forest Hills" {
 		t.Fatalf("unexpected AddrLine %q", place.AddrLine())
 	}
 }
@@ -210,12 +210,12 @@ func TestNominatimLookup_CoalescesConcurrentRequests(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			p, err := client.Lookup(context.Background(), "5137 S Ellis Ave, Chicago")
+			p, err := client.Lookup(context.Background(), "233 S Wacker Dr, Chicago")
 			if err != nil {
 				errs <- err
 				return
 			}
-			if p.HouseNumber != "5137" {
+			if p.HouseNumber != "233" {
 				errs <- context.DeadlineExceeded
 			}
 		}()
@@ -255,7 +255,7 @@ func TestNominatimLookup_LeaderCancellationDoesNotPoisonWaiter(t *testing.T) {
 	leaderCtx, cancelLeader := context.WithCancel(context.Background())
 	leaderDone := make(chan error, 1)
 	go func() {
-		_, err := client.Lookup(leaderCtx, "5137 S Ellis Ave, Chicago")
+		_, err := client.Lookup(leaderCtx, "233 S Wacker Dr, Chicago")
 		leaderDone <- err
 	}()
 
@@ -267,12 +267,12 @@ func TestNominatimLookup_LeaderCancellationDoesNotPoisonWaiter(t *testing.T) {
 
 	waiterDone := make(chan error, 1)
 	go func() {
-		p, err := client.Lookup(context.Background(), "5137 S Ellis Ave, Chicago")
+		p, err := client.Lookup(context.Background(), "233 S Wacker Dr, Chicago")
 		if err != nil {
 			waiterDone <- err
 			return
 		}
-		if p.HouseNumber != "5137" {
+		if p.HouseNumber != "233" {
 			waiterDone <- context.DeadlineExceeded
 			return
 		}
@@ -288,5 +288,48 @@ func TestNominatimLookup_LeaderCancellationDoesNotPoisonWaiter(t *testing.T) {
 	close(release)
 	if err := <-waiterDone; err != nil {
 		t.Fatalf("waiter should succeed even after leader canceled, got: %v", err)
+	}
+}
+
+func TestNominatimLookup_FallsBackByStrippingFloorAndPlaceName(t *testing.T) {
+	var seenQueries []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		seenQueries = append(seenQueries, q)
+		w.Header().Set("Content-Type", "application/json")
+		switch q {
+		case "350 5th Ave, New York":
+			_, _ = w.Write([]byte(`[{"place_id":2001,"lat":"40.7484","lon":"-73.9857","class":"building","type":"office","display_name":"350 5th Avenue, New York","address":{"house_number":"350","road":"5th Avenue","city":"New York"}}]`))
+		case "12-34 45th Ave, Forest Hills":
+			_, _ = w.Write([]byte(`[{"place_id":2002,"lat":"40.7495","lon":"-73.9395","class":"building","type":"apartments","display_name":"12-34 45th Avenue, Forest Hills","address":{"house_number":"12-34","road":"45th Avenue","city":"Forest Hills"}}]`))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewNominatimClient(NominatimOptions{
+		BaseURL:     server.URL,
+		UserAgent:   "travel-app-test/1.0",
+		MinInterval: time.Millisecond,
+	})
+
+	p1, err := client.Lookup(context.Background(), "350 5th Ave, 5th Floor, New York")
+	if err != nil {
+		t.Fatalf("expected floor-stripped fallback to succeed, got: %v", err)
+	}
+	if p1.HouseNumber != "350" {
+		t.Fatalf("expected house number 350, got %q", p1.HouseNumber)
+	}
+
+	p2, err := client.Lookup(context.Background(), "The Cedar, 12-34 45th Ave, Forest Hills")
+	if err != nil {
+		t.Fatalf("expected place-name-stripped fallback to succeed, got: %v", err)
+	}
+	if p2.HouseNumber != "12-34" {
+		t.Fatalf("expected hyphenated house number 12-34, got %q", p2.HouseNumber)
+	}
+	if len(seenQueries) < 4 {
+		t.Fatalf("expected fallback queries to be attempted, saw %v", seenQueries)
 	}
 }

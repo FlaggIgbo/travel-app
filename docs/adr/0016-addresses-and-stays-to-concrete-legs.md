@@ -13,18 +13,18 @@
 `FlightSearchIntent` only accepts 3-letter airport/metro codes. The solver can therefore
 express *"CHI → NYC, late evening"* but not the trip a traveler actually describes:
 
-1. `5137 S Ellis Ave, Chicago` → CHI airport (ground)
+1. `233 S Wacker Dr, Chicago` → CHI airport (ground)
 2. CHI → NYC airport on American Airlines, late evening Dec *i-1* (flight)
-3. NYC airport → `The Delmar, 41-21 28th St, Long Island City` (ground; is a hotel cost due?)
-4. The Delmar → `53 W 21st St, 5th Floor`, arriving before 3:00pm EST Dec *i* (ground)
+3. NYC airport → `The Cedar, 12-34 45th Ave, Forest Hills` (ground; is a hotel cost due?)
+4. The Cedar → `350 5th Ave, 5th Floor`, arriving before 3:00pm EST Dec *i* (ground)
 5. Meeting 3:00pm–5:00pm EST Dec *i*
-6. `53 W 21st St` → best viable NYC airport after 5:00pm (ground)
-7. NYC airport → CHI airport → `5137 S Ellis Ave` (flight + ground)
+6. `350 5th Ave` → best viable NYC airport after 5:00pm (ground)
+7. NYC airport → CHI airport → `233 S Wacker Dr` (flight + ground)
 
 Three capabilities are missing:
 
 - **Address → airport choice**: which of ORD/MDW (or JFK/LGA/EWR) actually serves a street address, and how long the first mile takes.
-- **Place verification**: is "The Delmar" a hotel, an apartment building, or a private home? Today the parser guesses `kindHint: "unknown"` and the UI carries an ambiguity chip.
+- **Place verification**: is "The Cedar" a hotel, an apartment building, or a private home? Today the parser guesses `kindHint: "unknown"` and the UI carries an ambiguity chip.
 - **Ground timing/cost**: a ground hop currently has no duration, no price, and no link to price it.
 
 FlightClaw remains the only *flight* source. Ground routing/cost and lodging rates need
@@ -74,7 +74,7 @@ Chosen Option: **Option C**, implemented as three small packages plus a planner:
   1.1 s minimum request gap, 24 h TTL cache, `singleflight`-style coalescing so a fan-out
   over 8 scenarios geocodes each address once.
 - `pickBestPlace` prefers building/amenity hits over administrative boundaries and rewards a
-  house-number match, so `5137 S Ellis Ave` cannot collapse to "Chicago".
+  house-number match, so `233 S Wacker Dr` cannot collapse to "Chicago".
 - `Place.LodgingKind()` maps OSM tags to `hotel | apartment | home | unknown`.
 - `NearestAirports` ranks the embedded OpenTravelData airports by great-circle distance,
   **restricted to the metro the request named**; a far-but-correct airport beats a

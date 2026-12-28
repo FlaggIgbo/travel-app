@@ -63,7 +63,7 @@ type Place struct {
 	Source      string  `json:"source,omitempty"`
 }
 
-// AddrLine renders a compact human label ("5137 S Ellis Ave, Chicago") for leg
+// AddrLine renders a compact human label ("233 S Wacker Dr, Chicago") for leg
 // endpoints and UI chips.
 func (p Place) AddrLine() string {
 	road := strings.TrimSpace(p.Road)
