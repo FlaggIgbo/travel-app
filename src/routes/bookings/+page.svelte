@@ -1637,7 +1637,7 @@
                     </span>
                     <div>
                       <h3 class="carrier-title">{bookingCardTitle(b)}</h3>
-                      <p class="carrier-subtitle">{b.carrier} · {b.vehicleNumber}</p>
+                      <p class="carrier-subtitle">{b.carrier}</p>
                     </div>
                   </div>
 
@@ -1735,7 +1735,7 @@
               </span>
               <div>
                 <h2 id="booking-drawer-title" class="drawer-title">{bookingCardTitle(b)}</h2>
-                <p class="carrier-subtitle">{b.carrier} · {b.vehicleNumber}</p>
+                <p class="carrier-subtitle">{b.carrier}</p>
                 <div class="drawer-badges">
                   {#if b.tripType === 'roundtrip'}
                     <span class="trip-type-pill">Round-trip</span>

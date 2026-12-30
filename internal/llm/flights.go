@@ -639,7 +639,10 @@ func PrepareFlightSearchIntent(ctx context.Context, req LLMSearchRequest) (*Flig
 	if req.MaxPrice > 0 {
 		intent.MaxPrice = req.MaxPrice
 	}
-	if req.DirectOnly {
+	if req.DirectOnly ||
+		strings.Contains(lowerPrompt, "nonstop") ||
+		strings.Contains(lowerPrompt, "non-stop") ||
+		strings.Contains(lowerPrompt, "direct flight") {
 		intent.DirectOnly = true
 	}
 	if req.Passengers > 0 {

@@ -25,9 +25,9 @@ func TestLLMScenarioSearch_BenchmarkAndSSE(t *testing.T) {
 
 	futureYear := time.Now().Year() + 1
 	benchmarkJSON, _ := json.Marshal(map[string]any{
-		"origin":      map[string]any{"query": "Hyde Park, Chicago", "cityHint": "Chicago", "metroHint": ""},
+		"origin":      map[string]any{"query": "Bronzeville, Chicago", "cityHint": "Chicago", "metroHint": ""},
 		"destination": map[string]any{"query": "Midtown, New York", "cityHint": "New York", "metroHint": ""},
-		"lodging":     map[string]any{"mentioned": true, "nameOrAddress": "The Delmar Long Island City", "kindHint": "unknown"},
+		"lodging":     map[string]any{"mentioned": true, "nameOrAddress": "The Cedar Forest Hills", "kindHint": "unknown"},
 		"schedule": map[string]any{
 			"mode":              "anchor_loop",
 			"anchorYear":        futureYear,
@@ -81,7 +81,7 @@ func TestLLMScenarioSearch_BenchmarkAndSSE(t *testing.T) {
 	router.POST("/api/llm/scenarios/search", a.LLMScenarioSearch)
 
 	payload, _ := json.Marshal(llm.ScenarioSearchRequest{
-		Prompt:   "Compare 4 trips Hyde Park Chicago to Midtown NYC staying at The Delmar LIC Dec i-1 to i for i in [28,29,30,31]",
+		Prompt:   "Compare 4 trips Bronzeville Chicago to Midtown NYC staying at The Cedar Forest Hills Dec i-1 to i for i in [28,29,30,31]",
 		Timezone: "America/Chicago",
 	})
 
