@@ -584,6 +584,11 @@ type flightClawRequestSearcher struct {
 	ttl time.Duration
 }
 
+// ManagesSearchBudget indicates that flightClawRequestSearcher reads the shared
+// *llm.ScenarioBudget from ctx and acquires budget only on real upstream misses
+// (including constituent airport fan-out), preventing double-charging or 6x4 fan-out blowups.
+func (s *flightClawRequestSearcher) ManagesSearchBudget() bool { return true }
+
 func (a *API) flightClawSearcherForRequest(c *gin.Context) llm.FlightSearcher {
 	if a.flightClawClient() == nil {
 		return nil
@@ -607,92 +612,11 @@ const (
 	defaultFlightClawPerLegTimeout    = 25 * time.Second
 )
 
-// errFlightSearchBudgetExhausted is returned when a prompt exhausts its FlightClaw call budget.
-var errFlightSearchBudgetExhausted = errors.New("flight search call budget exhausted")
-
-// flightSearchBudget enforces a hard per-prompt FlightClaw call budget plus a wall-clock
-// time cap so a multi-date / multi-airport scenario cannot fan out unbounded.
-type flightSearchBudget struct {
-	mu            sync.Mutex
-	maxCalls      int
-	usedCalls     int
-	perLegTimeout time.Duration
-	deadline      time.Time
-}
-
-func newFlightSearchBudget(maxCalls int, timeCap, perLegTimeout time.Duration) *flightSearchBudget {
-	if maxCalls <= 0 {
-		maxCalls = defaultFlightClawPromptCallBudget
-	}
-	if timeCap <= 0 {
-		timeCap = defaultFlightClawPromptTimeCap
-	}
-	if perLegTimeout <= 0 {
-		perLegTimeout = defaultFlightClawPerLegTimeout
-	}
-	if perLegTimeout > timeCap {
-		perLegTimeout = timeCap
-	}
-	return &flightSearchBudget{
-		maxCalls:      maxCalls,
-		perLegTimeout: perLegTimeout,
-		deadline:      time.Now().Add(timeCap),
-	}
-}
-
-func (b *flightSearchBudget) PerLegTimeout() time.Duration {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.perLegTimeout
-}
-
-func (b *flightSearchBudget) TryAcquire() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.usedCalls >= b.maxCalls {
-		return false
-	}
-	b.usedCalls++
-	return true
-}
-
-func (b *flightSearchBudget) CallsMade() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.usedCalls
-}
-
-func (b *flightSearchBudget) TimeLeft() time.Duration {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return time.Until(b.deadline)
-}
-
-func (b *flightSearchBudget) Remaining() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	rem := b.maxCalls - b.usedCalls
-	if rem < 0 {
-		return 0
-	}
-	return rem
-}
-
 func flightLegCacheKey(orig, dest, depDate, retDate, cabin string, adults int, directOnly bool) string {
-	raw := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v",
-		strings.ToUpper(strings.TrimSpace(orig)),
-		strings.ToUpper(strings.TrimSpace(dest)),
-		strings.TrimSpace(depDate),
-		strings.TrimSpace(retDate),
-		strings.ToLower(strings.TrimSpace(cabin)),
-		adults,
-		directOnly,
-	)
-	sum := sha256.Sum256([]byte(raw))
-	return flightClawLegCacheKeyPrefix + hex.EncodeToString(sum[:12])
+	return llm.FlightLegCacheKey(orig, dest, depDate, retDate, cabin, adults, directOnly)
 }
 
-func (s *flightClawRequestSearcher) searchLeg(ctx context.Context, fc *flightclaw.Client, tok *flightclaw.Token, p flightclaw.SearchParams, directOnly bool, budget *flightSearchBudget) ([]flightclaw.FlightOffer, error) {
+func (s *flightClawRequestSearcher) searchLeg(ctx context.Context, fc *flightclaw.Client, tok *flightclaw.Token, p flightclaw.SearchParams, directOnly bool, budget *llm.ScenarioBudget) ([]flightclaw.FlightOffer, error) {
 	legKey := flightLegCacheKey(p.Origin, p.Destination, p.DepartureDate, p.ReturnDate, p.CabinClass, p.Adults, directOnly)
 	kv := s.api.kvStore()
 	if kv != nil {
@@ -714,19 +638,15 @@ func (s *flightClawRequestSearcher) searchLeg(ctx context.Context, fc *flightcla
 	}
 
 	if budget != nil && !budget.TryAcquire() {
-		return nil, errFlightSearchBudgetExhausted
+		return nil, llm.ErrScenarioBudgetExhausted
 	}
 
 	// Give each leg a bounded slice of the remaining prompt time cap.
 	legCtx := ctx
 	if budget != nil {
-		remaining := budget.TimeLeft()
-		if remaining <= 0 {
+		perLeg := budget.EffectiveLegTimeout()
+		if perLeg <= 0 {
 			return nil, context.DeadlineExceeded
-		}
-		perLeg := budget.PerLegTimeout()
-		if remaining < perLeg {
-			perLeg = remaining
 		}
 		var cancel context.CancelFunc
 		legCtx, cancel = context.WithTimeout(ctx, perLeg)
@@ -826,19 +746,22 @@ func (s *flightClawRequestSearcher) Search(ctx context.Context, intent *llm.Flig
 		searchCtx, cancel = context.WithTimeout(ctx, timeCap)
 		defer cancel()
 	}
-	budget := newFlightSearchBudget(callBudget, timeCap, perLegTimeout)
+	budget := llm.SearchBudgetFromContext(ctx)
+	if budget == nil {
+		budget = llm.NewScenarioBudget(callBudget, timeCap, perLegTimeout)
+	}
 
 	// Step 1: Prefer metro-code / primary route search first (e.g. CHI -> NYC)
 	offers, err := s.searchLeg(searchCtx, fc, tok, params, intent.DirectOnly, budget)
 	isTimeout := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || searchCtx.Err() != nil
 
 	// Step 2: If metro-code search returned 0 offers or failed, prune smartly under hard budget across constituent hubs
-	if !isTimeout && (err != nil || len(offers) == 0) && hasConstituents {
+	if !isTimeout && !errors.Is(err, llm.ErrScenarioBudgetExhausted) && (err != nil || len(offers) == 0) && hasConstituents {
 		fanOffers, fanErr := s.searchConstituentAirports(searchCtx, fc, s.tok, intent, params, budget)
 		if fanErr == nil && len(fanOffers) > 0 {
 			offers = fanOffers
 			err = nil
-		} else if fanErr != nil && !errors.Is(fanErr, errFlightSearchBudgetExhausted) {
+		} else if fanErr != nil && !errors.Is(fanErr, llm.ErrScenarioBudgetExhausted) {
 			elapsed := time.Since(searchStart)
 			log.Printf("flightclaw: constituent fan-out %s->%s failed after %s: %v", intent.Origin, intent.Destination, elapsed.Round(time.Millisecond), fanErr)
 			telemetry.Log("error", "flightclaw.fanout_failed", map[string]any{
@@ -884,7 +807,7 @@ func (s *flightClawRequestSearcher) Search(ctx context.Context, intent *llm.Flig
 	return results, nil
 }
 
-func (s *flightClawRequestSearcher) searchConstituentAirports(ctx context.Context, fc *flightclaw.Client, tok *flightclaw.Token, intent *llm.FlightSearchIntent, base flightclaw.SearchParams, budget *flightSearchBudget) ([]flightclaw.FlightOffer, error) {
+func (s *flightClawRequestSearcher) searchConstituentAirports(ctx context.Context, fc *flightclaw.Client, tok *flightclaw.Token, intent *llm.FlightSearchIntent, base flightclaw.SearchParams, budget *llm.ScenarioBudget) ([]flightclaw.FlightOffer, error) {
 	origins := intent.OriginAirports
 	if len(origins) == 0 {
 		origins = []string{intent.Origin}
@@ -976,7 +899,7 @@ func (s *flightClawRequestSearcher) searchConstituentAirports(ctx context.Contex
 		pParams.Destination = p.dest
 		legOffers, legErr := s.searchLeg(ctx, fc, tok, pParams, intent.DirectOnly, budget)
 		if legErr != nil {
-			if errors.Is(legErr, errFlightSearchBudgetExhausted) {
+			if errors.Is(legErr, llm.ErrScenarioBudgetExhausted) {
 				break
 			}
 			lastErr = legErr

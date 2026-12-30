@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"travel-app/internal/db"
+	"travel-app/internal/flightclaw"
 	"travel-app/internal/llm"
 )
 
@@ -127,6 +129,203 @@ func TestLLMScenarioSearch_BenchmarkAndSSE(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("Executes flight legs and populates offers when FlightClaw searcher is available", func(t *testing.T) {
+		fcHandler := &recordingFCHandler{}
+		fcHTTPClient := &http.Client{Transport: handlerRoundTripper{handler: fcHandler}}
+		execKV := newMockKVStore()
+		apiWithFC := &API{
+			Sessions:   execKV,
+			KV:         execKV,
+			FlightClaw: flightclaw.NewClient("https://mock.fc.test/mcp", fcHTTPClient),
+		}
+		fcRouter := gin.New()
+		fcRouter.POST("/api/llm/scenarios/search", apiWithFC.LLMScenarioSearch)
+
+		sid := "scenario-fc-sid"
+		tokenKey := flightClawTokenKeyPrefix + "sid:" + sid
+		_ = apiWithFC.saveFlightClawToken(tokenKey, &flightclaw.Token{AccessToken: "mock-token"}, flightClawTokenTTL)
+		defer apiWithFC.clearFlightClawToken(tokenKey)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/llm/scenarios/search", bytes.NewBuffer(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: FlightClawAnonCookieName, Value: sid})
+		w := httptest.NewRecorder()
+		fcRouter.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		var fcResp llm.ScenarioSearchResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &fcResp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if fcResp.Status != "completed" && fcResp.Status != "partial" {
+			t.Fatalf("expected status=completed or partial, got %q", fcResp.Status)
+		}
+		if len(fcResp.LegResults) == 0 {
+			t.Fatalf("expected leg results to be populated")
+		}
+		// Assert that at least some candidates were populated with real offers
+		var hasFlights bool
+		for _, sc := range fcResp.Scenarios {
+			if len(sc.OutboundFlights) > 0 || len(sc.ReturnFlights) > 0 {
+				hasFlights = true
+				break
+			}
+		}
+		if !hasFlights {
+			t.Fatalf("expected at least one scenario to have flights populated, got: %+v", fcResp.Scenarios)
+		}
+	})
+}
+
+// TestScenarioExecutor_NoCacheSchemaCollisionWithFlightClaw verifies that raw []flightclaw.FlightOffer
+// entries written to Valkey by flightClawRequestSearcher do not silently corrupt enriched
+// []llm.FlightResult responses returned by ScenarioExecutor (P0 #1).
+func TestScenarioExecutor_NoCacheSchemaCollisionWithFlightClaw(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	fcHandler := &recordingFCHandler{}
+	fcHTTPClient := &http.Client{Transport: handlerRoundTripper{handler: fcHandler}}
+	kv := newMockKVStore()
+	apiHandler := &API{
+		Sessions:   kv,
+		KV:         kv,
+		FlightClaw: flightclaw.NewClient("https://mock.fc.test/mcp", fcHTTPClient),
+	}
+
+	searcher := &flightClawRequestSearcher{
+		api: apiHandler,
+		tok: &flightclaw.Token{AccessToken: "mock-token"},
+		key: "test-tok-key",
+		ttl: 5 * time.Minute,
+	}
+
+	intent := llm.FlightSearchIntent{
+		Origin:        "ORD",
+		Destination:   "JFK",
+		DepartureDate: "2027-03-10",
+		CabinClass:    "Economy",
+		Passengers:    1,
+	}
+
+	// Step 1: Populate raw []flightclaw.FlightOffer into Valkey via flightClawRequestSearcher.
+	if _, err := searcher.Search(context.Background(), &intent); err != nil {
+		t.Fatalf("seed search failed: %v", err)
+	}
+	fcHandler.mu.Lock()
+	seedCalls := len(fcHandler.calls)
+	fcHandler.mu.Unlock()
+	if seedCalls != 1 {
+		t.Fatalf("expected 1 seed FlightClaw call, got %d", seedCalls)
+	}
+
+	// Step 2: Run ScenarioExecutor against the same Valkey store.
+	exec := llm.NewScenarioExecutor(2)
+	expanded := &llm.ExpandedScenarioSet{
+		Scenarios: []llm.ScenarioCandidate{
+			{ID: "sc_cache", OutboundIntent: intent},
+		},
+		UniqueFlightLegs: []llm.FlightSearchIntent{intent},
+	}
+	ctx := llm.WithKVStore(context.Background(), kv)
+	resp, err := exec.ExecuteScenarioSearch(ctx, expanded, searcher, llm.NewScenarioBudget(4, 35*time.Second, 15*time.Second))
+	if err != nil {
+		t.Fatalf("ExecuteScenarioSearch failed: %v", err)
+	}
+	if resp.Status != "completed" || len(resp.Scenarios[0].OutboundFlights) == 0 {
+		t.Fatalf("expected completed scenario with flights, got status=%s legs=%+v", resp.Status, resp.LegResults)
+	}
+
+	// Must have enriched FlightResult fields (PartnerURL, BookingLink, LLMRecommendationReason) —
+	// not raw FlightOffer fields unmarshaled case-insensitively with empty enrichments!
+	got := resp.Scenarios[0].OutboundFlights[0]
+	if got.PartnerURL == "" || got.BookingLink == "" || got.LLMRecommendationReason == "" {
+		t.Fatalf("cache schema collision detected! Expected enriched FlightResult fields, got PartnerURL=%q BookingLink=%q Reason=%q",
+			got.PartnerURL, got.BookingLink, got.LLMRecommendationReason)
+	}
+
+	// Must still have spent 0 additional FlightClaw calls!
+	fcHandler.mu.Lock()
+	totalCalls := len(fcHandler.calls)
+	fcHandler.mu.Unlock()
+	if totalCalls != 1 {
+		t.Fatalf("expected 0 extra FlightClaw calls on cross-endpoint cache hit, got total=%d", totalCalls)
+	}
+}
+
+// TestScenarioExecutor_SharedBudgetCapsConstituentFanOut verifies that ScenarioExecutor and
+// flightClawRequestSearcher share one per-prompt budget so constituent fan-out cannot
+// multiply calls beyond the scenario budget (P0 #2).
+func TestScenarioExecutor_SharedBudgetCapsConstituentFanOut(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	fcHandler := &recordingFCHandler{
+		metroOffers: []map[string]any{}, // force constituent fan-out for CHI <-> NYC
+	}
+	fcHTTPClient := &http.Client{Transport: handlerRoundTripper{handler: fcHandler}}
+	kv := newMockKVStore()
+	apiHandler := &API{
+		Sessions:   kv,
+		KV:         kv,
+		FlightClaw: flightclaw.NewClient("https://mock.fc.test/mcp", fcHTTPClient),
+	}
+
+	searcher := &flightClawRequestSearcher{
+		api: apiHandler,
+		tok: &flightclaw.Token{AccessToken: "mock-token"},
+		key: "test-tok-key",
+		ttl: 5 * time.Minute,
+	}
+
+	outIntent := llm.FlightSearchIntent{
+		Origin:              "CHI",
+		OriginAirports:      []string{"ORD", "MDW"},
+		Destination:         "NYC",
+		DestinationAirports: []string{"JFK", "LGA", "EWR"},
+		DepartureDate:       "2027-03-10",
+		CabinClass:          "Economy",
+		Passengers:          1,
+		PreferredAirlines:   []string{"AA"},
+	}
+	retIntent := llm.FlightSearchIntent{
+		Origin:              "NYC",
+		OriginAirports:      []string{"JFK", "LGA", "EWR"},
+		Destination:         "CHI",
+		DestinationAirports: []string{"ORD", "MDW"},
+		DepartureDate:       "2027-03-12",
+		CabinClass:          "Economy",
+		Passengers:          1,
+		PreferredAirlines:   []string{"AA"},
+	}
+
+	expanded := &llm.ExpandedScenarioSet{
+		Scenarios: []llm.ScenarioCandidate{
+			{ID: "sc_metro", OutboundIntent: outIntent, ReturnIntent: retIntent},
+		},
+		UniqueFlightLegs: []llm.FlightSearchIntent{outIntent, retIntent},
+	}
+
+	// Hard cap of 4 total FlightClaw calls across both metro legs + any constituent fan-out.
+	budget := llm.NewScenarioBudget(4, 35*time.Second, 15*time.Second)
+	exec := llm.NewScenarioExecutor(2)
+	ctx := llm.WithKVStore(context.Background(), kv)
+
+	_, err := exec.ExecuteScenarioSearch(ctx, expanded, searcher, budget)
+	if err != nil {
+		t.Fatalf("ExecuteScenarioSearch failed: %v", err)
+	}
+
+	fcHandler.mu.Lock()
+	totalCalls := len(fcHandler.calls)
+	fcHandler.mu.Unlock()
+	if totalCalls > 4 {
+		t.Fatalf("shared budget bypassed! Expected <= 4 total FlightClaw calls across metro fan-out, got %d", totalCalls)
+	}
+	if totalCalls == 0 {
+		t.Fatalf("expected at least 1 FlightClaw call, got 0")
+	}
 }
 
 func TestLLMScenarioSearch_ContractErrors(t *testing.T) {

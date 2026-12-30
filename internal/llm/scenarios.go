@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -44,7 +43,8 @@ type ScenarioSearchRequest struct {
 
 // ScenarioSearchResponse is the structured output of POST /api/llm/scenarios/search.
 type ScenarioSearchResponse struct {
-	Status string `json:"status"` // "expanded"
+	Status     string              `json:"status"` // "expanded" | "completed" | "partial" | "failed"
+	LegResults []ScenarioLegResult `json:"legResults,omitempty"`
 	ExpandedScenarioSet
 }
 
@@ -171,19 +171,35 @@ type ResolvedScenarioHub struct {
 
 // ScenarioCandidate represents a single concrete candidate trip generated from the template.
 type ScenarioCandidate struct {
-	ID             string             `json:"id"`
-	Label          string             `json:"label"`
-	AnchorDate     string             `json:"anchorDate"`
-	OutboundIntent FlightSearchIntent `json:"outboundIntent"`
-	ReturnIntent   FlightSearchIntent `json:"returnIntent"`
-	LodgingNights  int                `json:"lodgingNights"`
-	OutboundWindow string             `json:"outboundWindow,omitempty"`
-	ReturnWindow   string             `json:"returnWindow,omitempty"`
-	AnchorStartISO string             `json:"anchorStartIso,omitempty"`
-	AnchorEndISO   string             `json:"anchorEndIso,omitempty"`
+	ID              string             `json:"id"`
+	Label           string             `json:"label"`
+	AnchorDate      string             `json:"anchorDate"`
+	OutboundIntent  FlightSearchIntent `json:"outboundIntent"`
+	ReturnIntent    FlightSearchIntent `json:"returnIntent"`
+	LodgingNights   int                `json:"lodgingNights"`
+	OutboundWindow  string             `json:"outboundWindow,omitempty"`
+	ReturnWindow    string             `json:"returnWindow,omitempty"`
+	AnchorStartISO  string             `json:"anchorStartIso,omitempty"`
+	AnchorEndISO    string             `json:"anchorEndIso,omitempty"`
 	// LegPlan is populated only when leg planning was requested; it holds the
 	// concrete door-to-door chain plus priced-or-unpriced lodging spans.
-	LegPlan *LegPlan `json:"legPlan,omitempty"`
+	LegPlan         *LegPlan           `json:"legPlan,omitempty"`
+	Status          string             `json:"status,omitempty"` // "complete" | "partial" | "failed"
+	OutboundFlights []FlightResult     `json:"outboundFlights,omitempty"`
+	ReturnFlights   []FlightResult     `json:"returnFlights,omitempty"`
+	OutboundError   string             `json:"outboundError,omitempty"`
+	ReturnError     string             `json:"returnError,omitempty"`
+}
+
+// ScenarioLegResult represents the execution outcome of a single unique flight leg.
+type ScenarioLegResult struct {
+	LegKey    string             `json:"legKey"`
+	Intent    FlightSearchIntent `json:"intent"`
+	Flights   []FlightResult     `json:"flights,omitempty"`
+	Status    string             `json:"status"`              // "ok" | "failed"
+	ErrorCode string             `json:"errorCode,omitempty"` // "timeout" | "budget_exhausted" | "no_fares" | "upstream_error"
+	Error     string             `json:"error,omitempty"`
+	Cached    bool               `json:"cached,omitempty"`
 }
 
 // ScenarioAssumption documents an explicit assumption made during expansion.
@@ -1305,34 +1321,31 @@ func collectScenarioAssumptions(tmpl *ScenarioTemplate, extra []ScenarioAssumpti
 	return out
 }
 
+// deduplicateScenarioFlightLegs extracts the unique flight legs across all candidate scenarios
+// in deterministic scenario-priority order.
 func deduplicateScenarioFlightLegs(candidates []ScenarioCandidate) []FlightSearchIntent {
-	seen := make(map[string]bool)
-	var legs []FlightSearchIntent
-
-	add := func(intent FlightSearchIntent) {
-		airlines := append([]string(nil), intent.PreferredAirlines...)
-		sort.Strings(airlines)
-		key := fmt.Sprintf("%s|%s|%s|%s|%d|%v|%s",
-			intent.Origin,
-			intent.Destination,
-			intent.DepartureDate,
-			intent.CabinClass,
-			intent.Passengers,
-			intent.DirectOnly,
-			strings.Join(airlines, ","),
-		)
-		if seen[key] {
-			return
+	if len(candidates) == 0 {
+		return []FlightSearchIntent{}
+	}
+	legCacheKeys := make(map[string]bool)
+	var flightLegs []FlightSearchIntent
+	for _, val := range candidates {
+		isOutboundIntentEmpty := strings.TrimSpace(val.OutboundIntent.Origin) == "" || strings.TrimSpace(val.OutboundIntent.Destination) == ""
+		isReturnIntentEmpty := strings.TrimSpace(val.ReturnIntent.Origin) == "" || strings.TrimSpace(val.ReturnIntent.Destination) == ""
+		if isOutboundIntentEmpty && isReturnIntentEmpty {
+			continue
 		}
-		seen[key] = true
-		legs = append(legs, intent)
-	}
 
-	for _, c := range candidates {
-		add(c.OutboundIntent)
-		add(c.ReturnIntent)
+		if !isOutboundIntentEmpty && !legCacheKeys[LegCacheKeyForIntent(&val.OutboundIntent)] {
+			legCacheKeys[LegCacheKeyForIntent(&val.OutboundIntent)] = true
+			flightLegs = append(flightLegs, val.OutboundIntent)
+		}
+		if !isReturnIntentEmpty && !legCacheKeys[LegCacheKeyForIntent(&val.ReturnIntent)] {
+			legCacheKeys[LegCacheKeyForIntent(&val.ReturnIntent)] = true
+			flightLegs = append(flightLegs, val.ReturnIntent)
+		}
 	}
-	return legs
+	return flightLegs
 }
 
 func buildScenarioClarification(missing []string, invalid map[string]string) string {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 )
 
 type mockKVStore struct {
+	mu      sync.RWMutex
 	items   map[string]string
 	ttls    map[string]time.Duration
 	failErr error
@@ -26,6 +28,8 @@ func newMockKVStore() *mockKVStore {
 }
 
 func (m *mockKVStore) GetValue(key string) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	if m.failErr != nil {
 		return "", m.failErr
 	}
@@ -33,6 +37,8 @@ func (m *mockKVStore) GetValue(key string) (string, error) {
 }
 
 func (m *mockKVStore) SetValue(key, value string, ttl time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.failErr != nil {
 		return m.failErr
 	}
