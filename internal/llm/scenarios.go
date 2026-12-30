@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -40,8 +39,8 @@ type ScenarioSearchRequest struct {
 
 // ScenarioSearchResponse is the structured output of POST /api/llm/scenarios/search.
 type ScenarioSearchResponse struct {
-	Status     string               `json:"status"` // "expanded" | "completed" | "partial" | "failed"
-	LegResults []ScenarioLegResult  `json:"legResults,omitempty"`
+	Status     string              `json:"status"` // "expanded" | "completed" | "partial" | "failed"
+	LegResults []ScenarioLegResult `json:"legResults,omitempty"`
 	ExpandedScenarioSet
 }
 
@@ -1275,34 +1274,31 @@ func collectScenarioAssumptions(tmpl *ScenarioTemplate, extra []ScenarioAssumpti
 	return out
 }
 
+// deduplicateScenarioFlightLegs extracts the unique flight legs across all candidate scenarios
+// in deterministic scenario-priority order.
 func deduplicateScenarioFlightLegs(candidates []ScenarioCandidate) []FlightSearchIntent {
-	seen := make(map[string]bool)
-	var legs []FlightSearchIntent
-
-	add := func(intent FlightSearchIntent) {
-		airlines := append([]string(nil), intent.PreferredAirlines...)
-		sort.Strings(airlines)
-		key := fmt.Sprintf("%s|%s|%s|%s|%d|%v|%s",
-			intent.Origin,
-			intent.Destination,
-			intent.DepartureDate,
-			intent.CabinClass,
-			intent.Passengers,
-			intent.DirectOnly,
-			strings.Join(airlines, ","),
-		)
-		if seen[key] {
-			return
+	if len(candidates) == 0 {
+		return []FlightSearchIntent{}
+	}
+	legCacheKeys := make(map[string]bool)
+	var flightLegs []FlightSearchIntent
+	for _, val := range candidates {
+		isOutboundIntentEmpty := strings.TrimSpace(val.OutboundIntent.Origin) == "" || strings.TrimSpace(val.OutboundIntent.Destination) == ""
+		isReturnIntentEmpty := strings.TrimSpace(val.ReturnIntent.Origin) == "" || strings.TrimSpace(val.ReturnIntent.Destination) == ""
+		if isOutboundIntentEmpty && isReturnIntentEmpty {
+			continue
 		}
-		seen[key] = true
-		legs = append(legs, intent)
-	}
 
-	for _, c := range candidates {
-		add(c.OutboundIntent)
-		add(c.ReturnIntent)
+		if !isOutboundIntentEmpty && !legCacheKeys[LegCacheKeyForIntent(&val.OutboundIntent)] {
+			legCacheKeys[LegCacheKeyForIntent(&val.OutboundIntent)] = true
+			flightLegs = append(flightLegs, val.OutboundIntent)
+		}
+		if !isReturnIntentEmpty && !legCacheKeys[LegCacheKeyForIntent(&val.ReturnIntent)] {
+			legCacheKeys[LegCacheKeyForIntent(&val.ReturnIntent)] = true
+			flightLegs = append(flightLegs, val.ReturnIntent)
+		}
 	}
-	return legs
+	return flightLegs
 }
 
 func buildScenarioClarification(missing []string, invalid map[string]string) string {

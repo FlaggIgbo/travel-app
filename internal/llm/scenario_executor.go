@@ -13,15 +13,16 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-	"golang.org/x/sync/singleflight"
 	"travel-app/internal/telemetry"
+
+	"golang.org/x/sync/singleflight"
 )
 
 const (
-	// FlightClawLegCacheKeyPrefix matches ADR-0013 and internal/api/flightclaw.go
+	// FlightClawLegCacheKeyPrefix matches ADR-0013 and internal/api/flightclaw.go.
+	// Note: internal/api/flightclaw.go stores raw []flightclaw.FlightOffer under this prefix.
 	FlightClawLegCacheKeyPrefix = "flightclaw_leg:"
-	// DefaultLegCacheTTL is 5 minutes (ADR-0013)
+	// DefaultLegCacheTTL is 5 minutes (ADR-0013).
 	DefaultLegCacheTTL = 5 * time.Minute
 
 	defaultScenarioConcurrencyCap = 3
@@ -35,7 +36,36 @@ var (
 	ErrScenarioBudgetExhausted = errors.New("scenario call budget exhausted")
 )
 
-// FlightLegCacheKey returns the deterministic 5-minute Valkey cache key for a flight leg (ADR-0013).
+type searchBudgetContextKey struct{}
+
+// WithSearchBudget attaches a shared per-prompt ScenarioBudget to ctx so downstream
+// FlightSearcher implementations (e.g., FlightClaw constituent fan-out) share the same
+// hard call budget and deadline instead of creating a separate nested budget per leg.
+func WithSearchBudget(ctx context.Context, budget *ScenarioBudget) context.Context {
+	if budget == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, searchBudgetContextKey{}, budget)
+}
+
+// SearchBudgetFromContext retrieves the shared ScenarioBudget from ctx, if present.
+func SearchBudgetFromContext(ctx context.Context) *ScenarioBudget {
+	if ctx == nil {
+		return nil
+	}
+	b, _ := ctx.Value(searchBudgetContextKey{}).(*ScenarioBudget)
+	return b
+}
+
+// BudgetAwareFlightSearcher is an optional interface implemented by FlightSearcher
+// backends that consume the shared *ScenarioBudget from ctx directly on real upstream
+// misses (avoiding double-charging or wasting budget on provider-layer cache hits).
+type BudgetAwareFlightSearcher interface {
+	FlightSearcher
+	ManagesSearchBudget() bool
+}
+
+// FlightLegCacheKey returns the deterministic 5-minute Valkey cache key for a raw FlightClaw leg (ADR-0013).
 func FlightLegCacheKey(orig, dest, depDate, retDate, cabin string, adults int, directOnly bool) string {
 	raw := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v",
 		strings.ToUpper(strings.TrimSpace(orig)),
@@ -50,7 +80,7 @@ func FlightLegCacheKey(orig, dest, depDate, retDate, cabin string, adults int, d
 	return FlightClawLegCacheKeyPrefix + hex.EncodeToString(sum[:12])
 }
 
-// LegCacheKeyForIntent computes the cache key for a FlightSearchIntent.
+// LegCacheKeyForIntent computes the canonical leg identity key for a FlightSearchIntent.
 func LegCacheKeyForIntent(intent *FlightSearchIntent) string {
 	if intent == nil {
 		return ""
@@ -66,7 +96,17 @@ func LegCacheKeyForIntent(intent *FlightSearchIntent) string {
 	)
 }
 
-// ScenarioBudget enforces a thread-safe call budget and time cap for a scenario search.
+// ScenarioLegResultCacheKey returns the Valkey cache key used by ScenarioExecutor to store
+// and retrieve enriched []FlightResult values.
+func ScenarioLegResultCacheKey(intent *FlightSearchIntent) string {
+	key := LegCacheKeyForIntent(intent)
+	if key == "" {
+		return ""
+	}
+	return "scenario_leg_result:" + strings.TrimPrefix(key, FlightClawLegCacheKeyPrefix)
+}
+
+// ScenarioBudget enforces a thread-safe call budget and time cap for a flight or scenario search.
 type ScenarioBudget struct {
 	mu            sync.Mutex
 	maxCalls      int
@@ -111,7 +151,7 @@ func NewScenarioBudget(maxCalls int, timeCap, perLegTimeout time.Duration) *Scen
 	}
 }
 
-// TryAcquire attempts to claim 1 upstream call from the budget.
+// TryAcquire attempts to claim 1 upstream call from the budget, safe for concurrent goroutines.
 func (b *ScenarioBudget) TryAcquire() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -129,15 +169,11 @@ func (b *ScenarioBudget) CallsMade() int {
 	return b.usedCalls
 }
 
-// Remaining returns how many calls are left.
+// Remaining returns how many calls are left (never negative).
 func (b *ScenarioBudget) Remaining() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	rem := b.maxCalls - b.usedCalls
-	if rem < 0 {
-		return 0
-	}
-	return rem
+	return max(0, b.maxCalls-b.usedCalls)
 }
 
 // TimeLeft returns the remaining duration before the overall deadline.
@@ -152,6 +188,16 @@ func (b *ScenarioBudget) PerLegTimeout() time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.perLegTimeout
+}
+
+// EffectiveLegTimeout returns the bounded timeout for a single leg, clamped to the
+// remaining overall prompt deadline (and 0 if the deadline has already expired).
+func (b *ScenarioBudget) EffectiveLegTimeout() time.Duration {
+	remaining := time.Until(b.deadline)
+	if remaining <= 0 {
+		return 0
+	}
+	return min(b.perLegTimeout, remaining)
 }
 
 // ScenarioExecutor coordinates bounded concurrency, singleflight deduplication,
@@ -174,6 +220,90 @@ func NewScenarioExecutor(concurrencyCap int) *ScenarioExecutor {
 	}
 }
 
+// dispatchLegsBounded executes uniqueLegs concurrently with at most concurrencyCap
+// workers running simultaneously, preserving deterministic dispatch order.
+func dispatchLegsBounded(
+	ctx context.Context,
+	uniqueLegs []FlightSearchIntent,
+	concurrencyCap int,
+	runLeg func(ctx context.Context, intent FlightSearchIntent, legKey string) (*ScenarioLegResult, error),
+) (map[string]*ScenarioLegResult, error) {
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+
+	scenarioLegResultMap := make(map[string]*ScenarioLegResult)
+	if len(uniqueLegs) == 0 || ctx == nil {
+		return scenarioLegResultMap, nil
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	internalConcurrencyCap := concurrencyCap
+	if internalConcurrencyCap <= 0 {
+		internalConcurrencyCap = 1
+	}
+
+	jobs := make(chan FlightSearchIntent, len(uniqueLegs))
+	for _, leg := range uniqueLegs {
+		jobs <- leg // join the line in priority order
+	}
+	close(jobs) // nobody else is coming
+
+	for i := 0; i < internalConcurrencyCap; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for leg := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+
+				legKey := LegCacheKeyForIntent(&leg)
+				res, err := runLeg(ctx, leg, legKey) // outside the lock, so searches overlap
+
+				mu.Lock()
+				if ctx.Err() != nil {
+					mu.Unlock()
+					return
+				}
+				if err != nil {
+					telemetry.Log("error", "runLeg func() error", map[string]any{
+						"error": err.Error(),
+					})
+					if firstErr == nil {
+						firstErr = err
+						cancel()
+					}
+					mu.Unlock()
+					return
+				}
+				if res == nil {
+					res = &ScenarioLegResult{Status: "failed", LegKey: legKey, Intent: leg}
+				}
+				scenarioLegResultMap[legKey] = res
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if firstErr != nil {
+		return nil, firstErr
+	}
+
+	if err := ctx.Err(); err != nil { // parent was canceled
+		return nil, err
+	}
+	return scenarioLegResultMap, nil
+}
+
 // ExecuteScenarioSearch executes UniqueFlightLegs in parallel (bounded by concurrency cap),
 // deduplicating in-flight calls via singleflight, skipping cached legs without spending budget,
 // and preserving partial results if any leg fails.
@@ -192,71 +322,46 @@ func (e *ScenarioExecutor) ExecuteScenarioSearch(
 	}
 
 	kv := kvStoreFromContext(ctx)
-
-	// Step 1: Pre-check cache for each unique leg. If KV store fails with an error, fail closed (503).
 	uniqueLegs := expanded.UniqueFlightLegs
-	legResultsMap := make(map[string]*ScenarioLegResult, len(uniqueLegs))
-	var mapMu sync.Mutex
 
-	// We create a bounded semaphore channel.
-	sem := make(chan struct{}, e.concurrencyCap)
-
-	g, gCtx := errgroup.WithContext(ctx)
-
-	for _, leg := range uniqueLegs {
-		intent := leg
-		legKey := LegCacheKeyForIntent(&intent)
-
-		g.Go(func() error {
-			// Acquire semaphore
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-gCtx.Done():
-				return gCtx.Err()
+	legResultsMap, err := dispatchLegsBounded(ctx, uniqueLegs, e.concurrencyCap, func(legCtx context.Context, intent FlightSearchIntent, legKey string) (*ScenarioLegResult, error) {
+		res, legErr := e.executeSingleLeg(legCtx, intent, legKey, searcher, kv, budget)
+		if legErr != nil {
+			if errors.Is(legErr, ErrCacheUnavailable) || errors.Is(legErr, ErrSearcherUnauthorized) {
+				return nil, legErr
 			}
-
-			res, err := e.executeSingleLeg(gCtx, intent, legKey, searcher, kv, budget)
-			if err != nil {
-				// If the error is ErrCacheUnavailable, fail closed immediately.
-				if errors.Is(err, ErrCacheUnavailable) {
-					return err
-				}
-				// Other errors are captured inside res (or synthesized if res is nil).
+		}
+		if res == nil {
+			res = &ScenarioLegResult{
+				LegKey:    legKey,
+				Intent:    intent,
+				Status:    "failed",
+				ErrorCode: "upstream_error",
+				Error:     "unknown leg failure",
 			}
-			if res == nil {
-				res = &ScenarioLegResult{
-					LegKey:    legKey,
-					Intent:    intent,
-					Status:    "failed",
-					ErrorCode: "upstream_error",
-					Error:     "unknown leg failure",
-				}
-			}
-
-			mapMu.Lock()
-			legResultsMap[legKey] = res
-			mapMu.Unlock()
-			return nil
-		})
-	}
-
-	if err := g.Wait(); err != nil {
-		if errors.Is(err, ErrCacheUnavailable) {
+		}
+		return res, nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrCacheUnavailable) || errors.Is(err, ErrSearcherUnauthorized) {
 			return nil, err
 		}
-		// Any context cancel / deadline
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		return nil, err
 	}
 
-	// Step 2: Assemble ordered LegResults matching UniqueFlightLegs
+	// Step 2: Assemble ordered LegResults matching UniqueFlightLegs.
 	orderedLegResults := make([]ScenarioLegResult, 0, len(uniqueLegs))
 	for _, leg := range uniqueLegs {
 		key := LegCacheKeyForIntent(&leg)
 		if res, ok := legResultsMap[key]; ok && res != nil {
-			orderedLegResults = append(orderedLegResults, *res)
+			resCopy := *res
+			if len(res.Flights) > 0 {
+				resCopy.Flights = append([]FlightResult(nil), res.Flights...)
+			}
+			orderedLegResults = append(orderedLegResults, resCopy)
 		} else {
 			orderedLegResults = append(orderedLegResults, ScenarioLegResult{
 				LegKey:    key,
@@ -268,55 +373,65 @@ func (e *ScenarioExecutor) ExecuteScenarioSearch(
 		}
 	}
 
-	// Step 3: Populate candidate scenarios with flight results and evaluate complete/partial status
+	// Step 3: Populate candidate scenarios with cloned flight slices and evaluate status.
 	completedCount := 0
 	partialCount := 0
-	failedCount := 0
 
 	updatedCandidates := make([]ScenarioCandidate, len(expanded.Scenarios))
 	for i, cand := range expanded.Scenarios {
 		outKey := LegCacheKeyForIntent(&cand.OutboundIntent)
-		retKey := LegCacheKeyForIntent(&cand.ReturnIntent)
+		isOneWay := strings.TrimSpace(cand.ReturnIntent.Origin) == "" || strings.TrimSpace(cand.ReturnIntent.Destination) == ""
+		retKey := ""
+		if !isOneWay {
+			retKey = LegCacheKeyForIntent(&cand.ReturnIntent)
+		}
 
 		outRes := legResultsMap[outKey]
-		retRes := legResultsMap[retKey]
+		var retRes *ScenarioLegResult
+		if !isOneWay {
+			retRes = legResultsMap[retKey]
+		}
 
 		c := cand
 		if outRes != nil && len(outRes.Flights) > 0 {
-			c.OutboundFlights = outRes.Flights
+			c.OutboundFlights = append([]FlightResult(nil), outRes.Flights...)
 		} else if outRes != nil && outRes.Error != "" {
 			c.OutboundError = outRes.Error
 		}
 
-		if retRes != nil && len(retRes.Flights) > 0 {
-			c.ReturnFlights = retRes.Flights
-		} else if retRes != nil && retRes.Error != "" {
-			c.ReturnError = retRes.Error
+		if !isOneWay {
+			if retRes != nil && len(retRes.Flights) > 0 {
+				c.ReturnFlights = append([]FlightResult(nil), retRes.Flights...)
+			} else if retRes != nil && retRes.Error != "" {
+				c.ReturnError = retRes.Error
+			}
 		}
 
 		hasOut := len(c.OutboundFlights) > 0
-		hasRet := len(c.ReturnFlights) > 0
+		hasRet := isOneWay || len(c.ReturnFlights) > 0
 
 		if hasOut && hasRet {
 			c.Status = "complete"
 			completedCount++
-		} else if hasOut || hasRet {
+		} else if hasOut || (!isOneWay && len(c.ReturnFlights) > 0) {
 			c.Status = "partial"
 			partialCount++
 		} else {
 			c.Status = "failed"
-			failedCount++
 		}
 		updatedCandidates[i] = c
 	}
 
-	overallStatus := "completed"
-	if completedCount == 0 && partialCount > 0 {
-		overallStatus = "partial"
-	} else if completedCount == 0 && partialCount == 0 {
-		overallStatus = "failed"
-	} else if completedCount < len(updatedCandidates) {
-		overallStatus = "partial"
+	overallStatus := "expanded"
+	if len(updatedCandidates) > 0 {
+		switch {
+		case completedCount == len(updatedCandidates):
+			overallStatus = "completed"
+		case completedCount > 0 || partialCount > 0:
+			overallStatus = "partial"
+		default:
+			overallStatus = "failed"
+		}
 	}
 
 	expandedCopy := *expanded
@@ -337,9 +452,11 @@ func (e *ScenarioExecutor) executeSingleLeg(
 	kv KVStore,
 	budget *ScenarioBudget,
 ) (*ScenarioLegResult, error) {
-	// 1. Check Valkey cache first
-	if kv != nil {
-		cached, err := kv.GetValue(legKey)
+	cacheKey := ScenarioLegResultCacheKey(&intent)
+
+	// 1. Check Valkey cache first (fail closed on KV errors per ADR-0013).
+	if kv != nil && cacheKey != "" {
+		cached, err := kv.GetValue(cacheKey)
 		if err != nil {
 			return nil, fmt.Errorf("%w: leg cache read failed: %v", ErrCacheUnavailable, err)
 		}
@@ -347,8 +464,8 @@ func (e *ScenarioExecutor) executeSingleLeg(
 			var flights []FlightResult
 			if jsonErr := json.Unmarshal([]byte(cached), &flights); jsonErr == nil && len(flights) > 0 {
 				telemetry.Log("info", "scenario.leg_cache_hit", map[string]any{
-					"origin":      intent.Origin,
-					"destination": intent.Destination,
+					"origin":       intent.Origin,
+					"destination":  intent.Destination,
 					"flight_count": len(flights),
 				})
 				return &ScenarioLegResult{
@@ -362,8 +479,7 @@ func (e *ScenarioExecutor) executeSingleLeg(
 		}
 	}
 
-	// If no searcher was provided (e.g. FlightClaw not connected or test mode without searcher),
-	// return empty fares with structured error.
+	// If no searcher was provided (e.g. FlightClaw not connected), return structured error.
 	if searcher == nil {
 		return &ScenarioLegResult{
 			LegKey:    legKey,
@@ -374,26 +490,36 @@ func (e *ScenarioExecutor) executeSingleLeg(
 		}, nil
 	}
 
-	// 2. Coalesce in-flight queries via singleflight using legKey
-	ch := e.sf.DoChan(legKey, func() (any, error) {
-		// Inside singleflight: double-check cache in case another flight just set it
-		if kv != nil {
-			if cached, err := kv.GetValue(legKey); err == nil && cached != "" {
-				var flights []FlightResult
-				if jsonErr := json.Unmarshal([]byte(cached), &flights); jsonErr == nil && len(flights) > 0 {
-					return &ScenarioLegResult{
-						LegKey:  legKey,
-						Intent:  intent,
-						Flights: flights,
-						Status:  "ok",
-						Cached:  true,
-					}, nil
-				}
-			}
-		}
+	// 2. Coalesce in-flight queries and execute upstream search.
+	return e.executeLegWithCoalescing(ctx, intent, legKey, cacheKey, searcher, kv, budget)
+}
 
-		// Check time cap
-		if budget != nil && budget.TimeLeft() <= 0 {
+// executeLegWithCoalescing shares ONE airline API call when two callers ask for the same
+// flight at the same time (via singleflight), without letting Caller A's bad state break Caller B.
+func (e *ScenarioExecutor) executeLegWithCoalescing(
+	ctx context.Context,
+	intent FlightSearchIntent,
+	legKey string,
+	cacheKey string,
+	searcher FlightSearcher,
+	kv KVStore,
+	budget *ScenarioBudget,
+) (*ScenarioLegResult, error) {
+	// 1. If this caller is already canceled, return early without entering singleflight.
+	if ctx.Err() != nil {
+		return &ScenarioLegResult{
+			LegKey:    legKey,
+			Intent:    intent,
+			Status:    "failed",
+			ErrorCode: "timeout",
+			Error:     "search timed out for leg",
+		}, nil
+	}
+
+	// 2. If this caller's time or call budget is already exhausted, return early so they
+	//    never poison the shared singleflight key for other callers with a fresh budget.
+	if budget != nil {
+		if budget.TimeLeft() <= 0 || budget.EffectiveLegTimeout() <= 0 {
 			return &ScenarioLegResult{
 				LegKey:    legKey,
 				Intent:    intent,
@@ -402,9 +528,143 @@ func (e *ScenarioExecutor) executeSingleLeg(
 				Error:     "prompt time cap reached before leg could be searched",
 			}, nil
 		}
+		if budget.Remaining() <= 0 {
+			telemetry.Log("warn", "scenario.budget_exhausted", map[string]any{
+				"origin":      intent.Origin,
+				"destination": intent.Destination,
+				"calls_made":  budget.CallsMade(),
+			})
+			return &ScenarioLegResult{
+				LegKey:    legKey,
+				Intent:    intent,
+				Status:    "failed",
+				ErrorCode: "budget_exhausted",
+				Error:     "FlightClaw call budget limit reached for this scenario search",
+			}, nil
+		}
+	}
 
-		// Try acquire call budget
-		if budget != nil && !budget.TryAcquire() {
+	// Detach the upstream search from this caller's cancellation so if the leader
+	// disconnects, any coalesced waiters still receive the completed result.
+	upstreamCtx := context.WithoutCancel(ctx)
+	resCh := e.sf.DoChan(legKey, func() (any, error) {
+		return e.runUpstreamLegSearch(upstreamCtx, intent, legKey, cacheKey, searcher, kv, budget)
+	})
+
+	// Listen to BOTH the shared singleflight result and this caller's own cancellation.
+	select {
+	case <-ctx.Done():
+		return &ScenarioLegResult{
+			LegKey:    legKey,
+			Intent:    intent,
+			Status:    "failed",
+			ErrorCode: "timeout",
+			Error:     "search timed out for leg",
+		}, nil
+	case sfRes := <-resCh:
+		if sfRes.Err != nil {
+			return nil, sfRes.Err
+		}
+		legRes, ok := sfRes.Val.(*ScenarioLegResult)
+		if !ok || legRes == nil {
+			return &ScenarioLegResult{
+				LegKey:    legKey,
+				Intent:    intent,
+				Status:    "failed",
+				ErrorCode: "upstream_error",
+				Error:     "unexpected singleflight result",
+			}, nil
+		}
+		return legRes, nil
+	}
+}
+
+// runUpstreamLegSearch executes a single upstream FlightSearcher.Search call with bounded timeout,
+// shared budget wiring, structured error classification, and best-effort Valkey caching.
+func (e *ScenarioExecutor) runUpstreamLegSearch(
+	upstreamCtx context.Context,
+	intent FlightSearchIntent,
+	legKey string,
+	cacheKey string,
+	searcher FlightSearcher,
+	kv KVStore,
+	budget *ScenarioBudget,
+) (*ScenarioLegResult, error) {
+	// Double-check Valkey cache (fail closed on KV errors per ADR-0013).
+	if kv != nil && cacheKey != "" {
+		cached, err := kv.GetValue(cacheKey)
+		if err != nil {
+			return nil, fmt.Errorf("%w: leg cache read failed: %v", ErrCacheUnavailable, err)
+		}
+		if cached != "" {
+			var flights []FlightResult
+			if jsonErr := json.Unmarshal([]byte(cached), &flights); jsonErr == nil && len(flights) > 0 {
+				return &ScenarioLegResult{
+					LegKey:  legKey,
+					Intent:  intent,
+					Flights: flights,
+					Status:  "ok",
+					Cached:  true,
+				}, nil
+			}
+		}
+	}
+
+	perLeg := defaultScenarioPerLegTimeout
+	if budget != nil {
+		if budget.TimeLeft() <= 0 {
+			return &ScenarioLegResult{
+				LegKey:    legKey,
+				Intent:    intent,
+				Status:    "failed",
+				ErrorCode: "timeout",
+				Error:     "prompt time cap reached before leg could be searched",
+			}, nil
+		}
+		perLeg = budget.EffectiveLegTimeout()
+		if perLeg <= 0 {
+			return &ScenarioLegResult{
+				LegKey:    legKey,
+				Intent:    intent,
+				Status:    "failed",
+				ErrorCode: "timeout",
+				Error:     "prompt time cap reached before leg could be searched",
+			}, nil
+		}
+	}
+
+	budgetAware, isBudgetAware := searcher.(BudgetAwareFlightSearcher)
+	managesOwnBudget := isBudgetAware && budgetAware.ManagesSearchBudget()
+
+	if budget != nil && !managesOwnBudget {
+		if !budget.TryAcquire() {
+			telemetry.Log("warn", "scenario.budget_exhausted", map[string]any{
+				"origin":      intent.Origin,
+				"destination": intent.Destination,
+				"calls_made":  budget.CallsMade(),
+			})
+			return &ScenarioLegResult{
+				LegKey:    legKey,
+				Intent:    intent,
+				Status:    "failed",
+				ErrorCode: "budget_exhausted",
+				Error:     "FlightClaw call budget limit reached for this scenario search",
+			}, nil
+		}
+	}
+
+	legCtx, cancel := context.WithTimeout(upstreamCtx, perLeg)
+	defer cancel()
+	if budget != nil {
+		legCtx = WithSearchBudget(legCtx, budget)
+	}
+
+	flights, searchErr := searcher.Search(legCtx, &intent)
+	if searchErr != nil {
+		if errors.Is(searchErr, ErrCacheUnavailable) || errors.Is(searchErr, ErrSearcherUnauthorized) {
+			return nil, searchErr
+		}
+		if errors.Is(searchErr, ErrScenarioBudgetExhausted) {
 			telemetry.Log("warn", "scenario.budget_exhausted", map[string]any{
 				"origin":      intent.Origin,
 				"destination": intent.Destination,
@@ -419,89 +679,56 @@ func (e *ScenarioExecutor) executeSingleLeg(
 			}, nil
 		}
 
-		// Bounded per-leg timeout
-		perLeg := defaultScenarioPerLegTimeout
-		if budget != nil {
-			remTime := budget.TimeLeft()
-			perLeg = budget.PerLegTimeout()
-			if remTime < perLeg {
-				perLeg = remTime
-			}
-		}
+		isTimeout := errors.Is(searchErr, context.DeadlineExceeded) ||
+			errors.Is(searchErr, context.Canceled) ||
+			legCtx.Err() != nil
 
-		legCtx, cancel := context.WithTimeout(ctx, perLeg)
-		defer cancel()
-
-		flights, searchErr := searcher.Search(legCtx, &intent)
-		if searchErr != nil {
-			isTimeout := errors.Is(searchErr, context.DeadlineExceeded) ||
-				errors.Is(searchErr, context.Canceled) ||
-				legCtx.Err() != nil
-
-			if isTimeout {
-				return &ScenarioLegResult{
-					LegKey:    legKey,
-					Intent:    intent,
-					Status:    "failed",
-					ErrorCode: "timeout",
-					Error:     "search timed out for leg",
-				}, nil
-			}
-
-			if errors.Is(searchErr, ErrCacheUnavailable) {
-				return nil, searchErr
-			}
-
+		if isTimeout {
 			return &ScenarioLegResult{
 				LegKey:    legKey,
 				Intent:    intent,
 				Status:    "failed",
-				ErrorCode: "upstream_error",
-				Error:     searchErr.Error(),
+				ErrorCode: "timeout",
+				Error:     "search timed out for leg",
 			}, nil
 		}
 
-		if len(flights) == 0 {
-			return &ScenarioLegResult{
-				LegKey:    legKey,
-				Intent:    intent,
-				Status:    "failed",
-				ErrorCode: "no_fares",
-				Error:     "no flights found for this leg",
-			}, nil
-		}
-
-		// Cache successful results in Valkey
-		if kv != nil {
-			if raw, err := json.Marshal(flights); err == nil {
-				_ = kv.SetValue(legKey, string(raw), DefaultLegCacheTTL)
-			}
-		}
-
-		return &ScenarioLegResult{
-			LegKey:  legKey,
-			Intent:  intent,
-			Flights: flights,
-			Status:  "ok",
-		}, nil
-	})
-
-	select {
-	case <-ctx.Done():
 		return &ScenarioLegResult{
 			LegKey:    legKey,
 			Intent:    intent,
 			Status:    "failed",
-			ErrorCode: "timeout",
-			Error:     ctx.Err().Error(),
+			ErrorCode: "upstream_error",
+			Error:     searchErr.Error(),
 		}, nil
-	case sfRes := <-ch:
-		if sfRes.Err != nil {
-			return nil, sfRes.Err
-		}
-		if res, ok := sfRes.Val.(*ScenarioLegResult); ok {
-			return res, nil
-		}
-		return nil, errors.New("invalid singleflight result type")
 	}
+
+	if len(flights) == 0 {
+		return &ScenarioLegResult{
+			LegKey:    legKey,
+			Intent:    intent,
+			Status:    "failed",
+			ErrorCode: "no_fares",
+			Error:     "no flights found for this leg",
+		}, nil
+	}
+
+	// Best-effort cache write in Valkey with failure telemetry (ADR-0013).
+	if kv != nil && cacheKey != "" {
+		if raw, err := json.Marshal(flights); err == nil {
+			if setErr := kv.SetValue(cacheKey, string(raw), DefaultLegCacheTTL); setErr != nil {
+				telemetry.Log("warn", "valkey.scenario_leg_set_failed", map[string]any{
+					"origin":      intent.Origin,
+					"destination": intent.Destination,
+					"error":       setErr.Error(),
+				})
+			}
+		}
+	}
+
+	return &ScenarioLegResult{
+		LegKey:  legKey,
+		Intent:  intent,
+		Flights: flights,
+		Status:  "ok",
+	}, nil
 }

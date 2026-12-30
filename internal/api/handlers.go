@@ -413,6 +413,13 @@ func writeLLMSearchError(c *gin.Context, err error) {
 		c.AbortWithStatusJSON(http.StatusUnprocessableEntity, valErr)
 		return
 	}
+	if errors.Is(err, llm.ErrSearcherUnauthorized) {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+			"error": "Your FlightClaw session expired or was revoked. Please reconnect FlightClaw.",
+			"code":  "flightclaw_auth_expired",
+		})
+		return
+	}
 	if errors.Is(err, llm.ErrCacheUnavailable) {
 		// Valkey backs both the request budget and the short-term caches; if it is
 		// unreachable we fail closed instead of silently spending provider quota.
