@@ -48,7 +48,7 @@ var confirmationSchema = &JSONSchema{
 	Description: "Extracted travel reservation details from confirmation documents",
 	Properties: map[string]Property{
 		"type":             {Type: "string", Description: "flight|train|bus|hotel|airbnb|homestay", Enum: []string{"flight", "train", "bus", "hotel", "airbnb", "homestay"}},
-		"tripType":         {Type: "string", Description: "oneway|roundtrip|multicity", Enum: []string{"", "oneway", "roundtrip", "multicity"}},
+		"tripType":         {Type: "string", Description: "oneway|roundtrip|multicity"},
 		"confirmationCode": {Type: "string", Description: "Confirmation code or record locator"},
 		"carrier":          {Type: "string", Description: "Carrier or airline name"},
 		"vehicleNumber":    {Type: "string", Description: "Flight number, train number, or vehicle number"},
@@ -59,12 +59,12 @@ var confirmationSchema = &JSONSchema{
 		"departureTime":    {Type: "string", Description: "YYYY-MM-DD HH:MM (24-hour local time)"},
 		"arrivalTime":      {Type: "string", Description: "YYYY-MM-DD HH:MM (24-hour local time)"},
 		"seat":             {Type: "string", Description: "Seat assignment"},
-		"cabinClass":       {Type: "string", Description: "Economy|Premium Economy|Business|First", Enum: []string{"", "Economy", "Premium Economy", "Business", "First"}},
+		"cabinClass":       {Type: "string", Description: "Economy|Premium Economy|Business|First"},
 		"bookingClass":     {Type: "string", Description: "1-letter fare code like Q, Y, J"},
 		"passengerName":    {Type: "string", Description: "Passenger full name"},
 		"price":            {Type: "number", Description: "Total reservation price"},
 		"currency":         {Type: "string", Description: "Currency code e.g. USD"},
-		"status":           {Type: "string", Description: "confirmed|cancelled|pending", Enum: []string{"", "confirmed", "cancelled", "pending"}},
+		"status":           {Type: "string", Description: "confirmed|cancelled|pending"},
 		"notes":            {Type: "string", Description: "Ticket number or notes"},
 	},
 	Required: []string{
@@ -218,22 +218,50 @@ func normalizeParsedConfirmation(p *ParsedConfirmation) {
 	if p == nil {
 		return
 	}
-	if p.Type == "" {
+
+	// Normalize booking type and fall back to "flight" when empty.
+	p.Type = strings.ToLower(strings.TrimSpace(p.Type))
+	if p.Type == "" || p.Type == "plane" {
 		p.Type = "flight"
 	}
-	if p.TripType == "" {
+
+	// Normalize trip type so small casing differences don't break downstream logic.
+	switch strings.ToLower(strings.TrimSpace(p.TripType)) {
+	case "roundtrip", "round-trip", "round trip":
+		p.TripType = "roundtrip"
+	case "multicity", "multi-city", "multi city":
+		p.TripType = "multicity"
+	default:
 		p.TripType = "oneway"
 	}
+
 	if p.Currency == "" {
 		p.Currency = "USD"
 	}
-	if p.Status == "" {
+
+	// Normalize status to one of confirmed, cancelled, or pending.
+	switch strings.ToLower(strings.TrimSpace(p.Status)) {
+	case "cancelled", "canceled":
+		p.Status = "cancelled"
+	case "pending":
+		p.Status = "pending"
+	default:
 		p.Status = "confirmed"
 	}
-	if p.CabinClass == "" {
+
+	// Normalize common airline cabin labels (e.g. "Basic Economy", "Main Cabin") into our 4 tiers.
+	switch strings.ToLower(strings.TrimSpace(p.CabinClass)) {
+	case "first", "first class":
+		p.CabinClass = "First"
+	case "business", "business class":
+		p.CabinClass = "Business"
+	case "premium economy", "premium":
+		p.CabinClass = "Premium Economy"
+	default:
 		p.CabinClass = "Economy"
 	}
-	if p.Type == "flight" || p.Type == "plane" {
+
+	if p.Type == "flight" {
 		if trimmedCarrier := strings.TrimSpace(p.Carrier); len(trimmedCarrier) == 2 {
 			if al, ok := traveldata.GetAirline(trimmedCarrier); ok && al.Name != "" {
 				p.Carrier = al.Name

@@ -54,7 +54,6 @@ func Run() {
 		telemetry.Fatal("Could not connect to database: ", err)
 	}
 	defer database.Close()
-	llm.SetUsageRecorder(database)
 
 	// Initialize Valkey session store (e.g. Aiven for Valkey via VALKEY_URL)
 	valkeyURL := strings.TrimSpace(os.Getenv("VALKEY_URL"))

@@ -9,15 +9,17 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"travel-app/internal/telemetry"
 
 	"github.com/google/uuid"
-	"travel-app/internal/telemetry"
 )
 
 // UsageRecorder captures LLM usage (token consumption and estimated cost) per session in Turso/SQLite.
@@ -224,12 +226,16 @@ func (s *JSONSchema) ToOllamaSchema() any {
 // ErrSchemaValidation indicates a provider responded, but its payload failed JSON schema validation.
 var ErrSchemaValidation = errors.New("schema validation failed")
 
-// Validate checks that raw data is valid JSON and contains all required schema fields
-// (recursing into present nested objects and object arrays).
+// Validate checks that raw data is a valid JSON object and matches the schema
+// (required fields, primitive types, enums, nested objects, and arrays).
 func (s *JSONSchema) Validate(raw []byte) error {
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return fmt.Errorf("%w: invalid JSON: %v", ErrSchemaValidation, err)
+	}
+	// Literal JSON "null" unmarshals into a nil map without an error; reject it.
+	if m == nil {
+		return fmt.Errorf("%w: root value must be a JSON object", ErrSchemaValidation)
 	}
 	if s == nil {
 		return nil
@@ -238,6 +244,7 @@ func (s *JSONSchema) Validate(raw []byte) error {
 }
 
 func validateObjectFields(prefix string, obj map[string]any, props map[string]Property, required []string) error {
+	// Step 1: Check that every required key is present and non-null.
 	var missing []string
 	for _, reqField := range required {
 		if val, exists := obj[reqField]; !exists || val == nil {
@@ -252,6 +259,7 @@ func validateObjectFields(prefix string, obj map[string]any, props map[string]Pr
 		return fmt.Errorf("%w: missing required fields [%s]", ErrSchemaValidation, strings.Join(missing, ", "))
 	}
 
+	// Step 2: Validate each present, non-null field against its Property rule.
 	for field, prop := range props {
 		val, exists := obj[field]
 		if !exists || val == nil {
@@ -261,92 +269,113 @@ func validateObjectFields(prefix string, obj map[string]any, props map[string]Pr
 		if prefix != "" {
 			fieldPath = prefix + "." + field
 		}
-		switch strings.ToLower(prop.Type) {
-		case "string":
-			s, ok := val.(string)
-			if !ok {
-				return fmt.Errorf("%w: field %s must be a string", ErrSchemaValidation, fieldPath)
-			}
-			if len(prop.Enum) > 0 {
-				matched := false
-				for _, allowed := range prop.Enum {
-					if s == allowed {
-						matched = true
-						break
-					}
-				}
-				if !matched {
-					return fmt.Errorf("%w: field %s value %q not in enum %v", ErrSchemaValidation, fieldPath, s, prop.Enum)
-				}
-			}
-		case "number":
-			if _, ok := val.(float64); !ok {
-				return fmt.Errorf("%w: field %s must be a number", ErrSchemaValidation, fieldPath)
-			}
-		case "integer":
-			f, ok := val.(float64)
-			if !ok || f != math.Trunc(f) {
-				return fmt.Errorf("%w: field %s must be an integer", ErrSchemaValidation, fieldPath)
-			}
-		case "boolean":
-			if _, ok := val.(bool); !ok {
-				return fmt.Errorf("%w: field %s must be a boolean", ErrSchemaValidation, fieldPath)
-			}
-		case "object":
-			child, ok := val.(map[string]any)
-			if !ok {
-				return fmt.Errorf("%w: field %s must be an object", ErrSchemaValidation, fieldPath)
-			}
-			if len(prop.Properties) > 0 || len(prop.Required) > 0 {
-				if err := validateObjectFields(fieldPath, child, prop.Properties, prop.Required); err != nil {
-					return err
-				}
-			}
-		case "array":
-			arr, ok := val.([]any)
-			if !ok {
-				return fmt.Errorf("%w: field %s must be an array", ErrSchemaValidation, fieldPath)
-			}
-			if prop.Items != nil {
-				for idx, elem := range arr {
-					if elem == nil {
-						continue
-					}
-					itemPath := fmt.Sprintf("%s[%d]", fieldPath, idx)
-					switch strings.ToLower(prop.Items.Type) {
-					case "string":
-						if _, ok := elem.(string); !ok {
-							return fmt.Errorf("%w: field %s must be a string", ErrSchemaValidation, itemPath)
-						}
-					case "number":
-						if _, ok := elem.(float64); !ok {
-							return fmt.Errorf("%w: field %s must be a number", ErrSchemaValidation, itemPath)
-						}
-					case "integer":
-						f, ok := elem.(float64)
-						if !ok || f != math.Trunc(f) {
-							return fmt.Errorf("%w: field %s must be an integer", ErrSchemaValidation, itemPath)
-						}
-					case "boolean":
-						if _, ok := elem.(bool); !ok {
-							return fmt.Errorf("%w: field %s must be a boolean", ErrSchemaValidation, itemPath)
-						}
-					case "object":
-						child, ok := elem.(map[string]any)
-						if !ok {
-							return fmt.Errorf("%w: field %s must be an object", ErrSchemaValidation, itemPath)
-						}
-						if len(prop.Items.Properties) > 0 || len(prop.Items.Required) > 0 {
-							if err := validateObjectFields(itemPath, child, prop.Items.Properties, prop.Items.Required); err != nil {
-								return err
-							}
-						}
-					}
-				}
-			}
+		if err := validateValue(fieldPath, val, prop); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// Given a decoded JSON value `val` at `path` and a schema rule `prop`, verify that `val`
+// conforms to `prop` and return nil if valid. If invalid, return an error wrapping
+// `ErrSchemaValidation` that includes `path` in the message.
+func validateValue(path string, val any, prop Property) error {
+	if val == nil {
+		return nil
+	}
+	switch strings.ToLower(prop.Type) {
+	case "string":
+		if str, ok := val.(string); ok {
+			if len(prop.Enum) > 0 {
+				stringInEnum := slices.Contains(prop.Enum, str)
+				if !stringInEnum {
+					return fmt.Errorf("%w: %s not in enum", ErrSchemaValidation, path)
+				}
+			}
+			return nil
+		} else {
+			return fmt.Errorf("%w: %s must be a string", ErrSchemaValidation, path)
+		}
+	case "number":
+		if _, ok := val.(float64); ok {
+			return nil
+		} else {
+			return fmt.Errorf("%w: %s must be a number", ErrSchemaValidation, path)
+		}
+	case "integer":
+		if integer, ok := val.(float64); ok {
+			if math.Trunc(integer) == integer {
+				return nil
+			} else {
+				return fmt.Errorf("%w: %s must be an integer", ErrSchemaValidation, path)
+			}
+		} else {
+			return fmt.Errorf("%w: %s must be an integer", ErrSchemaValidation, path)
+		}
+	case "boolean":
+		if _, ok := val.(bool); ok {
+			return nil
+		} else {
+			return fmt.Errorf("%w: %s must be a boolean", ErrSchemaValidation, path)
+		}
+	case "array":
+		if arr, ok := val.([]any); ok {
+			if prop.Items != nil {
+				for idx, element := range arr {
+					arrErr := validateValue(path+fmt.Sprintf("[%d]", idx), element, *prop.Items)
+					if arrErr != nil {
+						return arrErr
+					}
+				}
+				return nil
+			}
+			return nil
+		} else {
+			return fmt.Errorf("%w: %s must be an array", ErrSchemaValidation, path)
+		}
+	case "object":
+		if obj, ok := val.(map[string]any); ok {
+			if prop.Properties != nil || len(prop.Required) > 0 {
+				objErr := validateObjectFields(path, obj, prop.Properties, prop.Required)
+				if objErr != nil {
+					return objErr
+				}
+			}
+			return nil
+		} else {
+			return fmt.Errorf("%w: %s must be an object", ErrSchemaValidation, path)
+		}
+	default:
+		return nil
+	}
+}
+
+// Given a valid UTF-8 string `s` and a maximum byte length `maxBytes`, return the longest
+// prefix of `s` whose byte length is <= maxBytes without splitting any multi-byte UTF-8
+// character in half.
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) == 0 {
+		return ""
+	}
+	if maxBytes >= len(s) {
+		return s
+	}
+
+	var outputString strings.Builder
+	idx := 0
+	for maxBytes > 0 {
+		if idx >= len(s) {
+			break
+		}
+		r, bytesCurrentChar := utf8.DecodeRuneInString(s[idx:])
+		if bytesCurrentChar > maxBytes {
+			break
+		}
+		outputString.WriteString(string(r))
+		idx += bytesCurrentChar
+		maxBytes -= bytesCurrentChar
+	}
+	return outputString.String()
 }
 
 // GatewayRequest defines an invocation of the LLM gateway.
@@ -401,62 +430,65 @@ type HTTPError struct {
 	Body       string
 }
 
+const maxHTTPErrorLogBytes = 512
+
 func (e *HTTPError) Error() string {
-	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, strings.TrimSpace(e.Body))
+	// Keep error messages compact so large HTML 502/503 pages don't bloat logs.
+	body := strings.TrimSpace(e.Body)
+	if len(body) > maxHTTPErrorLogBytes {
+		body = truncateUTF8(body, maxHTTPErrorLogBytes) + "...(truncated)"
+	}
+	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, body)
 }
 
-// isTimeoutError reports whether an error was caused by a deadline or timeout.
-// Timeouts must not be retried on the same provider so alternate providers can use
-// the remaining overall budget.
-func isTimeoutError(err error) bool {
+// providerErrorAction tells the gateway how to react after a provider attempt fails.
+type providerErrorAction int
+
+const (
+	// actionRetrySameProvider retries the same provider with backoff (e.g. transient 429/502/503).
+	actionRetrySameProvider providerErrorAction = iota
+	// actionFallbackNextProvider stops retrying this provider and immediately tries the next provider.
+	actionFallbackNextProvider
+	// actionAbortRequest stops the entire gateway call without trying any fallback providers.
+	actionAbortRequest
+)
+
+// Determine how to handle LLM provider errors
+func classifyProviderError(ctx context.Context, err error) providerErrorAction {
+	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// Abort regardless of err
+		return actionAbortRequest
+	}
+
 	if err == nil {
-		return false
+		// Defense against nil err
+		return actionFallbackNextProvider
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return true
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "timeout") || strings.Contains(msg, "deadline exceeded")
-}
 
-// isTemporaryError reports whether an error is transient and should be retried.
-// Timeouts are excluded from retryable errors so fallbacks can execute before budget expires.
-func isTemporaryError(err error) bool {
-	if err == nil || isTimeoutError(err) {
-		return false
+	if errors.Is(err, context.DeadlineExceeded) {
+		// e.g. parent ctx is still alive, initial LLM provider call times out after 20s (context.DeadlineExceeded)
+		// fallback to next provider to use the remaining budget
+		return actionFallbackNextProvider
 	}
-	var httpErr *HTTPError
-	if errors.As(err, &httpErr) {
+
+	if httpErr, ok := errors.AsType[*HTTPError](err); ok {
 		switch httpErr.StatusCode {
-		case http.StatusTooManyRequests, // 429
-			http.StatusInternalServerError, // 500
-			http.StatusBadGateway,          // 502
-			http.StatusServiceUnavailable,  // 503
-			http.StatusGatewayTimeout:      // 504
-			return true
+		case http.StatusServiceUnavailable, http.StatusTooManyRequests,
+			http.StatusInternalServerError, http.StatusBadGateway:
+			// 429, 500, 502 and 503 error codes should retry
+			return actionRetrySameProvider
 		default:
-			return false
+			return actionFallbackNextProvider
 		}
 	}
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Temporary() {
-		return true
+
+	// Transient connection reset retries same provider
+	if strings.Contains(err.Error(), "connection reset by peer") {
+		return actionRetrySameProvider
 	}
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "service unavailable") ||
-		strings.Contains(msg, "503") ||
-		strings.Contains(msg, "429") ||
-		strings.Contains(msg, "502") ||
-		strings.Contains(msg, "connection reset") ||
-		strings.Contains(msg, "connection refused") ||
-		strings.Contains(msg, "eof") {
-		return true
-	}
-	return false
+
+	// Default: Fallback
+	return actionFallbackNextProvider
 }
 
 type gatewayImpl struct {
@@ -539,6 +571,29 @@ func (g *gatewayImpl) resolveProviders(req GatewayRequest) []Provider {
 	return providers
 }
 
+// Persist billed LLM usage to `recorder` even when the caller's request `ctx` is already
+// canceled or only milliseconds away from its deadline, without hanging forever if the DB is slow.
+func recordUsageWithBudget(ctx context.Context, recorder UsageRecorder, sessionID string, tokensUsed int, cost float64) (err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Keep trace/request values, but ignore the caller's cancellation
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	// Turn a recorder panic into an error
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("record LLM usage panicked: %v", r)
+		}
+	}()
+
+	if err := recorder.RecordLLMUsage(writeCtx, sessionID, tokensUsed, cost); err != nil {
+		return fmt.Errorf("record LLM usage: %w", err)
+	}
+	return nil
+}
+
 func (g *gatewayImpl) recordAttemptUsage(ctx context.Context, sessionID string, p Provider, prompt string, res *ProviderResult) (tokensUsed, promptTokens, outputTokens int, cost float64) {
 	if res == nil {
 		return 0, 0, 0, 0
@@ -550,6 +605,7 @@ func (g *gatewayImpl) recordAttemptUsage(ctx context.Context, sessionID string, 
 		if promptTokens > 0 || outputTokens > 0 {
 			tokensUsed = promptTokens + outputTokens
 		} else {
+			// Fallback rough estimate (~4 characters per token) when provider omits usage metadata.
 			promptTokens = len(prompt) / 4
 			outputTokens = len(res.Content) / 4
 			tokensUsed = promptTokens + outputTokens
@@ -563,7 +619,7 @@ func (g *gatewayImpl) recordAttemptUsage(ctx context.Context, sessionID string, 
 		recorder = getUsageRecorder()
 	}
 	if recorder != nil {
-		if recErr := recorder.RecordLLMUsage(ctx, sessionID, tokensUsed, cost); recErr != nil {
+		if recErr := recordUsageWithBudget(ctx, recorder, sessionID, tokensUsed, cost); recErr != nil {
 			telemetry.Log("warn", "gateway.usage_record_failed", map[string]any{
 				"error":           recErr.Error(),
 				"chat_session_id": sessionID,
@@ -597,59 +653,58 @@ func (g *gatewayImpl) Execute(ctx context.Context, req GatewayRequest) (*Gateway
 
 	var lastErr error
 	for i, provider := range providers {
-		res, retries, err := g.executeProviderWithRetry(ctx, provider, req)
-		if res != nil {
-			// Record every billed attempt that generated tokens/output, even if schema validation
-			// subsequently fails and triggers a fallback.
+		res, retries, action, err := g.executeProviderWithRetry(ctx, provider, req)
+		if err == nil && res != nil {
+			// Record every billed attempt that returned output, even if schema validation fails.
 			tokensUsed, promptTokens, outputTokens, cost := g.recordAttemptUsage(ctx, chatSessionID, provider, req.Prompt, res)
 
-			if err == nil {
-				cleanedJSON := []byte(stripJSONFences(res.Content))
+			cleanedJSON := []byte(stripJSONFences(res.Content))
 
-				// Schema enforcement check
-				if req.Schema != nil {
-					if valErr := req.Schema.Validate(cleanedJSON); valErr != nil {
-						lastErr = fmt.Errorf("provider %s failed schema validation: %w", provider.Name(), valErr)
-						telemetry.Log("error", "gateway.schema_error", map[string]any{
-							"provider":        provider.Name(),
-							"model":           provider.Model(),
-							"error":           valErr.Error(),
-							"chat_session_id": chatSessionID,
-						})
-						continue // Fall back to next provider
-					}
+			// Schema enforcement check
+			if req.Schema != nil {
+				if valErr := req.Schema.Validate(cleanedJSON); valErr != nil {
+					lastErr = fmt.Errorf("provider %s failed schema validation: %w", provider.Name(), valErr)
+					telemetry.Log("error", "gateway.schema_error", map[string]any{
+						"provider":        provider.Name(),
+						"model":           provider.Model(),
+						"tokens_used":     tokensUsed,
+						"estimated_cost":  cost,
+						"error":           valErr.Error(),
+						"chat_session_id": chatSessionID,
+					})
+					continue // Fall back to next provider
 				}
-
-				duration := time.Since(startTime)
-				resp := &GatewayResponse{
-					RawJSON:       cleanedJSON,
-					Provider:      provider.Name(),
-					Model:         provider.Model(),
-					Engine:        provider.EngineName(),
-					TokensUsed:    tokensUsed,
-					PromptTokens:  promptTokens,
-					OutputTokens:  outputTokens,
-					EstimatedCost: cost,
-					Duration:      duration,
-					Retries:       retries,
-				}
-
-				// Log to Axiom
-				telemetry.Log("info", "gateway.request", map[string]any{
-					"provider":        resp.Provider,
-					"model":           resp.Model,
-					"parser_engine":   resp.Engine,
-					"tokens_used":     resp.TokensUsed,
-					"prompt_tokens":   resp.PromptTokens,
-					"output_tokens":   resp.OutputTokens,
-					"estimated_cost":  resp.EstimatedCost,
-					"duration_ms":     duration.Milliseconds(),
-					"retries":         resp.Retries,
-					"chat_session_id": chatSessionID,
-				})
-
-				return resp, nil
 			}
+
+			duration := time.Since(startTime)
+			resp := &GatewayResponse{
+				RawJSON:       cleanedJSON,
+				Provider:      provider.Name(),
+				Model:         provider.Model(),
+				Engine:        provider.EngineName(),
+				TokensUsed:    tokensUsed,
+				PromptTokens:  promptTokens,
+				OutputTokens:  outputTokens,
+				EstimatedCost: cost,
+				Duration:      duration,
+				Retries:       retries,
+			}
+
+			// Log to Axiom
+			telemetry.Log("info", "gateway.request", map[string]any{
+				"provider":        resp.Provider,
+				"model":           resp.Model,
+				"parser_engine":   resp.Engine,
+				"tokens_used":     resp.TokensUsed,
+				"prompt_tokens":   resp.PromptTokens,
+				"output_tokens":   resp.OutputTokens,
+				"estimated_cost":  resp.EstimatedCost,
+				"duration_ms":     duration.Milliseconds(),
+				"retries":         resp.Retries,
+				"chat_session_id": chatSessionID,
+			})
+
+			return resp, nil
 		}
 
 		if err == nil {
@@ -658,6 +713,12 @@ func (g *gatewayImpl) Execute(ctx context.Context, req GatewayRequest) (*Gateway
 			err = errors.New("provider returned no result")
 		}
 		lastErr = err
+
+		// Do not try fallback providers when the caller canceled or the overall budget expired.
+		if action == actionAbortRequest || ctx.Err() != nil {
+			break
+		}
+
 		if i < len(providers)-1 {
 			nextProvider := providers[i+1]
 			telemetry.Log("warn", "gateway.fallback", map[string]any{
@@ -681,7 +742,7 @@ func (g *gatewayImpl) Execute(ctx context.Context, req GatewayRequest) (*Gateway
 	return nil, fmt.Errorf("all gateway providers failed: %w", lastErr)
 }
 
-func (g *gatewayImpl) executeProviderWithRetry(ctx context.Context, p Provider, req GatewayRequest) (*ProviderResult, int, error) {
+func (g *gatewayImpl) executeProviderWithRetry(ctx context.Context, p Provider, req GatewayRequest) (*ProviderResult, int, providerErrorAction, error) {
 	var lastErr error
 	retries := 0
 
@@ -697,31 +758,26 @@ func (g *gatewayImpl) executeProviderWithRetry(ctx context.Context, p Provider, 
 			})
 			select {
 			case <-ctx.Done():
-				return nil, retries, ctx.Err()
+				return nil, retries, actionAbortRequest, ctx.Err()
 			case <-time.After(time.Duration(attempt) * g.retryBackoff):
 			}
 		}
 
 		res, err := p.Execute(ctx, req)
 		if err == nil {
-			return res, retries, nil
+			return res, retries, actionFallbackNextProvider, nil
 		}
 
 		lastErr = err
 
-		// Timeouts must not be retried on the same provider; fail fast so remaining
-		// deadline budget can be used by fallback providers.
-		if isTimeoutError(err) {
-			return nil, retries, err
-		}
-
-		if !isTemporaryError(err) {
-			// Permanent client/auth error: do not retry
-			return nil, retries, err
+		// Classify the failure to decide whether to retry, fall back, or abort immediately.
+		action := classifyProviderError(ctx, err)
+		if action != actionRetrySameProvider {
+			return nil, retries, action, err
 		}
 	}
 
-	return nil, retries, lastErr
+	return nil, retries, actionFallbackNextProvider, lastErr
 }
 
 func calculateEstimatedCost(provider, model string, promptTokens, outputTokens int) float64 {
@@ -797,6 +853,10 @@ func (p *GeminiProvider) Execute(ctx context.Context, req GatewayRequest) (*Prov
 		})
 	} else if req.Prompt != "" {
 		userParts = append(userParts, map[string]any{"text": req.Prompt})
+	}
+	// Gemini rejects requests where contents[0].parts is empty or null.
+	if len(userParts) == 0 {
+		return nil, errors.New("gemini request requires non-empty prompt or PDF payload")
 	}
 
 	generationConfig := map[string]any{
@@ -933,7 +993,7 @@ func (p *OllamaProvider) Execute(ctx context.Context, req GatewayRequest) (*Prov
 			"truncated_to":    maxOllamaInputChars,
 			"chat_session_id": req.ChatSessionID,
 		})
-		text = text[:maxOllamaInputChars]
+		text = truncateUTF8(text, maxOllamaInputChars)
 	}
 
 	var messages []map[string]string
@@ -958,6 +1018,8 @@ func (p *OllamaProvider) Execute(ctx context.Context, req GatewayRequest) (*Prov
 		numPredict = 1536
 	}
 
+	// Keep num_ctx large enough for 24k chars of input + system prompt + 1536 output tokens
+	// so Ollama does not silently evict early tokens from the KV cache.
 	reqBody := map[string]any{
 		"model":  cfg.model,
 		"stream": false,
@@ -965,7 +1027,7 @@ func (p *OllamaProvider) Execute(ctx context.Context, req GatewayRequest) (*Prov
 		"format": formatValue,
 		"options": map[string]any{
 			"temperature": 0.1,
-			"num_ctx":     8192,
+			"num_ctx":     16384,
 			"num_predict": numPredict,
 		},
 		"messages": messages,
