@@ -216,7 +216,10 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     const chipText = (await firstChip.textContent())?.trim() || '';
     await firstChip.click();
     await expect(page.locator('#ai-flight-query')).toHaveValue(chipText);
-    await expect(page.locator('.search-submit-btn.connect-cta')).toContainText('Connect FlightClaw');
+    // A chip only prefills — OAuth stays behind the explicit submit CTA, which now
+    // advertises that it will run the search it is given.
+    expect(page.url()).not.toContain('/api/auth/flightclaw');
+    await expect(page.locator('.search-submit-btn.connect-cta')).toContainText('Connect & Search');
 
     // When FlightClaw is connected, clicking a prompt chip searches and clicking Save to trips prompts OAuth Sign In
     const mockResp = {
@@ -870,6 +873,156 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
     await expect(dismissBtn).toBeVisible();
     await dismissBtn.click();
     await expect(tripCard.locator('.covered-nights-row')).toBeVisible();
+  });
+
+  test('FlightClaw OAuth round trip auto-resumes the pending AI Trip Planner search', async ({
+    page,
+  }) => {
+    const searchMock = {
+      queryIntent: {
+        origin: 'AUS',
+        destination: 'SEA',
+        departureDate: '2027-02-10',
+        cabinClass: 'Economy',
+        tripType: 'oneway',
+        directOnly: false,
+      },
+      results: [
+        {
+          id: 'off_resume_1',
+          airline: 'Delta Air Lines',
+          airlineCode: 'DL',
+          flightNumber: 'DL 404',
+          origin: 'AUS',
+          originCity: 'Austin',
+          destination: 'SEA',
+          destinationCity: 'Seattle',
+          departureTime: '19:15',
+          arrivalTime: '21:40',
+          duration: '4h 25m',
+          stops: 0,
+          price: 289,
+          currency: 'USD',
+          cabinClass: 'Economy',
+          bookingLink: 'https://www.kayak.com/flights/AUS-SEA/2027-02-09',
+          partnerUrl: 'https://www.kayak.com/flights/AUS-SEA/2027-02-09',
+          llmRecommendationReason: 'Nonstop evening arrival ahead of the morning workshop.',
+          tags: ['Best'],
+        },
+      ],
+      source: 'flightclaw',
+      sourceNote: '',
+      partnerUrl: 'https://www.kayak.com/flights/AUS-SEA/2027-02-09',
+    };
+    const mockSSE = [
+      `event: intent\ndata: ${JSON.stringify(searchMock.queryIntent)}\n\n`,
+      `event: results\ndata: ${JSON.stringify(searchMock)}\n\n`,
+      `event: done\ndata: ${JSON.stringify({
+        ...searchMock,
+        summary: 'Found 1 flight.',
+        reasoning: 'DL 404 is the only nonstop.',
+        suggestedFollowUps: [],
+      })}\n\n`,
+    ].join('');
+
+    // 1. Start disconnected, with a typed prompt and non-default filters.
+    let connected = false;
+    await page.route('**/api/auth/flightclaw/status**', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(
+          connected ? { connected: true, status: 'connected' } : { connected: false, status: 'disconnected' }
+        ),
+      })
+    );
+
+    // 2. Simulate the FlightClaw OAuth round trip: the consent page is skipped and the
+    //    callback lands back on the planner with the connected marker.
+    let oauthHits = 0;
+    await page.route('**/api/auth/flightclaw?**', (route) => {
+      oauthHits += 1;
+      connected = true;
+      return route.fulfill({
+        status: 302,
+        headers: { location: '/?flightclaw=connected' },
+        body: '',
+      });
+    });
+
+    const searchRequests: string[] = [];
+    await page.route('**/api/llm/flights/search', (route) => {
+      searchRequests.push(route.request().postData() || '');
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream; charset=utf-8',
+        body: mockSSE,
+      });
+    });
+
+    await page.goto('/');
+    await expect(page.locator('.fc-connect-btn')).toBeVisible();
+
+    const prompt = 'Cheapest nonstop AUS to SEA on Feb 10, morning workshop';
+    await page.locator('select[aria-label="Passengers"]').selectOption('2');
+    await page.locator('select[aria-label="Cabin class"]').selectOption('Business');
+    await page.locator('#ai-flight-query').fill(prompt);
+    await page.locator('#ai-flight-query').press('Enter');
+
+    // 3. Pressing Enter starts the OAuth handshake and parks the search.
+    await page.waitForURL('**/?flightclaw=connected');
+    expect(oauthHits).toBe(1);
+
+    // 4. The search replays on its own: no second "Plan Trip" click.
+    await expect(page.locator('.flight-card').first()).toBeVisible();
+    expect(searchRequests).toHaveLength(1);
+    const replayPayload = JSON.parse(searchRequests[0]);
+    expect(replayPayload.prompt).toBe(prompt);
+    // Filter state is restored too, not just the prompt text.
+    expect(replayPayload.cabinClass).toBe('Business');
+    expect(replayPayload.passengers).toBe(2);
+    await expect(page.locator('.toast-success')).toContainText('running your search');
+    await expect(page.locator('.collapsed-summary')).toContainText('2 Travelers · Business');
+
+    // Editing the trip proves the prompt survived the OAuth round trip verbatim.
+    await page.locator('.edit-search-btn').click();
+    await expect(page.locator('#ai-flight-query')).toHaveValue(prompt);
+  });
+
+  test('FlightClaw OAuth failure does not replay the pending search later', async ({ page }) => {
+    await page.route('**/api/auth/flightclaw/status**', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ connected: false, status: 'disconnected' }),
+      })
+    );
+    await page.route('**/api/auth/flightclaw?**', (route) =>
+      route.fulfill({
+        status: 302,
+        headers: { location: '/?flightclaw_error=access_denied' },
+        body: '',
+      })
+    );
+
+    let searchRequests = 0;
+    await page.route('**/api/llm/flights/search', (route) => {
+      searchRequests += 1;
+      return route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' });
+    });
+
+    await page.goto('/');
+    await page.locator('#ai-flight-query').fill('SFO to Tokyo in Business next month');
+    await page.locator('#ai-flight-query').press('Enter');
+    await page.waitForURL('**/?flightclaw_error=access_denied');
+
+    await expect(page.locator('.error-banner')).toContainText('cancelled');
+    expect(searchRequests).toBe(0);
+
+    // A later successful connection must not fire the abandoned search.
+    await page.reload();
+    await expect(page.locator('.flight-card')).toHaveCount(0);
+    expect(searchRequests).toBe(0);
   });
 
   test('FlightClaw live search prioritizes bookingLink, streams progress, and supports direct checkout', async ({

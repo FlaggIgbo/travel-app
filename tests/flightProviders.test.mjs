@@ -4,7 +4,12 @@ import {
   normalizeAirportCode,
   buildKayakSearchURL,
   redirectToKayakFallback,
-  requestFlightClawPlannerAuth
+  requestFlightClawPlannerAuth,
+  PENDING_FLIGHTCLAW_SEARCH_KEY,
+  PENDING_FLIGHTCLAW_SEARCH_MAX_AGE_MS,
+  savePendingFlightClawSearch,
+  takePendingFlightClawSearch,
+  clearPendingFlightClawSearch
 } from '../src/lib/flightProviders.ts';
 
 test('normalizeAirportCode handles exact IATA codes, parenthesized codes, and invalid values', () => {
@@ -117,4 +122,95 @@ test('requestFlightClawPlannerAuth delegates to connect with explicit or default
     connect: (p) => paths.push(p)
   });
   assert.deepEqual(paths, ['/planner', '/']);
+});
+
+function createMemoryStorage(overrides = {}) {
+  const data = new Map();
+  return {
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => data.set(key, String(value)),
+    removeItem: (key) => data.delete(key),
+    has: (key) => data.has(key),
+    ...overrides
+  };
+}
+
+test('pending FlightClaw search round-trips prompt and filter state, then clears', () => {
+  const storage = createMemoryStorage();
+  const now = 1_700_000_000_000;
+
+  assert.equal(
+    savePendingFlightClawSearch(
+      { prompt: '  Cheapest nonstop JFK to LHR next month  ', cabinClass: 'Business', passengers: 2, bags: '1checked', reason: 'live_fares' },
+      storage,
+      now
+    ),
+    true
+  );
+  assert.equal(storage.has(PENDING_FLIGHTCLAW_SEARCH_KEY), true);
+
+  assert.deepEqual(takePendingFlightClawSearch(storage, now + 1_000), {
+    prompt: 'Cheapest nonstop JFK to LHR next month',
+    cabinClass: 'Business',
+    passengers: 2,
+    bags: '1checked',
+    reason: 'live_fares',
+    createdAt: now
+  });
+  // Single use: the stash is consumed by the first replay.
+  assert.equal(takePendingFlightClawSearch(storage, now + 2_000), null);
+  assert.equal(storage.has(PENDING_FLIGHTCLAW_SEARCH_KEY), false);
+});
+
+test('pending FlightClaw search is not saved for empty prompts', () => {
+  const storage = createMemoryStorage();
+  assert.equal(savePendingFlightClawSearch({ prompt: '' }, storage), false);
+  assert.equal(savePendingFlightClawSearch({ prompt: '   ' }, storage), false);
+  assert.equal(storage.has(PENDING_FLIGHTCLAW_SEARCH_KEY), false);
+});
+
+test('pending FlightClaw search expires after the token TTL window and is cleaned up', () => {
+  const storage = createMemoryStorage();
+  const now = 1_700_000_000_000;
+  savePendingFlightClawSearch({ prompt: 'SFO to Tokyo in Business' }, storage, now);
+
+  assert.equal(
+    takePendingFlightClawSearch(storage, now + PENDING_FLIGHTCLAW_SEARCH_MAX_AGE_MS + 1),
+    null
+  );
+  // Stale entries are still removed so they cannot fire later.
+  assert.equal(storage.has(PENDING_FLIGHTCLAW_SEARCH_KEY), false);
+});
+
+test('pending FlightClaw search ignores corrupt entries without throwing', () => {
+  const storage = createMemoryStorage();
+  storage.setItem(PENDING_FLIGHTCLAW_SEARCH_KEY, '{not json');
+  assert.equal(takePendingFlightClawSearch(storage), null);
+  assert.equal(storage.has(PENDING_FLIGHTCLAW_SEARCH_KEY), false);
+
+  storage.setItem(PENDING_FLIGHTCLAW_SEARCH_KEY, JSON.stringify({ prompt: 'no timestamp' }));
+  assert.equal(takePendingFlightClawSearch(storage), null);
+});
+
+test('pending FlightClaw search degrades gracefully when storage is unavailable', () => {
+  const throwing = createMemoryStorage({
+    getItem: () => {
+      throw new Error('blocked');
+    },
+    setItem: () => {
+      throw new Error('blocked');
+    }
+  });
+  assert.equal(savePendingFlightClawSearch({ prompt: 'ORD to SEA' }, throwing), false);
+  assert.equal(takePendingFlightClawSearch(throwing), null);
+  assert.doesNotThrow(() => clearPendingFlightClawSearch(throwing));
+  assert.equal(savePendingFlightClawSearch({ prompt: 'ORD to SEA' }, null), false);
+});
+
+test('clearPendingFlightClawSearch drops an unclaimed stash', () => {
+  const storage = createMemoryStorage();
+  savePendingFlightClawSearch({ prompt: 'ORD to SEA' }, storage);
+  clearPendingFlightClawSearch(storage);
+  assert.equal(storage.has(PENDING_FLIGHTCLAW_SEARCH_KEY), false);
+  assert.doesNotThrow(() => clearPendingFlightClawSearch(null));
 });
