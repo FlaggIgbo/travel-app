@@ -88,7 +88,7 @@ func TestResolveOllamaConfig(t *testing.T) {
 	}
 }
 
-func TestParseWithOllamaText(t *testing.T) {
+func TestOllamaProviderConfirmationParsing(t *testing.T) {
 	var capturedAuth string
 	var capturedModel string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,15 +112,24 @@ func TestParseWithOllamaText(t *testing.T) {
 	t.Setenv("OLLAMA_API_KEY", "test-key")
 	t.Setenv("OLLAMA_MODEL", "")
 
-	parsed, model, err := parseWithOllamaText(context.Background(), "Flight JFK to LAX confirmation XYZ789")
+	p := NewOllamaProvider(srv.Client())
+	res, err := p.Execute(context.Background(), GatewayRequest{
+		SystemPrompt: confirmationSystemPrompt,
+		Prompt:       "Flight JFK to LAX confirmation XYZ789",
+		Schema:       confirmationSchema,
+	})
 	if err != nil {
-		t.Fatalf("parseWithOllamaText failed: %v", err)
+		t.Fatalf("OllamaProvider.Execute failed: %v", err)
 	}
-	if model != "gemma4:31b" || capturedModel != "gemma4:31b" {
-		t.Fatalf("expected gemma4:31b model, got model=%q captured=%q", model, capturedModel)
+	if p.Model() != "gemma4:31b" || capturedModel != "gemma4:31b" {
+		t.Fatalf("expected gemma4:31b model, got model=%q captured=%q", p.Model(), capturedModel)
 	}
 	if capturedAuth != "Bearer test-key" {
 		t.Fatalf("expected Bearer auth header, got %q", capturedAuth)
+	}
+	var parsed ParsedConfirmation
+	if err := json.Unmarshal([]byte(stripJSONFences(res.Content)), &parsed); err != nil {
+		t.Fatalf("decode parsed result: %v", err)
 	}
 	if parsed.ConfirmationCode != "XYZ789" || parsed.Origin != "JFK" || parsed.Destination != "LAX" {
 		t.Fatalf("unexpected parsed result: %+v", parsed)

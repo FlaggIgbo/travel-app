@@ -143,7 +143,7 @@ func ExplainRankedFlightsWithLLM(ctx context.Context, intent *FlightSearchIntent
 		defer cancel()
 	}
 
-	gw := DefaultGateway()
+	gw := GatewayFromContext(explainCtx)
 	resp, gwErr := gw.Execute(explainCtx, GatewayRequest{
 		ChatSessionID: chatSessionIDFromContext(ctx),
 		SystemPrompt:  flightExplainSystemPrompt,

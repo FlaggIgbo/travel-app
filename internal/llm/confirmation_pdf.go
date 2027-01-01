@@ -47,7 +47,7 @@ var confirmationSchema = &JSONSchema{
 	Type:        "object",
 	Description: "Extracted travel reservation details from confirmation documents",
 	Properties: map[string]Property{
-		"type":             {Type: "string", Description: "flight|train|bus|hotel|airbnb|homestay"},
+		"type":             {Type: "string", Description: "flight|train|bus|hotel|airbnb|homestay", Enum: []string{"flight", "train", "bus", "hotel", "airbnb", "homestay"}},
 		"tripType":         {Type: "string", Description: "oneway|roundtrip|multicity"},
 		"confirmationCode": {Type: "string", Description: "Confirmation code or record locator"},
 		"carrier":          {Type: "string", Description: "Carrier or airline name"},
@@ -76,6 +76,11 @@ var confirmationSchema = &JSONSchema{
 	},
 }
 
+const (
+	confirmationPDFParseBudget    = 45 * time.Second
+	confirmationPDFAttemptTimeout = 20 * time.Second
+)
+
 // ParseConfirmationPDF extracts travel booking details from a PDF confirmation using the LLM gateway.
 // Fallback order:
 //   - Production: Gemini multimodal (PDF bytes) -> Ollama Cloud (PDF text) -> Pure-Go deterministic parser
@@ -85,14 +90,21 @@ func ParseConfirmationPDF(ctx context.Context, pdfBytes []byte, filename string)
 		return nil, errors.New("empty PDF payload")
 	}
 
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, confirmationPDFParseBudget)
+		defer cancel()
+	}
+
 	extractedText := ExtractPDFText(pdfBytes)
 
-	gw := DefaultGateway()
+	gw := GatewayFromContext(ctx)
 	req := GatewayRequest{
 		SystemPrompt: confirmationSystemPrompt,
 		Prompt:       extractedText,
 		PDFData:      pdfBytes,
 		Schema:       confirmationSchema,
+		Timeout:      confirmationPDFAttemptTimeout,
 	}
 
 	resp, err := gw.Execute(ctx, req)
@@ -160,24 +172,6 @@ func resolveGeminiModel() string {
 
 var geminiAPIBaseURL = "https://generativelanguage.googleapis.com/v1beta/models"
 
-func parseWithGeminiPDF(ctx context.Context, apiKey string, pdfBytes []byte) (*ParsedConfirmation, string, error) {
-	p := NewGeminiProvider(apiKey, nil)
-	res, err := p.Execute(ctx, GatewayRequest{
-		SystemPrompt: confirmationSystemPrompt,
-		PDFData:      pdfBytes,
-		Schema:       confirmationSchema,
-	})
-	if err != nil {
-		return nil, p.Model(), err
-	}
-	var out ParsedConfirmation
-	cleaned := []byte(stripJSONFences(res.Content))
-	if err := json.Unmarshal(cleaned, &out); err != nil {
-		return nil, p.Model(), err
-	}
-	return &out, p.Model(), nil
-}
-
 type ollamaConfig struct {
 	baseURL string
 	apiKey  string
@@ -212,24 +206,6 @@ func resolveOllamaConfig() ollamaConfig {
 	}
 }
 
-func parseWithOllamaText(ctx context.Context, text string) (*ParsedConfirmation, string, error) {
-	p := NewOllamaProvider(nil)
-	res, err := p.Execute(ctx, GatewayRequest{
-		SystemPrompt: confirmationSystemPrompt,
-		Prompt:       text,
-		Schema:       confirmationSchema,
-	})
-	if err != nil {
-		return nil, p.Model(), err
-	}
-	var out ParsedConfirmation
-	cleaned := []byte(stripJSONFences(res.Content))
-	if err := json.Unmarshal(cleaned, &out); err != nil {
-		return nil, p.Model(), err
-	}
-	return &out, p.Model(), nil
-}
-
 func stripJSONFences(s string) string {
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(s, "```json")
@@ -242,22 +218,50 @@ func normalizeParsedConfirmation(p *ParsedConfirmation) {
 	if p == nil {
 		return
 	}
-	if p.Type == "" {
+
+	// Normalize booking type and fall back to "flight" when empty.
+	p.Type = strings.ToLower(strings.TrimSpace(p.Type))
+	if p.Type == "" || p.Type == "plane" {
 		p.Type = "flight"
 	}
-	if p.TripType == "" {
+
+	// Normalize trip type so small casing differences don't break downstream logic.
+	switch strings.ToLower(strings.TrimSpace(p.TripType)) {
+	case "roundtrip", "round-trip", "round trip":
+		p.TripType = "roundtrip"
+	case "multicity", "multi-city", "multi city":
+		p.TripType = "multicity"
+	default:
 		p.TripType = "oneway"
 	}
+
 	if p.Currency == "" {
 		p.Currency = "USD"
 	}
-	if p.Status == "" {
+
+	// Normalize status to one of confirmed, cancelled, or pending.
+	switch strings.ToLower(strings.TrimSpace(p.Status)) {
+	case "cancelled", "canceled":
+		p.Status = "cancelled"
+	case "pending":
+		p.Status = "pending"
+	default:
 		p.Status = "confirmed"
 	}
-	if p.CabinClass == "" {
+
+	// Normalize common airline cabin labels (e.g. "Basic Economy", "Main Cabin") into our 4 tiers.
+	switch strings.ToLower(strings.TrimSpace(p.CabinClass)) {
+	case "first", "first class":
+		p.CabinClass = "First"
+	case "business", "business class":
+		p.CabinClass = "Business"
+	case "premium economy", "premium":
+		p.CabinClass = "Premium Economy"
+	default:
 		p.CabinClass = "Economy"
 	}
-	if p.Type == "flight" || p.Type == "plane" {
+
+	if p.Type == "flight" {
 		if trimmedCarrier := strings.TrimSpace(p.Carrier); len(trimmedCarrier) == 2 {
 			if al, ok := traveldata.GetAirline(trimmedCarrier); ok && al.Name != "" {
 				p.Carrier = al.Name

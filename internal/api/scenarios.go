@@ -14,17 +14,13 @@ import (
 // It parses a creative multi-date, door-to-door travel prompt into a structured
 // ScenarioTemplate and deterministically validates and expands candidate scenarios.
 func (a *API) LLMScenarioSearch(c *gin.Context) {
-	if a.DB != nil {
-		llm.SetUsageRecorder(a.DB)
-	}
-
 	var req llm.ScenarioSearchRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid scenario search parameters: " + err.Error()})
 		return
 	}
 
-	ctx := llm.WithKVStore(c.Request.Context(), a.kvStore())
+	ctx := llm.WithGateway(llm.WithKVStore(c.Request.Context(), a.kvStore()), a.gateway())
 	if a.Geocoder != nil || a.Stays != nil {
 		defaults := llm.DefaultLegPlannerDeps()
 		if a.Geocoder != nil {

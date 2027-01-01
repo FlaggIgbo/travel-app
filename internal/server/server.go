@@ -54,7 +54,6 @@ func Run() {
 		telemetry.Fatal("Could not connect to database: ", err)
 	}
 	defer database.Close()
-	llm.SetUsageRecorder(database)
 
 	// Initialize Valkey session store (e.g. Aiven for Valkey via VALKEY_URL)
 	valkeyURL := strings.TrimSpace(os.Getenv("VALKEY_URL"))
@@ -75,6 +74,10 @@ func Run() {
 	router := gin.Default()
 	router.Use(axiomClient.GinMiddleware())
 
+	// Build LLM gateway once at startup and inject into API struct
+	llmGateway := llm.NewGateway(llm.WithUsageRecorder(database))
+	llm.SetDefaultGateway(llmGateway)
+
 	// Setup API endpoints
 	fcClient := flightclaw.NewClient(os.Getenv("FLIGHTCLAW_MCP_URL"), nil)
 	objectStore := storage.NewClient(storage.ConfigFromEnv("."))
@@ -86,6 +89,7 @@ func Run() {
 		OAuth:      oauthConfig,
 		FlightClaw: fcClient,
 		Storage:    objectStore,
+		Gateway:    llmGateway,
 	}
 
 	// Public endpoints (Flight Search, Travel Data Lookup & OAuth Auth)

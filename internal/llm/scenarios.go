@@ -417,7 +417,7 @@ func ParseScenarioPrompt(ctx context.Context, prompt string) (*ScenarioTemplate,
 
 func parseScenarioWithGateway(ctx context.Context, prompt string, refTime time.Time, tzName string) (*ScenarioTemplate, error) {
 	sessionID := chatSessionIDFromContext(ctx)
-	gw := DefaultGateway()
+	gw := GatewayFromContext(ctx)
 
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc

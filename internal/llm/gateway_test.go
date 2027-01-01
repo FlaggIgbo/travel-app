@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type mockUsageRecorder struct {
@@ -603,10 +604,601 @@ func TestGatewayProviders_ForwardMaxTokens(t *testing.T) {
 	if _, err := ol.Execute(context.Background(), GatewayRequest{Prompt: "hi"}); err != nil {
 		t.Fatalf("Ollama default Execute failed: %v", err)
 	}
-	if _, err := ol.Execute(context.Background(), GatewayRequest{Prompt: "hi", MaxTokens: 1536}); err != nil {
+	if _, err := ol.Execute(context.Background(), GatewayRequest{Prompt: "hi", MaxTokens: 2048}); err != nil {
 		t.Fatalf("Ollama custom Execute failed: %v", err)
 	}
-	if len(seenOllamaNumPredict) != 2 || seenOllamaNumPredict[0] != 512 || seenOllamaNumPredict[1] != 1536 {
-		t.Fatalf("expected Ollama num_predict [512 1536], got %v", seenOllamaNumPredict)
+	if len(seenOllamaNumPredict) != 2 || seenOllamaNumPredict[0] != 1536 || seenOllamaNumPredict[1] != 2048 {
+		t.Fatalf("expected Ollama num_predict [1536 2048], got %v", seenOllamaNumPredict)
+	}
+}
+
+func TestGeminiProvider_HeaderAuthNoKeyLeakAndSystemInstruction(t *testing.T) {
+	fakeKey := "AIzaSySecretKeyThatMustNeverLeakInURLsOrLogs"
+	var receivedURL string
+	var receivedKeyHeader string
+	var receivedBody struct {
+		Contents []struct {
+			Role  string `json:"role"`
+			Parts []struct {
+				Text string `json:"text"`
+			} `json:"parts"`
+		} `json:"contents"`
+		SystemInstruction struct {
+			Parts []struct {
+				Text string `json:"text"`
+			} `json:"parts"`
+		} `json:"systemInstruction"`
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedURL = r.URL.String()
+		receivedKeyHeader = r.Header.Get("x-goog-api-key")
+		_ = json.NewDecoder(r.Body).Decode(&receivedBody)
+
+		// Abruptly close connection to trigger transport-level network error
+		hj, ok := w.(http.Hijacker)
+		if ok {
+			conn, _, _ := hj.Hijack()
+			_ = conn.Close()
+			return
+		}
+		http.Error(w, "closed", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	origGem := geminiAPIBaseURL
+	geminiAPIBaseURL = srv.URL
+	t.Cleanup(func() { geminiAPIBaseURL = origGem })
+
+	gem := NewGeminiProvider(fakeKey, srv.Client())
+	_, err := gem.Execute(context.Background(), GatewayRequest{
+		SystemPrompt: "You are a test assistant.",
+		Prompt:       "Where is ORD?",
+	})
+	if err == nil {
+		t.Fatal("expected transport error from closed connection, got nil")
+	}
+
+	// 1. Secret key must NOT be in the request URL or query params
+	if strings.Contains(receivedURL, "key=") || strings.Contains(receivedURL, fakeKey) {
+		t.Errorf("URL contained secret key: %s", receivedURL)
+	}
+
+	// 2. Secret key must be sent in x-goog-api-key header
+	if receivedKeyHeader != fakeKey {
+		t.Errorf("expected x-goog-api-key header %q, got %q", fakeKey, receivedKeyHeader)
+	}
+
+	// 3. Transport error string must not leak the secret key
+	if strings.Contains(err.Error(), fakeKey) {
+		t.Errorf("error string leaked secret key: %v", err)
+	}
+
+	// 4. System prompt must be placed in systemInstruction, not inside contents
+	if len(receivedBody.SystemInstruction.Parts) == 0 || receivedBody.SystemInstruction.Parts[0].Text != "You are a test assistant." {
+		t.Errorf("expected SystemInstruction to contain system prompt, got: %+v", receivedBody.SystemInstruction)
+	}
+	if len(receivedBody.Contents) > 0 && len(receivedBody.Contents[0].Parts) > 0 {
+		if receivedBody.Contents[0].Parts[0].Text != "Where is ORD?" {
+			t.Errorf("expected user contents to only contain user prompt, got: %+v", receivedBody.Contents[0].Parts)
+		}
+	}
+}
+
+type hangingProvider struct {
+	calls int
+}
+
+func (h *hangingProvider) Name() string       { return "hanging-gemini" }
+func (h *hangingProvider) Model() string      { return "gemini-flash" }
+func (h *hangingProvider) EngineName() string { return "gemini-flash" }
+func (h *hangingProvider) Execute(ctx context.Context, req GatewayRequest) (*ProviderResult, error) {
+	h.calls++
+	return nil, context.DeadlineExceeded
+}
+
+func TestGateway_TimeoutFallsBackImmediatelyWithoutRetrying(t *testing.T) {
+	hanging := &hangingProvider{}
+	fallback := &staticMockProvider{
+		name:  "ollama",
+		model: "gemma4",
+		handler: func(attempt int) (*ProviderResult, error) {
+			return &ProviderResult{
+				Content:      `{"status":"ok"}`,
+				PromptTokens: 10,
+				OutputTokens: 10,
+				TotalTokens:  20,
+			}, nil
+		},
+	}
+
+	gw := NewGateway(
+		WithProviders(hanging, fallback),
+		WithRetryBackoff(10*time.Millisecond),
+	)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	resp, err := gw.Execute(ctx, GatewayRequest{
+		Prompt:  "test",
+		Timeout: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("expected fallback to succeed, got error: %v", err)
+	}
+	if resp.Provider != "ollama" {
+		t.Errorf("expected response from fallback provider 'ollama', got: %s", resp.Provider)
+	}
+	// Hanging provider must only be called once: no retry on timeout!
+	if hanging.calls != 1 {
+		t.Errorf("expected hanging provider to be called exactly 1 time, got %d", hanging.calls)
+	}
+}
+
+func TestGateway_RecordsUsageEvenWhenSchemaValidationFails(t *testing.T) {
+	recorder := &mockUsageRecorder{}
+	invalidSchemaProvider := &staticMockProvider{
+		name:  "gemini",
+		model: "gemini-3.5-flash-lite",
+		handler: func(attempt int) (*ProviderResult, error) {
+			return &ProviderResult{
+				Content:      `{"wrong_field": "val"}`, // Missing required "target"
+				PromptTokens: 100,
+				OutputTokens: 50,
+				TotalTokens:  150,
+			}, nil
+		},
+	}
+	fallbackProvider := &staticMockProvider{
+		name:  "ollama",
+		model: "gemma4",
+		handler: func(attempt int) (*ProviderResult, error) {
+			return &ProviderResult{
+				Content:      `{"target": "valid"}`,
+				PromptTokens: 100,
+				OutputTokens: 30,
+				TotalTokens:  130,
+			}, nil
+		},
+	}
+
+	schema := &JSONSchema{
+		Type:       "object",
+		Properties: map[string]Property{"target": {Type: "string"}},
+		Required:   []string{"target"},
+	}
+
+	gw := NewGateway(
+		WithProviders(invalidSchemaProvider, fallbackProvider),
+		WithUsageRecorder(recorder),
+		WithRetryBackoff(5*time.Millisecond),
+	)
+
+	resp, err := gw.Execute(context.Background(), GatewayRequest{
+		ChatSessionID: "sess-usage-test",
+		Prompt:        "test prompt",
+		Schema:        schema,
+	})
+	if err != nil {
+		t.Fatalf("expected fallback to succeed, got %v", err)
+	}
+	if resp.Provider != "ollama" {
+		t.Fatalf("expected ollama provider, got %s", resp.Provider)
+	}
+
+	// Usage must be recorded for BOTH the failed Gemini attempt and the successful Ollama attempt
+	if len(recorder.records) < 2 {
+		t.Fatalf("expected at least 2 usage records (one per completed LLM reply), got %d: %+v", len(recorder.records), recorder.records)
+	}
+	if recorder.records[0].SessionID != "sess-usage-test" {
+		t.Errorf("expected session sess-usage-test, got %s", recorder.records[0].SessionID)
+	}
+}
+
+func TestJSONSchema_EnforcesEnumAndPrimitiveTypes(t *testing.T) {
+	schema := &JSONSchema{
+		Type: "object",
+		Properties: map[string]Property{
+			"cabin": {Type: "string", Enum: []string{"Economy", "Business"}},
+			"price": {Type: "number"},
+			"stops": {Type: "integer"},
+			"valid": {Type: "boolean"},
+			"tags":  {Type: "array", Items: &Property{Type: "string"}},
+		},
+		Required: []string{"cabin", "price"},
+	}
+
+	// Valid payload
+	validJSON := []byte(`{"cabin":"Economy","price":250.5,"stops":1,"valid":true,"tags":["cheap"]}`)
+	if err := schema.Validate(validJSON); err != nil {
+		t.Fatalf("expected valid payload to pass, got: %v", err)
+	}
+
+	// Invalid Enum
+	invalidEnumJSON := []byte(`{"cabin":"First","price":250.5}`)
+	if err := schema.Validate(invalidEnumJSON); err == nil || !strings.Contains(err.Error(), "not in enum") {
+		t.Errorf("expected enum validation error, got: %v", err)
+	}
+
+	// Invalid number (passed string)
+	invalidNumberJSON := []byte(`{"cabin":"Economy","price":"250.5"}`)
+	if err := schema.Validate(invalidNumberJSON); err == nil || !strings.Contains(err.Error(), "must be a number") {
+		t.Errorf("expected number validation error, got: %v", err)
+	}
+
+	// Invalid integer (passed float)
+	invalidIntegerJSON := []byte(`{"cabin":"Economy","price":250.5,"stops":1.5}`)
+	if err := schema.Validate(invalidIntegerJSON); err == nil || !strings.Contains(err.Error(), "must be an integer") {
+		t.Errorf("expected integer validation error, got: %v", err)
+	}
+
+	// Invalid array element
+	invalidArrayJSON := []byte(`{"cabin":"Economy","price":250.5,"tags":[123]}`)
+	if err := schema.Validate(invalidArrayJSON); err == nil || !strings.Contains(err.Error(), "must be a string") {
+		t.Errorf("expected array element type error, got: %v", err)
+	}
+}
+
+func TestGateway_ContextInjectionOverridesDefault(t *testing.T) {
+	customProvider := &staticMockProvider{
+		name:  "custom-injected",
+		model: "mock",
+		handler: func(attempt int) (*ProviderResult, error) {
+			return &ProviderResult{
+				Content:      `{"result": true}`,
+				PromptTokens: 5,
+				OutputTokens: 5,
+				TotalTokens:  10,
+			}, nil
+		},
+	}
+	customGW := NewGateway(WithProviders(customProvider))
+
+	ctx := WithGateway(context.Background(), customGW)
+	extracted := GatewayFromContext(ctx)
+	if extracted != customGW {
+		t.Fatalf("expected GatewayFromContext to return custom injected gateway")
+	}
+
+	// Default fallback when context has none
+	if GatewayFromContext(context.Background()) == nil {
+		t.Fatalf("expected default gateway when none in context")
+	}
+}
+
+func TestTruncateUTF8(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		maxBytes int
+		want     string
+	}{
+		{name: "ascii truncation", input: "hello world", maxBytes: 5, want: "hello"},
+		{name: "unchanged when within limit", input: "short", maxBytes: 10, want: "short"},
+		{name: "zero limit", input: "hello", maxBytes: 0, want: ""},
+		{name: "negative limit", input: "hello", maxBytes: -3, want: ""},
+		{name: "does not split 3-byte euro sign", input: "Price: €50", maxBytes: 8, want: "Price: "},
+		{name: "includes euro sign when exact fit", input: "Price: €50", maxBytes: 10, want: "Price: €"},
+		{name: "does not split 4-byte emoji", input: "🛫JFK", maxBytes: 2, want: ""},
+		{name: "includes 4-byte emoji when exact fit", input: "🛫JFK", maxBytes: 4, want: "🛫"},
+		{name: "characters after 3-byte euro sign", input: "€50", maxBytes: 4, want: "€5"},
+		{name: "characters after 4-byte emoji", input: "🛫JFK", maxBytes: 6, want: "🛫JF"},
+		{name: "multiple multi-byte runes", input: "a€b€c", maxBytes: 5, want: "a€b"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := truncateUTF8(tc.input, tc.maxBytes)
+			if got != tc.want {
+				t.Errorf("truncateUTF8(%q, %d) = %q, want %q", tc.input, tc.maxBytes, got, tc.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("truncateUTF8(%q, %d) produced invalid UTF-8: %q", tc.input, tc.maxBytes, got)
+			}
+			if tc.maxBytes > 0 && len(got) > tc.maxBytes {
+				t.Errorf("truncateUTF8(%q, %d) length %d exceeds maxBytes", tc.input, tc.maxBytes, len(got))
+			}
+		})
+	}
+}
+
+func TestValidateValue_ArrayEnumsNestedArraysAndRootNull(t *testing.T) {
+	schema := &JSONSchema{
+		Type: "object",
+		Properties: map[string]Property{
+			"tags": {
+				Type:  "array",
+				Items: &Property{Type: "string", Enum: []string{"fast", "cheap"}},
+			},
+			"matrix": {
+				Type: "array",
+				Items: &Property{
+					Type:  "array",
+					Items: &Property{Type: "integer"},
+				},
+			},
+		},
+	}
+
+	// Root null must be rejected even when Required is empty.
+	if err := schema.Validate([]byte(`null`)); !errors.Is(err, ErrSchemaValidation) {
+		t.Errorf("expected ErrSchemaValidation for root null, got: %v", err)
+	}
+
+	// Valid payload passes.
+	if err := schema.Validate([]byte(`{"tags":["fast","cheap"],"matrix":[[1,2],[3]]}`)); err != nil {
+		t.Fatalf("expected valid payload to pass, got: %v", err)
+	}
+
+	// Invalid enum inside array element must fail with indexed path.
+	if err := schema.Validate([]byte(`{"tags":["fast","luxury"]}`)); !errors.Is(err, ErrSchemaValidation) || !strings.Contains(err.Error(), "tags[1]") {
+		t.Errorf("expected array item enum error for tags[1], got: %v", err)
+	}
+
+	// Invalid element inside nested array must fail with nested indexed path.
+	if err := schema.Validate([]byte(`{"matrix":[[1,2.5]]}`)); !errors.Is(err, ErrSchemaValidation) || !strings.Contains(err.Error(), "matrix[0][1]") {
+		t.Errorf("expected nested array integer error for matrix[0][1], got: %v", err)
+	}
+
+	// Non-array value for an array property must fail validation.
+	if err := schema.Validate([]byte(`{"tags":"not-an-array"}`)); !errors.Is(err, ErrSchemaValidation) || !strings.Contains(err.Error(), "tags") {
+		t.Errorf("expected array type error for non-array tags, got: %v", err)
+	}
+
+	// Array property without Items constraint should accept any valid JSON array.
+	untypedArraySchema := &JSONSchema{
+		Type: "object",
+		Properties: map[string]Property{
+			"notes": {Type: "array"},
+		},
+	}
+	if err := untypedArraySchema.Validate([]byte(`{"notes":["a", 1, true]}`)); err != nil {
+		t.Errorf("expected untyped array to pass validation, got: %v", err)
+	}
+
+	// Nested object validation error must include the full dotted path.
+	nestedObjSchema := &JSONSchema{
+		Type: "object",
+		Properties: map[string]Property{
+			"origin": {
+				Type: "object",
+				Properties: map[string]Property{
+					"code": {Type: "STRING"}, // Also verifies case-insensitive prop.Type handling.
+				},
+			},
+		},
+	}
+	if err := nestedObjSchema.Validate([]byte(`{"origin":{"code":123}}`)); !errors.Is(err, ErrSchemaValidation) || !strings.Contains(err.Error(), "origin.code") {
+		t.Errorf("expected nested object error with path origin.code, got: %v", err)
+	}
+}
+
+func TestClassifyProviderError_Policy(t *testing.T) {
+	liveCtx := context.Background()
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	expiredCtx, expireCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer expireCancel()
+
+	tests := []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want providerErrorAction
+	}{
+		{
+			name: "parent canceled aborts without fallback",
+			ctx:  canceledCtx,
+			err:  context.Canceled,
+			want: actionAbortRequest,
+		},
+		{
+			name: "parent deadline exceeded aborts without fallback",
+			ctx:  expiredCtx,
+			err:  context.DeadlineExceeded,
+			want: actionAbortRequest,
+		},
+		{
+			name: "per-attempt timeout falls back immediately",
+			ctx:  liveCtx,
+			err:  context.DeadlineExceeded,
+			want: actionFallbackNextProvider,
+		},
+		{
+			name: "HTTP 504 gateway timeout falls back immediately",
+			ctx:  liveCtx,
+			err:  &HTTPError{StatusCode: http.StatusGatewayTimeout, Body: "Gateway Timeout"},
+			want: actionFallbackNextProvider,
+		},
+		{
+			name: "HTTP 503 retries same provider",
+			ctx:  liveCtx,
+			err:  &HTTPError{StatusCode: http.StatusServiceUnavailable, Body: "overloaded"},
+			want: actionRetrySameProvider,
+		},
+		{
+			name: "HTTP 429 retries same provider",
+			ctx:  liveCtx,
+			err:  &HTTPError{StatusCode: http.StatusTooManyRequests, Body: "rate limit"},
+			want: actionRetrySameProvider,
+		},
+		{
+			name: "HTTP 400 mentioning timeout does not retry",
+			ctx:  liveCtx,
+			err:  &HTTPError{StatusCode: http.StatusBadRequest, Body: "invalid timeout field"},
+			want: actionFallbackNextProvider,
+		},
+		{
+			name: "HTTP 500 retries same provider",
+			ctx:  liveCtx,
+			err:  &HTTPError{StatusCode: http.StatusInternalServerError, Body: "internal error"},
+			want: actionRetrySameProvider,
+		},
+		{
+			name: "HTTP 502 retries same provider",
+			ctx:  liveCtx,
+			err:  &HTTPError{StatusCode: http.StatusBadGateway, Body: "bad gateway"},
+			want: actionRetrySameProvider,
+		},
+		{
+			name: "HTTP 401 unauthorized falls back to next provider",
+			ctx:  liveCtx,
+			err:  &HTTPError{StatusCode: http.StatusUnauthorized, Body: "invalid api key"},
+			want: actionFallbackNextProvider,
+		},
+		{
+			name: "unknown provider error falls back to next provider",
+			ctx:  liveCtx,
+			err:  errors.New("empty Gemini response"),
+			want: actionFallbackNextProvider,
+		},
+		{
+			name: "transient connection reset retries same provider",
+			ctx:  liveCtx,
+			err:  errors.New("read tcp 10.0.0.1:443: connection reset by peer"),
+			want: actionRetrySameProvider,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyProviderError(tc.ctx, tc.err)
+			if got != tc.want {
+				t.Errorf("classifyProviderError(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGateway_CanceledParentContextDoesNotFallback(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var fallbackCalls atomic.Int32
+	first := &staticMockProvider{
+		name:  "gemini",
+		model: "gemini-flash",
+		handler: func(attempt int) (*ProviderResult, error) {
+			cancel()
+			return nil, context.Canceled
+		},
+	}
+	second := &staticMockProvider{
+		name:  "ollama",
+		model: "gemma4",
+		handler: func(attempt int) (*ProviderResult, error) {
+			fallbackCalls.Add(1)
+			return &ProviderResult{Content: `{"ok":true}`}, nil
+		},
+	}
+
+	gw := NewGateway(WithProviders(first, second), WithRetryBackoff(5*time.Millisecond))
+	if _, err := gw.Execute(ctx, GatewayRequest{Prompt: "test"}); err == nil {
+		t.Fatal("expected error when parent context is canceled")
+	}
+	if fallbackCalls.Load() != 0 {
+		t.Fatalf("expected 0 fallback calls after parent cancel, got %d", fallbackCalls.Load())
+	}
+}
+
+func TestGateway_RealHTTPTimeoutFallsBackWithoutRetrying(t *testing.T) {
+	var geminiHits atomic.Int32
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		geminiHits.Add(1)
+		select {
+		case <-time.After(150 * time.Millisecond):
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+		}
+	}))
+	defer slowSrv.Close()
+
+	origGem := geminiAPIBaseURL
+	geminiAPIBaseURL = slowSrv.URL
+	t.Cleanup(func() { geminiAPIBaseURL = origGem })
+
+	gem := NewGeminiProvider("test-key", slowSrv.Client())
+	fallback := &staticMockProvider{
+		name:  "ollama",
+		model: "gemma4",
+		handler: func(attempt int) (*ProviderResult, error) {
+			return &ProviderResult{Content: `{"status":"ok"}`, TotalTokens: 10}, nil
+		},
+	}
+
+	gw := NewGateway(WithProviders(gem, fallback), WithRetryBackoff(5*time.Millisecond))
+	resp, err := gw.Execute(context.Background(), GatewayRequest{
+		Prompt:  "test",
+		Timeout: 25 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("expected fallback to succeed after real HTTP timeout, got: %v", err)
+	}
+	if resp.Provider != "ollama" {
+		t.Errorf("expected fallback provider 'ollama', got %q", resp.Provider)
+	}
+	if geminiHits.Load() != 1 {
+		t.Errorf("expected slow Gemini endpoint to be hit exactly once (no retries on timeout), got %d", geminiHits.Load())
+	}
+}
+
+type contextInspectingRecorder struct {
+	called      bool
+	ctxErr      error
+	hasDeadline bool
+}
+
+func (r *contextInspectingRecorder) RecordLLMUsage(ctx context.Context, sessionID string, tokensUsed int, estimatedCost float64) error {
+	r.called = true
+	r.ctxErr = ctx.Err()
+	_, r.hasDeadline = ctx.Deadline()
+	return nil
+}
+
+func TestRecordUsageWithBudget_PersistsWhenCallerContextCanceled(t *testing.T) {
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	rec := &contextInspectingRecorder{}
+	if err := recordUsageWithBudget(canceledCtx, rec, "sess-1", 120, 0.001); err != nil {
+		t.Fatalf("expected usage recording to succeed with detached context, got: %v", err)
+	}
+	if !rec.called {
+		t.Fatal("expected RecordLLMUsage to be called")
+	}
+	if rec.ctxErr != nil {
+		t.Errorf("expected live context for DB write, got ctx.Err()=%v", rec.ctxErr)
+	}
+	if !rec.hasDeadline {
+		t.Errorf("expected bounded deadline on detached DB write context")
+	}
+
+	// Nil caller context should still succeed without panicking.
+	nilRec := &contextInspectingRecorder{}
+	if err := recordUsageWithBudget(nil, nilRec, "sess-nil", 50, 0.0005); err != nil {
+		t.Fatalf("expected nil context to be handled safely, got: %v", err)
+	}
+	if !nilRec.called || !nilRec.hasDeadline {
+		t.Errorf("expected RecordLLMUsage to be called with a bounded deadline for nil ctx")
+	}
+}
+
+func TestGeminiProvider_RejectsEmptyPromptAndPDF(t *testing.T) {
+	gem := NewGeminiProvider("test-key", nil)
+	if _, err := gem.Execute(context.Background(), GatewayRequest{SystemPrompt: "sys only"}); err == nil {
+		t.Fatal("expected error when both Prompt and PDFData are empty")
+	}
+}
+
+func TestHTTPError_TruncatesLargeBody(t *testing.T) {
+	hugeBody := strings.Repeat("A", 2000)
+	errStr := (&HTTPError{StatusCode: http.StatusBadGateway, Body: hugeBody}).Error()
+	if len(errStr) > maxHTTPErrorLogBytes+64 {
+		t.Errorf("expected HTTPError.Error() to truncate huge body, got len=%d", len(errStr))
+	}
+	if !strings.Contains(errStr, "truncated") {
+		t.Errorf("expected truncated marker in HTTPError.Error(), got: %q", errStr)
 	}
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -325,6 +326,45 @@ func TestLLMFlightSearch_LLMUnavailableReturns503(t *testing.T) {
 	}
 	if w.Header().Get("Retry-After") != "5" {
 		t.Fatalf("Expected Retry-After: 5 header, got %q", w.Header().Get("Retry-After"))
+	}
+}
+
+type staticGatewayFunc func(ctx context.Context, req llm.GatewayRequest) (*llm.GatewayResponse, error)
+
+func (f staticGatewayFunc) Execute(ctx context.Context, req llm.GatewayRequest) (*llm.GatewayResponse, error) {
+	return f(ctx, req)
+}
+
+func TestLLMFlightSearch_UsesInjectedAPIGateway(t *testing.T) {
+	// Point the package-level DefaultGateway to an empty gateway (would return 503).
+	origGw := llm.DefaultGateway()
+	t.Cleanup(func() { llm.SetDefaultGateway(origGw) })
+	llm.SetDefaultGateway(llm.NewGateway(llm.WithProviders()))
+
+	var injectedCalled bool
+	injectedGW := staticGatewayFunc(func(ctx context.Context, req llm.GatewayRequest) (*llm.GatewayResponse, error) {
+		injectedCalled = true
+		return &llm.GatewayResponse{
+			RawJSON:  []byte(`{"origin":"","destination":"","departureDate":"","cabinClass":"","tripType":"oneway"}`),
+			Provider: "injected-mock",
+			Model:    "mock",
+			Engine:   "mock",
+		}, nil
+	})
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	apiHandler := &API{Gateway: injectedGW}
+	r.POST("/api/llm/flights/search", apiHandler.LLMFlightSearch)
+
+	body, _ := json.Marshal(llm.LLMSearchRequest{Prompt: "Find me a flight sometime"})
+	req, _ := http.NewRequest("POST", "/api/llm/flights/search", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if !injectedCalled {
+		t.Fatalf("expected API.Gateway to be invoked instead of llm.DefaultGateway (status=%d body=%s)", w.Code, w.Body.String())
 	}
 }
 

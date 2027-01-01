@@ -286,6 +286,14 @@ type API struct {
 	Storage    storage.Store
 	Geocoder   places.Geocoder
 	Stays      stays.Provider
+	Gateway    llm.Gateway
+}
+
+func (a *API) gateway() llm.Gateway {
+	if a != nil && a.Gateway != nil {
+		return a.Gateway
+	}
+	return llm.DefaultGateway()
 }
 
 // Healthz handles GET /healthz as a dependency-free liveness check.
@@ -309,9 +317,6 @@ func Healthz(c *gin.Context) {
 //  2. Stream tokens via Server-Sent Events (SSE) or WebSockets when LLM is generating reasoning.
 //  3. Save user search history and preferred airports to session or database.
 func (a *API) LLMFlightSearch(c *gin.Context) {
-	if a.DB != nil {
-		llm.SetUsageRecorder(a.DB)
-	}
 	var req llm.LLMSearchRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid flight search parameters: " + err.Error()})
@@ -319,7 +324,7 @@ func (a *API) LLMFlightSearch(c *gin.Context) {
 	}
 
 	var profile llm.UserTravelProfile
-	ctx := llm.WithKVStore(c.Request.Context(), a.kvStore())
+	ctx := llm.WithGateway(llm.WithKVStore(c.Request.Context(), a.kvStore()), a.gateway())
 	if user, ok := currentUser(c); ok {
 		ctx = llm.WithChatSessionID(ctx, "flight-search:"+user.ID)
 		if a.DB != nil {
