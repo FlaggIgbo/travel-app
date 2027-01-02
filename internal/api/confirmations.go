@@ -213,14 +213,21 @@ func (a *API) GetBookingConfirmationPDF(c *gin.Context) {
 
 	data, contentType, err := a.Storage.GetObject(c.Request.Context(), booking.ConfirmationPDFKey)
 	if err != nil {
-		_ = c.Error(err)
-		telemetry.Log("error", "confirmation_pdf.get_failed", map[string]any{
+		isNotFound := errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "HTTP 404")
+		level := "error"
+		if isNotFound {
+			// A missing file on disk/storage is a 404, not a server crash.
+			level = "warn"
+		} else {
+			_ = c.Error(err)
+		}
+		telemetry.Log(level, "confirmation_pdf.get_failed", map[string]any{
 			"bookingId": booking.ID,
 			"key":       booking.ConfirmationPDFKey,
 			"error":     err.Error(),
 		})
 		switch {
-		case errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "HTTP 404"):
+		case isNotFound:
 			c.JSON(http.StatusNotFound, gin.H{"error": "Stored confirmation PDF not found"})
 		case strings.Contains(err.Error(), "not configured"):
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Object storage is not configured"})

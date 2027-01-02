@@ -1104,4 +1104,57 @@ test.describe('Travel App E2E — Mock OAuth HTML Flows & Core App', () => {
       await contrastRatio(page.locator('.loyalty-add-form .btn-primary'))
     ).toBeGreaterThanOrEqual(4.5);
   });
+
+  test('FlightClaw search with null results renders empty state without crashing', async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
+
+    const payload = {
+      queryIntent: {
+        origin: 'AUS',
+        destination: 'SEA',
+        departureDate: '2027-02-09',
+        cabinClass: 'Economy',
+        tripType: 'oneway',
+        directOnly: false,
+      },
+      results: null,
+      source: 'flightclaw',
+      sourceNote: 'FlightClaw search failed; check live fares on KAYAK.',
+      partnerUrl: 'https://www.kayak.com/flights/AUS-SEA/2027-02-09',
+    };
+    const sseBody = [
+      `event: intent\ndata: ${JSON.stringify(payload.queryIntent)}\n\n`,
+      `event: results\ndata: ${JSON.stringify(payload)}\n\n`,
+      `event: done\ndata: ${JSON.stringify({ ...payload, summary: 'No live flights found.', reasoning: '', suggestedFollowUps: [] })}\n\n`,
+    ].join('');
+
+    await page.route('**/api/auth/flightclaw/status**', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ connected: true, status: 'connected' }),
+      })
+    );
+    await page.route('**/api/llm/flights/search', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream; charset=utf-8',
+        body: sseBody,
+      })
+    );
+
+    await page.goto('/');
+    await expect(page.locator('.fc-status-pill.connected')).toBeVisible();
+    await page.locator('#ai-flight-query').fill('AUS to SEA on 2027-02-09');
+    await page.locator('.search-submit-btn').click();
+
+    await expect(page.locator('.connect-empty-card')).toBeVisible();
+    expect(pageErrors).toEqual([]);
+    await expect(page.locator('.connect-empty-card')).toHaveScreenshot(
+      'flight-search-empty-null-results.png'
+    );
+  });
 });

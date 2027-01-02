@@ -321,12 +321,10 @@ func (c *Client) GinMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		level := "info"
-		if status >= 500 {
-			level = "error"
-		} else if status >= 400 {
-			level = "warn"
-		}
+		// Pick the log level from the HTTP status and whether the handler
+		// attached an error with c.Error(...). See httpLogLevel for the rules.
+		hasHandlerError := len(ctx.Errors) > 0
+		level := httpLogLevel(status, hasHandlerError)
 
 		fields := map[string]any{
 			"method":     ctx.Request.Method,
@@ -337,9 +335,9 @@ func (c *Client) GinMiddleware() gin.HandlerFunc {
 			"client_ip":  ctx.ClientIP(),
 			"user_agent": ctx.Request.UserAgent(),
 		}
-		if len(ctx.Errors) > 0 {
+		if hasHandlerError {
+			// Keep the error text for debugging, even when the level is only "warn".
 			fields["error"] = ctx.Errors.String()
-			level = "error"
 		}
 		c.Emit(level, "http.request", fields)
 	}
