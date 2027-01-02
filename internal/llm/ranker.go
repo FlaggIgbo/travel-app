@@ -126,7 +126,8 @@ func isPreferredAirline(code string, preferred []string) bool {
 // stops, duration, and soft budget alignment. It never mutates the caller's slice.
 func RankFlights(intent *FlightSearchIntent, flights []FlightResult, profile UserTravelProfile) []FlightResult {
 	if len(flights) == 0 {
-		return nil
+		// Return an empty slice (not nil) so JSON marshals as [] instead of null.
+		return []FlightResult{}
 	}
 	out := make([]FlightResult, len(flights))
 	copy(out, flights)

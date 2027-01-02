@@ -8,6 +8,7 @@ const reportDir = process.env.PLAYWRIGHT_REPORT_DIR || 'playwright-report';
 
 export default defineConfig({
   testDir: './e2e',
+  snapshotPathTemplate: '{testDir}/__screenshots__/{arg}-{projectName}{ext}',
   fullyParallel: false,
   workers: 1,
   forbidOnly: !!process.env.CI,

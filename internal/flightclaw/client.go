@@ -202,8 +202,14 @@ func (c *Client) callMCPTool(ctx context.Context, accessToken, toolName string, 
 		fields["tool"] = toolName
 		fields["duration_ms"] = float64(elapsed.Microseconds()) / 1000.0
 		fields["error"] = err.Error()
+		// Unauthorized tokens and caller timeouts are expected in fan-out searches;
+		// log them as warnings here so they don't spam error alerts.
+		level := "error"
+		if errors.Is(err, ErrUnauthorized) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			level = "warn"
+		}
 		log.Printf("flightclaw: initialize (%s) failed after %s: %v", toolName, elapsed.Round(time.Millisecond), err)
-		telemetry.Log("error", "flightclaw.initialize_failed", fields)
+		telemetry.Log(level, "flightclaw.initialize_failed", fields)
 		return nil, elapsed, fmt.Errorf("MCP initialize failed: %w", err)
 	}
 

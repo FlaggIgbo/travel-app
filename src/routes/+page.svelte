@@ -14,7 +14,11 @@
     tooManyRequestsMessage,
     temporarilyUnavailableMessage
   } from '$lib/rateLimit';
-  import { streamFlightSearch } from '$lib/flightSearchStream';
+  import {
+    FlightSearchValidationError,
+    streamFlightSearch
+  } from '$lib/flightSearchStream';
+  import { normalizeSearchResponse } from '$lib/searchResponse';
   import {
     buildKayakSearchURL,
     requestFlightClawPlannerAuth,
@@ -545,7 +549,8 @@
             }
           },
           onResults: (partial) => {
-            const resultsList: FlightResult[] = partial.results || [];
+            const safePartial = normalizeSearchResponse(partial);
+            const resultsList: FlightResult[] = safePartial.results as FlightResult[];
             const priced = resultsList.filter((r) => r.price > 0);
             if (priced.length > 0) {
               maxPriceFilter = Math.ceil(Math.max(...priced.map((r) => r.price)) / 25) * 25;
@@ -583,7 +588,7 @@
       );
 
       if (finalResp) {
-        searchResponse = finalResp;
+        searchResponse = normalizeSearchResponse(finalResp) as LLMSearchResponse;
       }
       if (searchResponse?.source === 'flightclaw') {
         setFlightClawStatus('connected');
@@ -605,7 +610,8 @@
         return;
       }
       console.error('Flight search failed:', err);
-      reportClientError('client.flight_search_failed', err);
+      const telemetryLevel = err instanceof FlightSearchValidationError ? 'warn' : 'error';
+      reportClientError('client.flight_search_failed', err, telemetryLevel);
       error = err instanceof Error ? err.message : 'Flight search failed';
     } finally {
       clearInterval(elapsedTimer);

@@ -7,6 +7,17 @@ import { parseSSEBuffer, type SSEEvent } from './sseParser';
 
 export { parseSSEBuffer, type SSEEvent };
 
+/**
+ * Raised when POST /api/llm/flights/search returns 422 because the user prompt
+ * is missing required fields (origin, destination, or departureDate).
+ */
+export class FlightSearchValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FlightSearchValidationError';
+  }
+}
+
 export interface StreamFlightSearchCallbacks {
   onStage?: (stage: { stage: string; message: string }) => void;
   onIntent?: (intent: any) => void;
@@ -44,7 +55,9 @@ export async function streamFlightSearch(
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
     if (res.status === 422) {
-      throw new Error(errData.clarificationQuestion || errData.error || 'Please clarify your flight search details.');
+      throw new FlightSearchValidationError(
+        errData.clarificationQuestion || errData.error || 'Please clarify your flight search details.'
+      );
     }
     if (res.status === 429) {
       throw new Error(tooManyRequestsMessage(parseRetryAfterSeconds(res, errData)));

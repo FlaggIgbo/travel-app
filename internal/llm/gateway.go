@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -138,7 +139,7 @@ func propertyToGeminiMap(v Property) map[string]any {
 		propMap["description"] = v.Description
 	}
 	if len(v.Enum) > 0 {
-		propMap["enum"] = v.Enum
+		addGeminiEnum(propMap, v)
 	}
 	if v.Items != nil {
 		propMap["items"] = propertyToGeminiMap(*v.Items)
@@ -154,6 +155,40 @@ func propertyToGeminiMap(v Property) map[string]any {
 		propMap["required"] = v.Required
 	}
 	return propMap
+}
+
+// addGeminiEnum adds the allowed values of `v` to a Gemini property map.
+//
+// Gemini rejects an enum that contains "" (HTTP 400 "enum[0]: cannot be empty").
+// Some of our fields use "" to mean "the user did not say", so:
+//   - If the enum has no "", send it as-is.
+//   - If it does, drop the enum (which would forbid "") and list the allowed
+//     values in the description instead. JSONSchema.Validate still enforces
+//     the full list (including "") on the response.
+func addGeminiEnum(propMap map[string]any, v Property) {
+	nonEmpty := removeEmptyStrings(v.Enum)
+
+	// No empty value was removed, so the enum is safe to send.
+	if len(nonEmpty) == len(v.Enum) {
+		propMap["enum"] = nonEmpty
+		return
+	}
+
+	// Only "" was allowed; nothing useful to describe.
+	if len(nonEmpty) == 0 {
+		return
+	}
+
+	// Describe the allowed values in plain text instead of an enum.
+	quoted := make([]string, 0, len(nonEmpty))
+	for _, value := range nonEmpty {
+		quoted = append(quoted, strconv.Quote(value))
+	}
+	hint := `Allowed values: "" (not specified), ` + strings.Join(quoted, ", ") + "."
+	if v.Description != "" {
+		hint = v.Description + ". " + hint
+	}
+	propMap["description"] = hint
 }
 
 // ToGeminiSchema converts the JSONSchema to Google Gemini responseSchema format.
